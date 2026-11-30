@@ -2505,7 +2505,7 @@ initState().then(async () => {
     state._bootInfo = { deploy: _dep, sha: _sha, at: Date.now(), pid: process.pid, bootId: HANDOFF.BOOT_ID };
     // 11/08: the previous process looks alive -> HOLD (no trading, no Redis saves) until it writes the hand-off mark after its
     // final save, then reload state from Redis and start. 90 s cap: a process killed without warning never writes it.
-    if (HANDOFF.overlapSuspected({ lastScan: _alive, lastShutdown: _ls, lastCrash: _lc }) && REDIS_URL && REDIS_TOKEN) {
+    if (HANDOFF.overlapSuspected({ lastScan: _alive, lastShutdown: _ls, lastCrash: _lc, sameDeploy: !!_prevDep && _prevDep === _dep }) && REDIS_URL && REDIS_TOKEN) {
       HANDOFF.hold("previous process still alive");
       logEvent("scan", `[HANDOFF] previous process scanned ${((Date.now() - _alive) / 1000).toFixed(0)}s ago and has not shut down — HOLDING (no trades, no saves) until it hands off`);
       const _bootAt = Date.now();

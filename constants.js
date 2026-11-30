@@ -573,6 +573,9 @@ const VOLPACE_ARM_WARMUP     = 20;     // min observations before the percentile
 // providers allow, because base64 inflates by 33% and the other four attachments share the budget.
 // Oversized means SKIP the log, never bounce the email.
 const LOG_ATTACH_MAX_BYTES  = 8 * 1024 * 1024;
+// 11/30 (Harrison): EOD email attachments. "zip" = one argo-eod-<day>.zip holding every file (session log as plain .log);
+// "files" = each CSV and the gzipped log as separate attachments, as before.
+const EOD_ATTACH_MODE = "zip";
 
 // 8/12: MACRO STALENESS KILL. AGENT_ENABLED=false already stops the Claude call in agent.js:78,
 // but getMacroNews() in market.js is a SEPARATE keyword scorer (Alpaca + Marketaux headlines,
@@ -1153,7 +1156,7 @@ module.exports = {
   FLAT_SIZING_ENABLED, SLIPPAGE_LOG_ENABLED, CHECKPOINTS_ENABLED, CHECKPOINT_MINS, CHECKPOINT_TOL_MIN,
   USTOP_ENABLED, USTOP_ENFORCE, USTOP_MOVE_PCT, USTOP_MIN_OPT_PCT, USTOP_MAX_OPT_PCT,
   GREEK_LIMITS_ENABLED, GREEK_LIMITS_ENFORCE, MAX_DELTA_DOLLARS_POS, MAX_DELTA_DOLLARS_NEG,
-  DECISION_SPLIT_LOG, MACRO_MAX_AGE_MIN, NEARMISS_LEDGER_ENABLED, LOG_ATTACH_MAX_BYTES,
+  DECISION_SPLIT_LOG, MACRO_MAX_AGE_MIN, NEARMISS_LEDGER_ENABLED, LOG_ATTACH_MAX_BYTES, EOD_ATTACH_MODE,
   VOLPACE_ARM_ENABLED, VOLPACE_ARM_MIN, VOLPACE_ARM_PCTILE, VOLPACE_ARM_WINDOW, VOLPACE_ARM_WARMUP, MR_FADE_ENABLED, MR_FADE_TP, MR_FADE_MAX_HOLD_MIN, MR_FADE_STOP_PCT, MR_FADE_TRAIL_ARM_PCT, MR_FADE_TRAIL_GIVEBACK_PCT,
   BREAK_TRIGGER_ENABLED, BREAK_TRIGGER_ENFORCE, BREAK_TRIGGER_ALLOW_MRSCALP, BREAK_ENTRY_SCORE,
   BREAK_CONFIRM_BARS, BREAK_MAX_AGE_MIN, BREAK_VOL_LOOKBACK, BREAK_VOL_MULT_PUT, BREAK_VOL_MULT_CALL,

@@ -659,9 +659,18 @@ async function protect(c, s, log, why = "stop-reject") {
   c.stopSeq = (c.stopSeq || 0) + 1;
   const r = await placeOrder({ symbol: c.sym, qty: String(openQty(c)), side: L ? "sell" : "buy", type: "stop", stop_price: c.stopPx.toFixed(2),
                                time_in_force: "day", client_order_id: cid(s.day, c.sym, `S${c.stopSeq}`) });
-  if (r.ok) { c.stopOrderId = r.order.id; c.status = "open"; log("trade", `[SIP] ${c.sym} ${c.filledQty} sh @ $${c.fillPx.toFixed(2)} — stop $${c.stopPx.toFixed(2)} placed (${(c.floorR != null ? c.floorR : -1).toFixed(2)}R)`); return; }
-  c.stopRejects = (c.stopRejects || 0) + 1;
+  if (r.ok) { c.stopOrderId = r.order.id; c.status = "open"; c.heldRetries = 0; log("trade", `[SIP] ${c.sym} ${c.filledQty} sh @ $${c.fillPx.toFixed(2)} — stop $${c.stopPx.toFixed(2)} placed (${(c.floorR != null ? c.floorR : -1).toFixed(2)}R)`); return; }
   if (!c.stopRejectMsg) c.stopRejectMsg = String(r.msg).slice(0, 120);   // keep the FIRST reason for the EOD CSV
+  // 11/30: "insufficient qty available (requested N, available 0)" means another open order still holds the shares — the
+  // stop being replaced, whose cancel has not released them yet. That is not an unprotected position: the old code answered
+  // with a market close (11/25 CTRI, 11/04 GXO), which was only refused for the same reason. Wait a tick and place it again;
+  // after 6 tries (~30 s) fall through to the old handling.
+  if (/insufficient qty available/i.test(String(r.msg)) && (c.heldRetries || 0) < 6) {
+    c.heldRetries = (c.heldRetries || 0) + 1;
+    log("warn", `[SIP] ${c.sym} stop not placed yet — the shares are still held by the order being replaced (${r.msg}); trying again (${c.heldRetries} of 6)`);
+    return;
+  }
+  c.stopRejects = (c.stopRejects || 0) + 1;
   log(why === "lock" ? "trade" : "error", `[SIP] ${c.sym} ${why === "lock" ? "locked stop is already through the market" : "protective stop REJECTED"} (${r.msg}) — closing at market`);
   await closeMarket(c, s, why, log);
 }

@@ -20,7 +20,7 @@ const { state, logEvent, saveStateNow, markDirty, fetchRecentOutcomeRows } = req
 const { telemetryCSV } = require('./telemetry');
 const { redisFetch, usageSummary } = require('./redisIO');   // 10/12
 const { outcomesCSV, OUTCOME_HEADER }  = require('./outcomes');
-const { LOG_ATTACH_MAX_BYTES } = require('./constants');
+const { LOG_ATTACH_MAX_BYTES, EOD_ATTACH_MODE } = require('./constants');
 // 8/12: DEFENSIVE REQUIRE. vol.js is OPTIONAL instrumentation — realized vol, IV-RV, surface,
 // feasibility. It gates nothing and executes no trades. A hard top-level require made a missing
 // file fatal: server.js -> scanner.js -> vol.js, so one absent module killed the whole process and
@@ -478,8 +478,29 @@ async function sendEmail(type) {
       try { bodyHtml += buildStandDownSection(_eodSnap); }
       catch (_sdErr) { logEvent("warn", `[STAND-DOWN] EOD section skipped: ${_sdErr.message}`); }
     }
+    // 11/30 (Harrison): one download instead of 10-15. All the day's files go into argo-eod-<day>.zip, inside a folder of the
+    // same name; the session log goes in as plain .log (the zip compresses it — no .gz inside a .zip). EOD_ATTACH_MODE
+    // "files" sends them separately as before. Any failure here falls back to the separate files: never block the email.
+    if (EOD_ATTACH_MODE === "zip" && attachments.length > 1) {
+      try {
+        const zlib = require('zlib'), ZL = require('./zipLite');
+        const _day = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" }), _dir = `argo-eod-${_day}`;
+        let _rawBytes = 0;
+        const _files = attachments.map(a => {
+          let name = a.filename, data = Buffer.from(a.content, "base64");
+          if (/\.log\.gz$/.test(name)) { data = zlib.gunzipSync(data); name = name.replace(/\.gz$/, ""); }
+          _rawBytes += data.length;
+          return { name: `${_dir}/${name}`, data };
+        });
+        const _zip = ZL.zip(_files);
+        if (ZL.unzip(_zip).length !== _files.length) throw new Error("zip did not read back");
+        if (_zip.length > LOG_ATTACH_MAX_BYTES) throw new Error(`${(_zip.length / 1024 / 1024).toFixed(1)}MB exceeds the ${(LOG_ATTACH_MAX_BYTES / 1024 / 1024).toFixed(0)}MB ceiling`);
+        logEvent("scan", `[EOD] ${_files.length} files bundled into ${_dir}.zip — ${(_rawBytes / 1024).toFixed(0)}KB → ${(_zip.length / 1024).toFixed(0)}KB`);
+        attachments = [{ filename: `${_dir}.zip`, content: _zip.toString("base64") }];
+      } catch (_zipErr) { logEvent("warn", `[EOD] zip bundle skipped (${_zipErr.message}) — sending the files separately`); }
+    }
     await sendResendEmail(subject, bodyHtml, attachments);
-    logEvent("email", `${type} email sent to ${GMAIL_USER}${attachments.length ? " (+telemetry.csv)" : ""}`);
+    logEvent("email", `${type} email sent to ${GMAIL_USER}${attachments.length ? ` (+${attachments.length === 1 ? attachments[0].filename : attachments.length + " files"})` : ""}`);
   } catch(e) { logEvent("error", `Email failed: ${e.message}`); }
 }
 

@@ -50,11 +50,27 @@ const monday = dPlus(-((dow + 6) % 7));
       mrInv: 741.65, mrTgt0: 751.2, mrInvMin: null, mrTgtMin: 14.5, mrMfe: 0.35, mrMae: -0.05, mr60: null, mrTrack: 20, mrDone: false },
     { signalId: "SPY-put-itrend-3", ticker: "SPY", side: "put", at: now - 40 * 60000, px: 774.38, score: 0, volPace: 0.55, fwdPct: 0.027, fwdMins: 30 },
   ];
+  st._dailyLogBuffer = [{ time: new Date(now - 60000).toISOString(), type: "scan", message: "Scan | VIX:27.2 | cash:$80229" }, { time: new Date(now - 30000).toISOString(), type: "trade", message: "[QMOM] ENTRY short 65 QQQ" }];
   sent = null;
   await rep.sendEmail("eod");
   H.ok(sent && /Record check skipped — no fill data from Alpaca/.test(sent.html || ""), "EOD email carries the record check (skipped, and says so, when Alpaca returns nothing)");
-  const att = sent && (sent.attachments || []).find(a => /^argo-entryfwd-/.test(a.filename));
-  if (!att) { H.ok(false, "entryfwd CSV attached to the EOD email", sent ? `attachments: ${(sent.attachments || []).map(a => a.filename).join(", ")}` : "no email captured"); return H.done(); }
+  // 11/30: the EOD email carries ONE attachment — argo-eod-<day>.zip — with every file inside a folder of the same name
+  const ZL = require(H.R("zipLite.js"));
+  const zipAtt = sent && (sent.attachments || [])[0];
+  const dayET = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  H.ok(sent && sent.attachments.length === 1 && zipAtt.filename === `argo-eod-${dayET}.zip`, "EOD email: one attachment, argo-eod-<day>.zip", sent ? (sent.attachments || []).map(a => a.filename).join(", ") : "no email captured");
+  let inZip = []; try { inZip = ZL.unzip(Buffer.from(zipAtt.content, "base64")); } catch (e) { H.ok(false, "the zip opens", e.message); }
+  H.ok(inZip.length >= 2 && inZip.every(f => f.name.startsWith(`argo-eod-${dayET}/argo-`)) && !inZip.some(f => /\.gz$/.test(f.name)), "every file sits in the folder argo-eod-<day>/, nothing gzipped inside the zip", inZip.map(f => f.name).join(", "));
+  const logIn = inZip.find(f => /argo-session-.*\.log$/.test(f.name));
+  H.ok(!!logIn && /\[\w+\] /.test(logIn.data.toString("utf8")), "the session log is inside as plain text (.log)", logIn ? logIn.data.toString("utf8").slice(0, 60) : "no log in the zip");
+  H.ok(logIn && /\[scan\] Scan \| VIX:27\.2/.test(logIn.data.toString("utf8")) && /\[trade\] \[QMOM\] ENTRY short 65 QQQ/.test(logIn.data.toString("utf8")), "log lines are intact after gunzip -> zip");
+  // the same email with EOD_ATTACH_MODE "files" sends each file separately (the old behaviour) — same contents
+  { const src = H.read("reporting.js");
+    H.ok(/if \(EOD_ATTACH_MODE === "zip" && attachments\.length > 1\) \{/.test(src) && /catch \(_zipErr\) \{ logEvent\("warn", `\[EOD\] zip bundle skipped/.test(src) && /EOD_ATTACH_MODE = "zip"/.test(H.read("constants.js")),
+         "reporting.js: zip only in \"zip\" mode and with more than one file; a zip failure falls back to separate files"); }
+  const att0 = inZip.find(f => /\/argo-entryfwd-/.test(f.name));
+  const att = att0 && { filename: att0.name.split("/").pop(), content: att0.data.toString("base64") };
+  if (!att) { H.ok(false, "entryfwd CSV attached to the EOD email", sent ? `in the zip: ${inZip.map(f => f.name).join(", ")}` : "no email captured"); return H.done(); }
   const csv = Buffer.from(att.content, "base64").toString("utf8").trim().split("\n");
   const head = csv[0].split(","), rows = csv.slice(1).map(l => l.split(","));
   H.ok(rows.length === 3 && rows.every(r => r.length === head.length), "entryfwd CSV aligned", `header ${head.length} cols, rows ${rows.map(r => r.length).join("/")}`);

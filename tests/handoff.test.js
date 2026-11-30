@@ -7,7 +7,11 @@ const now = Date.now();
 H.ok(HO.overlapSuspected({ lastScan: now - 8000, now }) === true, "previous process scanned 8 s ago, no shutdown record -> overlap (hold)");
 H.ok(HO.overlapSuspected({ lastScan: now - 8000, lastShutdown: { at: now - 2000 }, now }) === false, "it already shut down cleanly -> no hold");
 H.ok(HO.overlapSuspected({ lastScan: now - 8000, lastCrash: { at: now - 1000 }, now }) === false, "it crashed -> no hold");
-H.ok(HO.overlapSuspected({ lastScan: now - 5 * 60000, now }) === false && HO.overlapSuspected({ now }) === false, "no scan in the last minute (night, weekend) -> no hold");
+H.ok(HO.overlapSuspected({ lastScan: now - 5 * 60000, now }) === false && HO.overlapSuspected({ now }) === false, "no scan stamp in the last 4 minutes (night, weekend) -> no hold");
+// 11/30: the stamp reaches Redis only with the 2-minute routine save, so a LIVE process's stamp is up to ~2 min old
+H.ok(HO.overlapSuspected({ lastScan: now - 125000, now }) === true && HO.overlapSuspected({ lastScan: now - 111000, now }) === true, "the two 11/25 mid-session deploys (stamps 125 s and 111 s old) now hold");
+H.ok(HO.STAMP_MAX_AGE_MS >= 2 * require(H.R("constants.js")).REDIS_SAVE_INTERVAL, "the alive window covers two routine state saves");
+H.ok(HO.overlapSuspected({ lastScan: now - 8000, now, sameDeploy: true }) === false, "a restart of the SAME deploy has no second process -> never holds");
 H.ok(HO.overlapSuspected({ lastScan: new Date(now - 3000).toISOString(), now }) === true, "accepts the ISO lastScan string state stores");
 
 (async () => {
@@ -51,7 +55,7 @@ H.ok(HO.overlapSuspected({ lastScan: new Date(now - 3000).toISOString(), now }) 
        "shutdown: a held process doesn't save its stale state; every process writes the mark after its save");
   const iSave = srv.indexOf("for (let i = 1; i <= 3 && !_wasHeld; i++)"), iMark = srv.indexOf("HANDOFF.writeMark(redisFetch");
   H.ok(iSave > 0 && iMark > iSave, "the mark is written AFTER the final state save");
-  H.ok(/HANDOFF\.overlapSuspected\(\{ lastScan: _alive, lastShutdown: _ls, lastCrash: _lc \}\)/.test(srv) && /Object\.assign\(state, fresh, keep\);/.test(srv) && /HANDOFF\.release\(\);/.test(srv),
+  H.ok(/HANDOFF\.overlapSuspected\(\{ lastScan: _alive, lastShutdown: _ls, lastCrash: _lc, sameDeploy: !!_prevDep && _prevDep === _dep \}\)/.test(srv) && /Object\.assign\(state, fresh, keep\);/.test(srv) && /HANDOFF\.release\(\);/.test(srv),
        "boot: hold on a suspected overlap, reload state after the hand-off, then release");
   H.ok(/if \(require\('\.\/handoff'\)\.isHeld\(\)\) return;/.test(st), "redisSave: no Redis write while held");
   H.done();

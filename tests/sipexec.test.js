@@ -38,6 +38,7 @@ T.setIO({
   post: async (p, b) => {
     posts.push(b);
     if (+b.qty <= 0) return { status: 422, body: { message: "qty must be > 0" } };
+    if (heldQty[b.symbol] > 0 && !/-E$/.test(b.client_order_id)) { heldQty[b.symbol]--; return { status: 403, body: { message: `insufficient qty available for order (requested: ${b.qty}, available: 0)` } }; }
     if (b.order_class === "oto" && rejectOto) return { status: 422, body: { message: "order_class oto is not supported for this order type" } };
     if (b.type === "stop" && rejectEntry[b.symbol] && /-E$/.test(b.client_order_id)) return { status: 422, body: { message: rejectEntry[b.symbol] } };
     if (orders.some(o => o.client_order_id === b.client_order_id)) return { status: 422, body: { message: "client_order_id must be unique" } };
@@ -63,6 +64,7 @@ T.setIO({
 });
 const LOG = [];
 const log = (t, m) => LOG.push(`${t}: ${m}`);
+const heldQty = {};   // symbol -> how many more exit orders Alpaca refuses because another order still holds the shares
 const fill = (o, px, q) => { o.status = "filled"; o.filled_qty = String(q || o.qty); o.filled_avg_price = String(px); for (const l of o.legs || []) if (l.status === "held") l.status = "new"; };
 const legOf = (c) => find(c.stopOrderId);
 const mk = (sym, side, entry, sd, qty, extra) => ({ rank: 1, sym, side, entry, stopDist: sd, qty, rvol: 5, status: "planned", atr: sd * 10, etb: true, shortable: true, ...extra });
@@ -190,6 +192,30 @@ const mk = (sym, side, entry, sd, qty, extra) => ({ rank: 1, sym, side, entry, s
   H.ok(cY.floorR === -0.5 && cY.stopPx === 57.33, "+1.3R from the fill: lock -0.5R from the fill ($57.33)", `${cY.peakR} ${cY.floorR} ${cY.stopPx}`);
   price.YOU = 58.00; await tick2(s7);
   H.ok(cY.peakR === 4.05 && cY.floorR === 3.05 && cY.stopPx === 57.85, "+4.05R from the fill: trail locks +3.05R of REAL profit ($57.85 vs the $57.41 fill)", `${cY.peakR} ${cY.floorR} ${cY.stopPx}`);
+  // 11/30 (CTRI 11/25, GXO 11/04): the re-based stop is refused because the stop it replaces still holds the shares.
+  // That is not an unprotected position — no market close; it is placed again on the next tick.
+  const hs_8 = T.freshDay(D); hs_8.scanned = true; hs_8.cands = [mk("HLD", "short", 21.02, 0.865, 14)];
+  price = { HLD: 21.10 }; await T.placeEntries(hs_8, log);
+  const hc8 = hs_8.cands[0], he8 = orders.find(o => o.client_order_id.endsWith("HLD-E"));
+  fill(he8, 20.89); await T.poll(hs_8, log);
+  rejectPatch.HLD = true; heldQty.HLD = 1; price.HLD = 20.90;
+  const hMkt = () => posts.filter(b => b.symbol === "HLD" && b.type === "market").length, hErr = () => LOG.filter(l => /HLD (protective stop REJECTED|market close)/.test(l)).length;
+  await T.manageExits(hs_8, log);
+  H.ok(hMkt() === 0 && hErr() === 0 && hc8.status !== "closed" && !hc8.stopOrderId && hc8.heldRetries === 1 && LOG.some(l => /HLD stop not placed yet — the shares are still held by the order being replaced/.test(l)) && /insufficient qty available/.test(hc8.stopRejectMsg),
+       "re-based stop refused 'insufficient qty available': NO market close, no error — waits (reason kept for the CSV)", JSON.stringify([hMkt(), hErr(), hc8.status, hc8.heldRetries]));
+  await T.poll(hs_8, log);
+  const hs8 = hc8.stopOrderId && find(hc8.stopOrderId);
+  H.ok(hs8 && hs8.type === "stop" && hs8.side === "buy" && hs8.stop_price === "21.76" && hc8.heldRetries === 0 && hMkt() === 0 && (hc8.stopRejects || 0) === 0, "next tick: the stop goes in at -1R from the fill ($21.76); the wait did not count as a rejection", JSON.stringify(hs8 && [hs8.stop_price, hs8.client_order_id]));
+  // shares held for good (an order APEX doesn't know): after 6 waits the old handling takes over and says so
+  const hs_9 = T.freshDay(D); hs_9.scanned = true; hs_9.cands = [mk("HLF", "short", 21.02, 0.865, 14)];
+  price = { HLF: 21.10 }; await T.placeEntries(hs_9, log);
+  const hc9 = hs_9.cands[0], he9 = orders.find(o => o.client_order_id.endsWith("HLF-E"));
+  fill(he9, 20.89); await T.poll(hs_9, log);
+  rejectPatch.HLF = true; heldQty.HLF = 99; price.HLF = 20.90;
+  await T.manageExits(hs_9, log); for (let i = 0; i < 6; i++) await T.poll(hs_9, log);
+  H.ok(hc9.heldRetries === 6 && LOG.filter(l => /HLF stop not placed yet/.test(l)).length === 6 && LOG.some(l => /HLF protective stop REJECTED \(insufficient qty available/.test(l)) && LOG.some(l => /HLF market close \(stop-reject\) REJECTED: insufficient qty available .* CHECK ALPACA/.test(l)),
+       "still held after 6 waits (~30 s): reported as an error to check in Alpaca, as before", JSON.stringify([hc9.heldRetries, hc9.stopRejects]));
+  heldQty.HLF = 0;
   SIP.CFG.STOP_BASE = "level";
   H.ok(!LOG.some(l => /qty must be > 0/.test(l)), "no qty-0 orders anywhere");
   H.done();

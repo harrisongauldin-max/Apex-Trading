@@ -26,10 +26,16 @@ function waitReady(maxMs = 90000) {
     waiters.push(done);
   });
 }
-// the previous process looks alive: it scanned within the last 60 s and left neither a shutdown nor a crash record after it
-function overlapSuspected({ lastScan, lastShutdown, lastCrash, now = Date.now() } = {}) {
+// The previous process looks alive: its last scan stamp is recent and it left neither a shutdown nor a crash record after it.
+// 11/30: "recent" was 60 s — but the stamp only reaches Redis with the routine state save, every REDIS_SAVE_INTERVAL (2 min),
+// so a live process's stamp is up to ~2 min old and the hold engaged about half the time. It did not engage on either
+// mid-session deploy of 11/25 (stamps 125 s and 111 s old; the two processes overlapped 5 s and 3 s), nor in any log since it
+// was built on 11/08. Now 4 minutes (2 x the save interval). A restart of the SAME deploy has no second process, so it never holds.
+const STAMP_MAX_AGE_MS = 240000;
+function overlapSuspected({ lastScan, lastShutdown, lastCrash, now = Date.now(), sameDeploy = false, maxAgeMs = STAMP_MAX_AGE_MS } = {}) {
+  if (sameDeploy) return false;
   const alive = lastScan ? (typeof lastScan === 'number' ? lastScan : Date.parse(lastScan)) : 0;
-  if (!alive || now - alive > 60000) return false;
+  if (!alive || now - alive > maxAgeMs) return false;
   if (lastShutdown && lastShutdown.at >= alive - 5000) return false;
   if (lastCrash && lastCrash.at >= alive - 5000) return false;
   return true;
@@ -59,4 +65,4 @@ async function waitForMark({ read, bootAt = Date.now(), maxMs = 90000, everyMs =
   }
 }
 
-module.exports = { KEY, BOOT_ID, isHeld, info, hold, release, waitReady, overlapSuspected, writeMark, readMark, waitForMark };
+module.exports = { KEY, BOOT_ID, isHeld, info, hold, release, waitReady, overlapSuspected, writeMark, readMark, waitForMark, STAMP_MAX_AGE_MS };
