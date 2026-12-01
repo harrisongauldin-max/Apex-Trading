@@ -43,6 +43,10 @@
 //       close is above its 10-month average, else T-bills via BIL (time-series momentum: Moskowitz, Ooi & Pedersen, JFE 2012).
 //   T11 Put credit spread on REAL option prices — no Cboe index is a put spread, so it is built from two that are:
 //       PUT (cash + short monthly at-the-money SPX put) + the long monthly 5%-out-of-the-money put held inside PPUT.
+//   v1.5 (pre-registered 12/1 BEFORE their first run) — dealer gamma, on the SqueezeMetrics daily GEX series (May 2011 on):
+//   T12 Last half hour by gamma — follow the day when gamma is in its lowest fifth, fade it in the highest fifth
+//       (Baltussen, van Bekkum & Da, JFE 2021: end-of-day momentum is a hedging-flow effect, stronger when gamma is negative).
+//   T13 Does the QQQ noise-area momentum rule (T2, what the live QQQ sleeve trades) earn more on low-gamma days?
 // Not testable here (no history in Alpaca): dealer gamma (needs historical open interest), expiration pinning (same),
 // macro-announcement days (dayContext only holds the 2026 calendar). Gamma conditioning is being collected live.
 'use strict';
@@ -71,6 +75,9 @@ const PASS = {
   T9:   'Overnight hold (buy the close, sell the next open) on dividend-adjusted daily bars, 2016 on, net of 1 bp per side (2 bp a night) — per ticker (SPY, QQQ): annualised Sharpe >= buy-and-hold\'s on the same days, AND worst drawdown no deeper than buy-and-hold\'s, AND mean net overnight return > 0 in both halves. Reported, not graded: the result before costs, and the open-to-close leg.',
   T10:  'Faber (2007) on SPY, EFA, IEF, VNQ, DBC at 20% each: an ETF is held while its month-end close (dividend-adjusted) is above the average of its last 10 month-end closes, otherwise that 20% is in T-bills (BIL, the 1-3 month Treasury bill ETF, dividend-adjusted); decided at the month-end close, traded at the NEXT session\'s close, 2 bp per side on everything traded, back to 20% each at every monthly trade. One trial: Sharpe over T-bills >= 0.5, AND >= the same five held 20% each (rebalanced monthly, same costs), AND worst drawdown no deeper than that benchmark\'s, AND mean excess return > 0 in both halves. SPY buy-and-hold is reported, not graded.',
   T11:  'Put credit spread on real SPX option prices, built from two Cboe indexes: daily return = PUT + PPUT − SPY total return (PUT = cash + short monthly at-the-money put; PPUT − SPY = the long monthly 5%-out-of-the-money put). The T8 line: annualised Sharpe >= SPY buy-and-hold\'s AND worst drawdown no deeper, 2016-01-04 on; both indexes current (<= 10 days old). One trial. The two legs are reported separately, not graded.',
+  // v1.5 — written 12/1, BEFORE T12 or T13 were ever computed. One shot each.
+  T12:  'Last half hour by dealer gamma: 15:30 to the close on shares, net of 1 bp per side. A day\'s gamma = SqueezeMetrics GEX at the PRIOR close, ranked against its previous 252 days. Two arms per ticker (SPY, QQQ), each graded alone: FOLLOW the day\'s direction (prior close to 15:30) on days in the lowest fifth; FADE it on days in the highest fifth. An arm passes if its mean net return per traded day > 0 with t >= 2.0 AND is > 0 in both halves, with at least 100 traded days in each half. Reported, not graded: the middle three fifths, negative-GEX days, and all days.',
+  T13:  'QQQ noise-area momentum (the T2 rule, unchanged) split by the same gamma ranking: days below the 252-day median vs days at or above it. Passes if the mean net daily return on low-gamma days exceeds that on high-gamma days with t >= 2.0 (unequal variances) AND the difference is > 0 in both halves AND the low-gamma days alone have Sharpe >= 0.5, with at least 100 days in every cell. One trial (QQQ). SPY and the thirds are reported, not graded.',
   T8:   'Per index (PUT, CNDR), 2016-01-04 to now vs SPY buy-and-hold total return on the same dates: annualised Sharpe >= SPY\'s AND worst drawdown no deeper than SPY\'s; the index series must be current (<= 10 days old). 2007-2015 is reported against SPX without dividends (no total-return SPY history before 2016) and is NOT graded — it flatters the option indexes by roughly the dividend yield.',
 };
 const MIN_HALF_DAYS = 250, MIN_CELL_DAYS = 60, MAX_STALE_DAYS = 10;
@@ -579,6 +586,66 @@ function runB2(daily = {}, closes = {}, series = {}, opts = {}) {
   return out;
 }
 
+// ── v1.5: dealer gamma (SqueezeMetrics GEX) ───────────────────────────────────────────────────────────────────────
+const GEX_WINDOW = 252, GEX_MIN_WINDOW = 200, GEX_MAX_GAP_DAYS = 6, GEX_MIN_CELL = 100;
+// gex: { 'YYYY-MM-DD': number }. at(date) -> { gex, pct, asOf } from the last file day BEFORE `date` (so it was known before
+// that day's open); pct = share of the 252 file days before it that were lower. null when there is no recent prior value.
+function gammaState(gex) {
+  const ds = Object.keys(gex || {}).filter(d => /^\d{4}-\d\d-\d\d$/.test(d) && isFinite(gex[d])).sort(), vals = ds.map(d => +gex[d]);
+  const at = (date) => {
+    let lo = 0, hi = ds.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (ds[mid] < date) lo = mid + 1; else hi = mid; }
+    const i = lo - 1; if (i < GEX_MIN_WINDOW) return null;
+    if ((Date.parse(date) - Date.parse(ds[i])) / 864e5 > GEX_MAX_GAP_DAYS) return null;      // a hole in the file: no stale value
+    const from = Math.max(0, i - GEX_WINDOW); let below = 0;
+    for (let j = from; j < i; j++) if (vals[j] < vals[i]) below++;
+    return { gex: vals[i], pct: below / (i - from), asOf: ds[i] };
+  };
+  return { at, last: ds[ds.length - 1] || null, n: ds.length };
+}
+const _noGamma = () => ({ note: 'no gamma history (SqueezeMetrics file not available)', pass: false, grade: 'INCOMPLETE' });
+
+function t12(days, gs) {
+  if (!gs || !gs.n) return { note: _noGamma().note, follow: _noGamma(), fade: _noGamma() };
+  const rows = [];
+  for (const d of days) {
+    if (!(d.prevClose > 0) || d.lastM < 955) continue;
+    const a = pxAt(d, 930), z = d.bars[d.bars.length - 1];
+    if (!a || a.m + 5 !== 930) continue;
+    const g = gs.at(d.date); if (!g) continue;
+    const rROD = (a.c - d.prevClose) / d.prevClose, rLH = (z.c - a.c) / a.c, dir = Math.sign(rROD);
+    if (!dir) continue;
+    rows.push({ date: d.date, pct: g.pct, gex: g.gex, follow: dir * rLH * 1e4 - 2 * COST_BP, fade: -dir * rLH * 1e4 - 2 * COST_BP });
+  }
+  const arm = (sel, k) => {
+    const rs = rows.filter(sel), full = summ(rs.map(r => r[k])), h = halves(rs, r => r[k]);
+    return { n: rs.length, full, halves: h, byYear: byYear(rs, r => r[k]),
+             ...grade(full.mean > 0 && full.t >= 2 && h.h1.mean > 0 && h.h2.mean > 0, h.h1.n >= GEX_MIN_CELL && h.h2.n >= GEX_MIN_CELL) };
+  };
+  return { n: rows.length, from: rows[0] && rows[0].date, to: rows.length ? rows[rows.length - 1].date : null,
+           follow: arm(r => r.pct < 0.2, 'follow'), fade: arm(r => r.pct >= 0.8, 'fade'),
+           midFollow: summ(rows.filter(r => r.pct >= 0.2 && r.pct < 0.8).map(r => r.follow)),
+           negFollow: summ(rows.filter(r => r.gex < 0).map(r => r.follow)), allFollow: summ(rows.map(r => r.follow)) };
+}
+
+// t2rows: the daily rows of t2() ({ date, ret }); graded only where the pass line says so (QQQ)
+function t13(t2rows, gs, graded = true) {
+  if (!gs || !gs.n) return { ..._noGamma(), graded };
+  const rows = [];
+  for (const r of t2rows || []) { const g = gs.at(r.date); if (g) rows.push({ date: r.date, ret: r.ret, pct: g.pct, low: g.pct < 0.5 }); }
+  const diff = (rs) => {
+    const a = summ(rs.filter(r => r.low).map(r => r.ret * 1e4)), b = summ(rs.filter(r => !r.low).map(r => r.ret * 1e4));
+    const se = Math.sqrt((a.sd ** 2) / (a.n || 1) + (b.sd ** 2) / (b.n || 1));
+    return { low: a, high: b, diff: a.n && b.n ? a.mean - b.mean : null, t: se > 0 ? (a.mean - b.mean) / se : null };
+  };
+  const full = diff(rows), h1 = diff(rows.filter(r => r.date < SPLIT)), h2 = diff(rows.filter(r => r.date >= SPLIT));
+  const sharpeLow = sharpe(rows.filter(r => r.low).map(r => r.ret)), sharpeHigh = sharpe(rows.filter(r => !r.low).map(r => r.ret));
+  const complete = [h1.low.n, h1.high.n, h2.low.n, h2.high.n].every(n => n >= GEX_MIN_CELL);
+  const thirds = [[0, 1 / 3], [1 / 3, 2 / 3], [2 / 3, 1.01]].map(([a, b]) => summ(rows.filter(r => r.pct >= a && r.pct < b).map(r => r.ret * 1e4)));
+  const g = grade(full.diff > 0 && full.t >= 2 && h1.diff > 0 && h2.diff > 0 && sharpeLow >= 0.5, complete);
+  return { n: rows.length, full, h1, h2, sharpeLow, sharpeHigh, thirds, graded, ...(graded ? g : { pass: false, grade: 'not graded' }) };
+}
+
 // ── run + report ────────────────────────────────────────────────────────────────────────────────────────────────
 function run(barsByTicker, ivByTicker = {}, vixFn = null, opts = {}) {
   const out = { pass: PASS, tickers: {} };
@@ -586,6 +653,10 @@ function run(barsByTicker, ivByTicker = {}, vixFn = null, opts = {}) {
   // v1.1: data must reach (close to) the run date, or every test on that ticker is INCOMPLETE
   const lasts = Object.values(grouped).map(d => d.length ? d[d.length - 1].date : '').filter(Boolean).sort();
   const asOf = opts.asOf || lasts[lasts.length - 1] || null;
+  // v1.5: dealer gamma history (opts.gex = { date: SqueezeMetrics GEX }); the series must be current too
+  const gs = opts.gex ? gammaState(opts.gex) : null;
+  const gexStale = gs && gs.last ? staleOf(gs.last, asOf) : null, gexCurrent = gexStale != null && gexStale <= MAX_STALE_DAYS;
+  if (gs) out.gex = { days: gs.n, last: gs.last, staleDays: gexStale, current: gexCurrent };
   for (const tk of Object.keys(grouped)) {
     const days = grouped[tk], to = days[days.length - 1] && days[days.length - 1].date;
     const staleDays = asOf && to ? Math.round((Date.parse(asOf) - Date.parse(to)) / 864e5) : null;
@@ -594,8 +665,12 @@ function run(barsByTicker, ivByTicker = {}, vixFn = null, opts = {}) {
     const r = { days: days.length, from: days[0] && days[0].date, to, staleDays, current,
       T1: t1(days, ivByTicker[tk] || null), T2: { ...r2, rows: undefined }, T2opt: t2opt(r2, ivByTicker[tk] || null), T2opt14: t2opt(r2, ivByTicker[tk] || null, { tradingDays: 10, spread: 0.03 }),
       T7: { ...t7(days, ivByTicker[tk] || null, opts.constants || null), rows: undefined }, T3: t3(days), T5: t5(days, r2, vixFn), T6: t6(days) };
+    const inc = (o) => { if (o && typeof o === 'object' && 'grade' in o && o.grade !== 'not graded') { o.pass = false; o.grade = 'INCOMPLETE'; } };
+    if (opts.gex) {
+      r.T12 = t12(days, gs); r.T13 = t13(r2.rows, gs, tk === 'QQQ');
+      if (!current || !gexCurrent) [r.T12.follow, r.T12.fade, r.T13].forEach(inc);
+    }
     if (!current) {   // stale data: nothing on this ticker can PASS
-      const inc = (o) => { if (o && typeof o === 'object' && 'grade' in o) { o.pass = false; o.grade = 'INCOMPLETE'; } };
       [r.T1, r.T2, r.T2opt, r.T2opt14, r.T7.a, r.T7.b, r.T7.c, r.T7.cOpt, r.T3, r.T5, r.T6.pd, r.T6.round].forEach(inc);
       r.T1.optPass = { dte0: false, dte2: false }; r.T1.optGrade = { dte0: 'INCOMPLETE', dte2: 'INCOMPLETE' };
       r.T2.holdBeatsCap = false; r.T2.holdGrade = 'INCOMPLETE';
@@ -604,6 +679,7 @@ function run(barsByTicker, ivByTicker = {}, vixFn = null, opts = {}) {
   }
   out.asOf = asOf;
   out.trials = Object.keys(out.tickers).length * 15;   // T1 x3, T2 + hold-vs-cap, T2-opt, T2-opt14, T7 a/b/c/cOpt, T3, T5, T6 x2
+  if (gs && gs.n) out.trials += Object.keys(out.tickers).length * 2 + (out.tickers.QQQ ? 1 : 0);   // T12 follow + fade per ticker; T13 on QQQ
   if (opts.t8Series) { out.T8 = t8(opts.t8Series, { asOf }); out.trials += Object.values(out.T8.graded || {}).filter(g => g.graded).length; }
   return out;
 }
@@ -699,6 +775,7 @@ function textReport(res, sources = {}) {
   L.push('');
   for (const [tk, r] of Object.entries(res.tickers)) {
     L.push(`════════ ${tk}  (${r.days} days, ${r.from} → ${r.to}) ════════`);
+    if (res.gex && !res.gex.current && tk === Object.keys(res.tickers)[0]) L.push(`   ⚠ gamma series ends ${res.gex.last} (${res.gex.staleDays} days before the run date) — T12 and T13 are INCOMPLETE`);
     if (r.current === false) L.push(`   ⚠ data ends ${r.staleDays} days before the run date (${res.asOf}) — every test on ${tk} is INCOMPLETE; rerun ${tk} on its own`);
     L.push(`T1 End-of-day momentum (Baltussen et al.): ${gr(r.T1)}`);
     L.push(`   follow the day's sign, 15:30→close, shares net: ${fs(r.T1.full)}`);
@@ -751,20 +828,39 @@ function textReport(res, sources = {}) {
       L.push(`   trend Sharpe low/mid/high VIX: ${['low', 'mid', 'high'].map(t => f2(r.T5.trend.all[t])).join(' / ')}  (halves: ${['low', 'high'].map(t => f2(r.T5.trend.h1[t])).join('→')} | ${['low', 'high'].map(t => f2(r.T5.trend.h2[t])).join('→')})`);
       L.push(`   fade  Sharpe low/mid/high VIX: ${['low', 'mid', 'high'].map(t => f2(r.T5.fade.all[t])).join(' / ')}  (halves: ${['low', 'high'].map(t => f2(r.T5.fade.h1[t])).join('→')} | ${['low', 'high'].map(t => f2(r.T5.fade.h2[t])).join('→')}) · fade overall Sharpe ${f2(r.T5.fadeSharpeAll)}`);
     }
+    if (r.T12) {
+      if (r.T12.note) L.push(`T12 Last half hour by dealer gamma: not run — ${r.T12.note}`);
+      else {
+        L.push(`T12 Last half hour by dealer gamma (Baltussen et al.; GEX at the prior close vs its last 252 days), ${r.T12.from} → ${r.T12.to}`);
+        L.push(`   FOLLOW the day, lowest-fifth gamma: ${gr(r.T12.follow)}   ${fs(r.T12.follow.full)} · halves: 2016-20 ${fs(r.T12.follow.halves.h1)} | 2021-on ${fs(r.T12.follow.halves.h2)}`);
+        L.push(`   FADE the day, highest-fifth gamma:  ${gr(r.T12.fade)}   ${fs(r.T12.fade.full)} · halves: 2016-20 ${fs(r.T12.fade.halves.h1)} | 2021-on ${fs(r.T12.fade.halves.h2)}`);
+        L.push(`   not graded — follow on the middle three fifths: ${fs(r.T12.midFollow)} · on negative-GEX days: ${fs(r.T12.negFollow)} · on all days: ${fs(r.T12.allFollow)}`);
+        L.push(`   by year (bp, follow low / fade high): ${Object.keys(r.T12.follow.byYear).map(y => `${y} ${f2(r.T12.follow.byYear[y].mean, 1)}/${r.T12.fade.byYear[y] ? f2(r.T12.fade.byYear[y].mean, 1) : '—'}`).join('  ')}`);
+      }
+    }
+    if (r.T13) {
+      if (r.T13.note) L.push(`T13 Noise-area momentum on low- vs high-gamma days: not run — ${r.T13.note}`);
+      else {
+        L.push(`T13 Noise-area momentum (T2) on low- vs high-gamma days: ${r.T13.graded ? gr(r.T13) : 'not graded (the trial is QQQ)'}`);
+        L.push(`   below-median gamma ${fs(r.T13.full.low)}, Sharpe ${f2(r.T13.sharpeLow)} · at/above median ${fs(r.T13.full.high)}, Sharpe ${f2(r.T13.sharpeHigh)} · difference ${f2(r.T13.full.diff, 1)} bp (t ${f2(r.T13.full.t)})`);
+        L.push(`   difference by half: 2016-20 ${f2(r.T13.h1.diff, 1)} bp (t ${f2(r.T13.h1.t)}) | 2021-on ${f2(r.T13.h2.diff, 1)} bp (t ${f2(r.T13.h2.t)}) · by gamma third, low → high: ${r.T13.thirds.map(t => f2(t.mean, 1)).join(' / ')} bp a day`);
+      }
+    }
     L.push(`T6 Continuation after a level breaks (Osler): prior-day high/low ${gr(r.T6.pd)} ${fs(r.T6.pd.full)} | $5 round numbers ${gr(r.T6.round)} ${fs(r.T6.round.full)}`);
     L.push(`   halves: pd ${f2(r.T6.pd.h1.mean, 1)} / ${f2(r.T6.pd.h2.mean, 1)} bp · round ${f2(r.T6.round.h1.mean, 1)} / ${f2(r.T6.round.h2.mean, 1)} bp`);
     L.push('');
   }
   if (res.T8) { L.push(...t8Report(res.T8)); L.push(''); }
-  L.push('PRE-REGISTERED PASS LINES (T1-T6 written before the first run; T2opt/CONC/GRADE added in v1.1, T2opt14/T7 in v1.2, T8 in v1.3, each before its first run)');
+  L.push('PRE-REGISTERED PASS LINES (T1-T6 written before the first run; T2opt/CONC/GRADE added in v1.1, T2opt14/T7 in v1.2, T8 in v1.3, T9-T11 in v1.4, T12/T13 in v1.5, each before its first run)');
   for (const [k, v] of Object.entries(PASS)) L.push(`  ${k}: ${v}`);
   L.push('');
   L.push('Limits: T2 approximates the published rules; options are Black-Scholes on the daily VIX/VXN (no intraday skew or term');
   L.push('structure); bars are 5-minute (a stop can only trigger on the half-hour check, as in the paper). Not testable here:');
-  L.push('dealer gamma, expiration pinning, macro days — no history in Alpaca; gamma is being collected live (flows.js).');
+  L.push('expiration pinning, macro days. T12/T13 use the SqueezeMetrics daily GEX estimate (S&P 500 options, one value a day);');
+  L.push('it is not APEX\'s own intraday gamma reading, and it applies the S&P figure to QQQ as well.');
   return L.join('\n');
 }
 
 module.exports = { PASS, groupDays, pxAt, summ, sharpe, t1, t2, t2Day, t2opt, t3, t5, t6, t7, adxOf, t8, seriesStats, t8Report, fadeDay, concentration, run, textReport, etParts,
-  t9, t10, t11, runB2, b2Report, B2_ETFS,
+  t9, t10, t11, runB2, b2Report, B2_ETFS, gammaState, t12, t13,
   MIN_HALF_DAYS, MIN_CELL_DAYS, MAX_STALE_DAYS };

@@ -743,7 +743,8 @@ input[type=text]:focus{border-color:var(--blue)}
     <div style="font-size:12px;color:var(--text);line-height:1.6">
       Runs the pre-registered tests on SPY and QQQ 5-minute bars from 2016: end-of-day momentum (Baltussen et al. 2021; Gao et al. 2018),
       noise-area momentum held to a trailing stop or the close vs. a 60-minute cap (Zarattini &amp; Aziz 2024), APEX's own intraday-trend sleeve replayed with its live rules, turn of the month
-      (McConnell &amp; Xu 2008), volatility picking trend vs. fade, and continuation after a level breaks (Osler). <b>T8</b> (its own button) tests selling premium on real option prices: Cboe's put-write and iron-condor indexes vs. holding SPY. <b>T9–T11</b> (its own button, 11/25) run on daily data: holding only overnight vs. buy-and-hold (Cliff, Cooper &amp; Gulen 2008),
+      (McConnell &amp; Xu 2008), volatility picking trend vs. fade, and continuation after a level breaks (Osler). <b>T12/T13</b> (12/1) add dealer gamma from the SqueezeMetrics daily series: the last half hour followed on low-gamma days and faded on high-gamma days
+      (Baltussen et al. 2021), and whether the momentum rule earns more on low-gamma days. <b>T8</b> (its own button) tests selling premium on real option prices: Cboe's put-write and iron-condor indexes vs. holding SPY. <b>T9–T11</b> (its own button, 11/25) run on daily data: holding only overnight vs. buy-and-hold (Cliff, Cooper &amp; Gulen 2008),
       the 10-month trend rule on five ETFs (Faber 2007), and a put credit spread built from Cboe's PUT and PPUT indexes vs. SPY. The pass lines were
       written before the first run and are printed with the results. Every trial is shown, pass or fail.
     </div>
@@ -3099,6 +3100,8 @@ function _fbtVerdicts(res) {
     ['T7a APEX intraday-trend as live (options)', r => r.T7 ? G(r.T7.a) : '—'], ['T7b Same entries: holding beats live exits', r => r.T7 ? G(r.T7.b) : '—'],
     ['T7c Held version, shares', r => r.T7 ? G(r.T7.c) : '—'], ['T7c-opt Held version, options', r => r.T7 ? G(r.T7.cOpt) : '—'],
     ['T2 one year > 50% of P&L (diagnostic)', r => r.T2.conc ? (r.T2.conc.tooConcentrated == null ? 'n/a' : r.T2.conc.tooConcentrated ? 'YES ' + r.T2.conc.topYear : 'no') : '—'],
+    ['T12 Last half hour: follow the day, lowest-fifth gamma (v1.5)', r => r.T12 ? G(r.T12.follow) : '—'], ['T12 Last half hour: fade the day, highest-fifth gamma', r => r.T12 ? G(r.T12.fade) : '—'],
+    ['T13 Momentum (T2) earns more on low-gamma days', r => r.T13 ? r.T13.grade : '—'],
     ['T3 Turn of the month', r => G(r.T3, r.T3.pass)],
     ['T5 Volatility picks the sleeve', r => G(r.T5, r.T5.pass)], ['T6 Break continuation: prior-day high/low', r => G(r.T6.pd, r.T6.pd.pass)], ['T6 Break continuation: $5 round numbers', r => G(r.T6.round, r.T6.round.pass)]];
   const col = (v) => v === 'PASS' || v === 'no' ? 'var(--green)' : v === 'INCOMPLETE' || v === 'n/a' || v === '—' || v === 'not graded' ? 'var(--yellow, #e0b000)' : 'var(--red)';

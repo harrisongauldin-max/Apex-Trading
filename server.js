@@ -1824,7 +1824,12 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
     const vixPrev = Object.keys(VIX).length ? prevOf(VIX) : null, vxnPrev = Object.keys(VXN).length ? prevOf(VXN) : null;
     const iv = { SPY: vixPrev ? (d) => { const v = vixPrev(d); return v ? v / 100 : null; } : null,
                  QQQ: vxnPrev ? (d) => { const v = vxnPrev(d); return v ? v / 100 : null; } : (vixPrev ? (d) => { const v = vixPrev(d); return v ? v * 1.2 / 100 : null; } : null) };
-    const result = FB.run(bars, iv, vixPrev, { asOf: endDay || DAYCTX_FB.etDateStr(Date.now()), t8Series });
+    // v1.5 (12/1): dealer gamma history for T12/T13 — the SqueezeMetrics daily GEX file (public; S&P 500, May 2011 on).
+    // Used for these tests only; nothing is stored or republished. Unreachable -> T12/T13 say so and nothing else changes.
+    const gexSeries = TO.parseSeriesCsv(await getText("https://squeezemetrics.com/monitor/static/DIX.csv"));
+    const gexOk = Object.keys(gexSeries).length > 1000;
+    sources["SqueezeMetrics GEX"] = gexOk ? `${Object.keys(gexSeries).length} days to ${_lastOf(gexSeries)}` : "unavailable — T12/T13 not run";
+    const result = FB.run(bars, iv, vixPrev, { asOf: endDay || DAYCTX_FB.etDateStr(Date.now()), t8Series, gex: gexOk ? gexSeries : {} });
     const report = FB.textReport(result, sources);
     logEvent("scan", `[FLOW-HARNESS] ran in ${((Date.now() - t0) / 1000).toFixed(0)}s — ${Object.entries(result.tickers).map(([tk, r]) => `${tk} (${r.from}→${r.to}): T1 ${r.T1.grade}, T2 ${r.T2.grade}, T2-opt ${r.T2opt.grade}, T2-opt14 ${r.T2opt14.grade}, T7 ${r.T7.a.grade}/${r.T7.b.grade}/${r.T7.c.grade}/${r.T7.cOpt.grade} (${r.T7.trades} trades), T3 ${r.T3.grade}, T5 ${r.T5.grade}, T6 ${r.T6.pd.grade}/${r.T6.round.grade}`).join(" | ")}` + (result.T8 && result.T8.graded ? ` | T8 ${Object.entries(result.T8.graded).filter(([, g]) => g.graded).map(([k, g]) => `${k} ${g.grade}`).join(", ")}` : ""));
     if (req.query.format === "json") return res.json({ start, sources, result, report });
