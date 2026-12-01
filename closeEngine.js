@@ -188,14 +188,40 @@ async function syncCashFromAlpaca() {
     // reading is skipped; the next sync (5 min, or the next option close) takes a clean one.
     let _qm = null, _qmSeq = 0;
     try { _qm = require('./qqqMomentum'); _qmSeq = _qm.flightSeq(); } catch (_) { _qm = null; }
+    // 12/1: what the share sleeves have done to cash is read from the BROKER's own share positions, once before and once
+    // after the account reading. Found 12/1 at 10:00:11 ET: a resting WTRG sell-stop had filled 22 shares at Alpaca, the
+    // stocks book did not record it for another 45 s, so the book-based adjustment missed $1,001 of short proceeds; cash
+    // read $1,001 high, the >$500 branch re-based on it, and the next sync took it back out. A sleeve's book only learns
+    // of a fill at its next tick; the broker's position list has it at once. Signed cost of the shares held = what a long
+    // spent (+) or a short received (−). null = the list could not be read.
+    const _shareAdjAtBroker = async () => {
+      const ps = await alpacaGet("/positions");
+      if (!Array.isArray(ps)) return null;
+      let a = 0;
+      for (const p of ps) {
+        if (!p || /\d{6}[CP]\d{8}$/.test(String(p.symbol || ""))) continue;      // an option: the options book's own
+        const q = parseFloat(p.qty), px = parseFloat(p.avg_entry_price);
+        if (!isFinite(q) || !isFinite(px) || !q) continue;
+        a += (q < 0 || p.side === "short" ? -1 : 1) * Math.abs(q) * px;
+      }
+      return +a.toFixed(2);
+    };
+    const _adjBefore = await _shareAdjAtBroker();
     const acct = await alpacaGet("/account");
     if (!acct || !acct.cash) return;
     if (_qm && (_qm.inFlight(state) || _qm.flightSeq() !== _qmSeq)) return;
+    const _adjAfter = _adjBefore == null ? null : await _shareAdjAtBroker();
+    // the share positions changed while the account was being read: a fill landed in between, so this cash figure and
+    // either position list may not belong together. Skip it; the next sync (5 min, or the next option close) is clean.
+    if (_adjBefore != null && _adjAfter != null && Math.abs(_adjBefore - _adjAfter) > 0.01) return;
     // 11/02: the stocks-in-play share sleeve moves Alpaca cash by its notional (a long spends it, a short receives it).
     // Back that out so options sizing, heat, the capital floor and peakCash see the same cash they would without it.
     let _sipAdj = 0;
-    try { _sipAdj = require('./stocksInPlay').cashAdjustment(state) || 0; } catch (_) { _sipAdj = 0; }
-    try { _sipAdj += require('./qqqMomentum').cashAdjustment(state) || 0; } catch (_) {}   // 11/25: the QQQ momentum sleeve's shares, same treatment
+    if (_adjBefore != null && _adjAfter != null) _sipAdj = _adjAfter;
+    else {                                              // position list unreadable: the sleeves' own books, as before 12/1
+      try { _sipAdj = require('./stocksInPlay').cashAdjustment(state) || 0; } catch (_) { _sipAdj = 0; }
+      try { _sipAdj += require('./qqqMomentum').cashAdjustment(state) || 0; } catch (_) {}   // 11/25: the QQQ momentum sleeve's shares, same treatment
+    }
     const alpacaCash      = parseFloat((parseFloat(acct.cash) + _sipAdj).toFixed(2));
     state._sipCashAdj     = _sipAdj;
     const alpacaBuyPower  = parseFloat(acct.buying_power || acct.cash);

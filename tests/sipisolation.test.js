@@ -2,7 +2,8 @@
 "use strict";
 const H = require("./helpers"); H.quiet();
 let positions = [], acct = { cash: "80000", equity: "82000", buying_power: "300000", options_buying_power: "60000" };
-H.mockBroker({ get: (u) => (u === "/positions" ? positions : u.startsWith("/account") ? acct : undefined) });
+let posOf = () => positions;     // closeEngine binds the broker once, so the tests switch behaviour through this
+H.mockBroker({ get: (u) => (u === "/positions" ? posOf() : u.startsWith("/account") ? acct : undefined) });
 const S = require(H.R("state.js")); const st = S.state; const LOG = []; S.logEvent = (t, m) => LOG.push(t + ": " + m);
 const CE = require(H.R("closeEngine.js"));
 const REC = require(H.R("reconciler.js"));
@@ -16,10 +17,32 @@ const fs = require("fs");
     { sym: "BBB", side: "short", filledQty: 50, fillPx: 20, exitQty: 0 },
     { sym: "CCC", side: "long", filledQty: 10, fillPx: 30, exitQty: 10 },   // closed: no adjustment
   ], carry: [] };
+  // 12/1: the adjustment comes from the BROKER's share positions (the sleeve's book only learns of a fill at its next tick)
+  const AAA = { symbol: "AAA", qty: "100", avg_entry_price: "50.00", side: "long" }, BBB = { symbol: "BBB", qty: "-50", avg_entry_price: "20.00", side: "short" };
+  const OPT = { symbol: "SPY261106C00690000", qty: "1", avg_entry_price: "5.00", side: "long" };
+  positions = [AAA, BBB, OPT];
   await CE.syncCashFromAlpaca();
-  H.ok(Math.abs(st.cash - 84000) < 0.01 && Math.abs(st._sipCashAdj - 4000) < 0.01, "options cash = Alpaca cash + long cost - short proceeds ($80,000 + $4,000)", `cash ${st.cash}, adj ${st._sipCashAdj}`);
+  H.ok(Math.abs(st.cash - 84000) < 0.01 && Math.abs(st._sipCashAdj - 4000) < 0.01, "options cash = Alpaca cash + long cost - short proceeds ($80,000 + $4,000); an option position is not backed out", `cash ${st.cash}, adj ${st._sipCashAdj}`);
+  // the 12/1 case: a resting sell-stop has filled 22 shares at the broker ($1,001 received) and the book does not know yet
+  const WTRG = { symbol: "WTRG", qty: "-22", avg_entry_price: "45.5045", side: "short" };
+  positions = [AAA, BBB, WTRG]; acct = { ...acct, cash: "81001.10" }; LOG.length = 0;
+  await CE.syncCashFromAlpaca();
+  H.ok(Math.abs(st.cash - 84000) < 0.01 && !LOG.some(l => /CASH SYNC/.test(l)), "a fill the book has not recorded yet (12/1 WTRG, 22 sh short): cash is unchanged — no $1,001 drift, no re-base", `cash ${st.cash}`);
+  // qty reported without a sign but side 'short' is still a short
+  positions = [AAA, BBB, { ...WTRG, qty: "22" }]; await CE.syncCashFromAlpaca();
+  H.ok(Math.abs(st.cash - 84000) < 0.01, "a short is recognised by a negative quantity or by side");
+  // a fill lands between the two position readings: the reading is skipped
+  let nPos = 0; const flip = [[AAA, BBB], [AAA, BBB, WTRG]];
+  posOf = () => flip[Math.min(nPos++, 1)];
+  st.cash = 12345; await CE.syncCashFromAlpaca();
+  H.ok(st.cash === 12345 && nPos === 2, "share positions changed while the account was read -> this reading is skipped (two position readings, one before and one after)");
+  // the position list cannot be read: fall back to the sleeves' books, as before 12/1
+  posOf = () => null; acct = { ...acct, cash: "80000" };
+  st.cash = 84000; await CE.syncCashFromAlpaca();
+  H.ok(Math.abs(st.cash - 84000) < 0.01 && Math.abs(st._sipCashAdj - 4000) < 0.01, "position list unreadable -> the book-based adjustment is used ($4,000 from the sleeve's own records)");
+  positions = []; posOf = () => positions;
   st._sip = null; await CE.syncCashFromAlpaca();
-  H.ok(st.cash === 80000, "no sleeve state: cash sync exactly as before");
+  H.ok(st.cash === 80000, "no share positions: cash sync exactly as before");
 
   // reconciler: share positions are never adopted as options orphans, and never remove an option position
   REC.initReconciler({ state: st, logFn: (t, m) => LOG.push(t + ": " + m) });
