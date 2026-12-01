@@ -743,7 +743,8 @@ input[type=text]:focus{border-color:var(--blue)}
     <div style="font-size:12px;color:var(--text);line-height:1.6">
       Runs the pre-registered tests on SPY and QQQ 5-minute bars from 2016: end-of-day momentum (Baltussen et al. 2021; Gao et al. 2018),
       noise-area momentum held to a trailing stop or the close vs. a 60-minute cap (Zarattini &amp; Aziz 2024), APEX's own intraday-trend sleeve replayed with its live rules, turn of the month
-      (McConnell &amp; Xu 2008), volatility picking trend vs. fade, and continuation after a level breaks (Osler). <b>T8</b> (its own button) tests selling premium on real option prices: Cboe's put-write and iron-condor indexes vs. holding SPY. The pass lines were
+      (McConnell &amp; Xu 2008), volatility picking trend vs. fade, and continuation after a level breaks (Osler). <b>T8</b> (its own button) tests selling premium on real option prices: Cboe's put-write and iron-condor indexes vs. holding SPY. <b>T9–T11</b> (its own button, 11/25) run on daily data: holding only overnight vs. buy-and-hold (Cliff, Cooper &amp; Gulen 2008),
+      the 10-month trend rule on five ETFs (Faber 2007), and a put credit spread built from Cboe's PUT and PPUT indexes vs. SPY. The pass lines were
       written before the first run and are printed with the results. Every trial is shown, pass or fail.
     </div>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px">
@@ -754,6 +755,7 @@ input[type=text]:focus{border-color:var(--blue)}
       </select>
       <button class="btn btn-green" id="fbt-run" onclick="runFlowHarnessTab()">▶ RUN HARNESS</button>
       <button class="btn" id="fbt-run-t8" onclick="runFlowHarnessTab('T8')" style="background:#2a1a00;border:1px solid #DD550C;color:#ffb070" title="T8 only: Cboe put-write (PUT) and iron-condor (CNDR) indexes vs SPY buy-and-hold. Seconds; runs during market hours.">▶ RUN T8 — SELLING PREMIUM (any time)</button>
+      <button class="btn" id="fbt-run-b2" onclick="runFlowHarnessTab('B2')" style="background:#001a2a;border:1px solid #00c4ff;color:#7fdcff" title="T9-T11 only, on daily data: overnight hold (SPY, QQQ), the Faber 10-month trend rule on five ETFs, and a put credit spread built from two Cboe indexes. Seconds; runs during market hours.">▶ RUN T9–T11 — OVERNIGHT · ETF TREND · PUT SPREAD (any time)</button>
       <button class="btn" id="fbt-dl" onclick="downloadFlowHarnessReport()" disabled style="opacity:.5">⬇ DOWNLOAD REPORT</button>
       <span id="fbt-status" style="font-size:11px;color:var(--muted)">Not run yet. RUN HARNESS: after 4:15 PM ET only (10 years of 5-minute bars, about 2-5 minutes). RUN T8: any time, a few seconds.</span>
     </div>
@@ -3106,7 +3108,24 @@ function _fbtVerdicts(res) {
   for (const [name, f] of rows) h += `<tr style="border-top:1px solid var(--border)"><td style="padding:4px 8px">${name}</td>` +
     tks.map(t => { let v = '—'; try { v = f(res.tickers[t]); } catch (_) {} return `<td style="padding:4px 8px;text-align:center;font-weight:700;color:${col(v)}">${v}</td>`; }).join('') + '</tr>';
   h += '</tbody></table></div>';
-  if (!tks.length) h = '';   // T8-only run: no per-ticker grid
+  if (!tks.length) h = '';   // T8-only or T9-T11 run: no per-ticker grid
+  // v1.4: T9-T11 on daily data — one row per trial: the strategy beside the benchmark its pass line names
+  if (res.T9 || res.T10 || res.T11) {
+    const pc = (x) => x == null || !isFinite(x) ? '—' : (x >= 0 ? '+' : '') + (x * 100).toFixed(1) + '%', f = (x) => x == null || !isFinite(x) ? '—' : x.toFixed(2);
+    const b2 = [];
+    for (const [tk, r] of Object.entries(res.T9 || {})) b2.push([`T9 Overnight hold — ${tk}`, r, r.night && [r.night.sharpe, r.hold.sharpe, r.night.maxDD, r.hold.maxDD, r.night.cagr], 'buy-and-hold']);
+    if (res.T10) b2.push(['T10 Five-ETF trend (Faber) — Sharpe over T-bills', res.T10, res.T10.trend && [res.T10.trend.sharpeX, res.T10.hold.sharpeX, res.T10.trend.stats.maxDD, res.T10.hold.stats.maxDD, res.T10.trend.stats.cagr], 'holding all five']);
+    if (res.T11) b2.push(['T11 Put credit spread (Cboe PUT + PPUT)', res.T11, res.T11.spread && [res.T11.spread.sharpe, res.T11.spy.sharpe, res.T11.spread.maxDD, res.T11.spy.maxDD, res.T11.spread.cagr], 'SPY']);
+    h += '<div class="card" style="padding:10px 16px;margin-bottom:12px"><div style="font-size:11px;font-weight:700;color:var(--blue);margin-bottom:6px">T9–T11 ON DAILY DATA, 2016 → (each against the benchmark its pass line names)</div>' +
+      '<table style="width:100%;font-size:12px;border-collapse:collapse"><thead><tr style="color:var(--muted)"><th style="text-align:left;padding:4px 8px">Test</th><th>Grade</th><th>CAGR</th><th>Sharpe</th><th>Benchmark Sharpe</th><th>Worst drawdown</th><th>Benchmark worst DD</th><th style="text-align:left;padding:4px 8px">Benchmark</th></tr></thead><tbody>';
+    for (const [name, r, n, bench] of b2) {
+      const v = (r && r.grade) || '—';
+      h += `<tr style="border-top:1px solid var(--border)"><td style="padding:4px 8px">${name}</td><td style="text-align:center;font-weight:700;color:${col(v)}">${v}</td>` +
+        (n ? `<td style="text-align:center">${pc(n[4])}</td><td style="text-align:center">${f(n[0])}</td><td style="text-align:center">${f(n[1])}</td><td style="text-align:center">${pc(n[2])}</td><td style="text-align:center">${pc(n[3])}</td><td style="padding:4px 8px;color:var(--muted)">${bench}</td>`
+           : `<td colspan="6" style="padding:4px 8px;color:var(--muted)">not run — ${String((r && r.note) || 'no data').replace(/[&<>]/g, '')}</td>`) + '</tr>';
+    }
+    h += '</tbody></table></div>';
+  }
   // v1.3: T8 — premium selling on real option prices vs SPY buy-and-hold (one row per Cboe index)
   if (res.T8 && res.T8.graded && Object.keys(res.T8.graded).length) {
     const pc = (x) => x == null ? '—' : (x >= 0 ? '+' : '') + (x * 100).toFixed(1) + '%', f = (x) => x == null ? '—' : x.toFixed(2);
@@ -3121,13 +3140,13 @@ function _fbtVerdicts(res) {
   return h;
 }
 async function runFlowHarnessTab(mode) {
-  const btn = document.getElementById(mode === 'T8' ? 'fbt-run-t8' : 'fbt-run'), btnLabel = btn ? btn.textContent : '', st = document.getElementById('fbt-status'), dl = document.getElementById('fbt-dl'), out = document.getElementById('fbt-results');
+  const btn = document.getElementById(mode === 'T8' ? 'fbt-run-t8' : mode === 'B2' ? 'fbt-run-b2' : 'fbt-run'), btnLabel = btn ? btn.textContent : '', st = document.getElementById('fbt-status'), dl = document.getElementById('fbt-dl'), out = document.getElementById('fbt-results');
   const start = (document.getElementById('fbt-start') || {}).value || '2016-01-01';
-  const tks = mode === 'T8' ? 'T8' : ((document.getElementById('fbt-tickers') || {}).value || 'SPY,QQQ');
+  const tks = mode === 'T8' || mode === 'B2' ? mode : ((document.getElementById('fbt-tickers') || {}).value || 'SPY,QQQ');
   const s = sessionStorage.getItem('apexSecret') || prompt('Enter APEX secret:') || '';
-  btn.disabled = true; btn.textContent = '⏳ RUNNING…'; st.textContent = mode === 'T8' ? 'Fetching SPY daily history and the Cboe indexes… (a few seconds)' : 'Fetching 5-minute history and running the tests… (2-5 min)'; st.style.color = 'var(--muted)';
+  btn.disabled = true; btn.textContent = '⏳ RUNNING…'; st.textContent = mode === 'T8' ? 'Fetching SPY daily history and the Cboe indexes… (a few seconds)' : mode === 'B2' ? 'Fetching daily history for seven ETFs and two Cboe indexes… (a few seconds)' : 'Fetching 5-minute history and running the tests… (2-5 min)'; st.style.color = 'var(--muted)';
   try {
-    const r = await fetch('/api/flow-backtest?format=json&start=' + encodeURIComponent(start) + (tks === 'T8' ? '&tests=T8' : '&tickers=' + encodeURIComponent(tks)), { headers: { 'x-argo-secret': s } });
+    const r = await fetch('/api/flow-backtest?format=json&start=' + encodeURIComponent(start) + (tks === 'T8' || tks === 'B2' ? '&tests=' + tks : '&tickers=' + encodeURIComponent(tks)), { headers: { 'x-argo-secret': s } });
     if (!r.ok) { const t = await r.text(); st.textContent = 'Failed: HTTP ' + r.status + (r.status === 401 ? ' (bad/missing secret)' : r.status === 404 ? ' (server.js / flowBacktest.js not deployed?)' : '') + ' ' + t.slice(0, 200); st.style.color = 'var(--red)'; return; }
     if (s) sessionStorage.setItem('apexSecret', s);
     _fbtLast = await r.json();

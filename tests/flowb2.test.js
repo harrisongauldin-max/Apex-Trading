@@ -123,6 +123,15 @@ const near = (a, b, tol) => Math.abs(a - b) <= tol;
     H.ok(txt.status === 200 && typeof txt.body === "string" && /APEX FLOW HARNESS v1\.4/.test(txt.body), "plain-text report by default (tests=b2 in any case)");
     cboeDown = true; const nc = await call({ tests: "B2", format: "json" });
     H.ok(nc.status === 200 && nc.json.result.T11.note && nc.json.result.T9.SPY.grade === direct.T9.SPY.grade && !nc.json.result.T10.note && /T11 Put credit spread[\s\S]*not run/.test(nc.json.report), "Cboe unreachable: T9 and T10 still run; T11 says it could not");
+    // ───────── dashboard: FLOW HARNESS tab has a button for it and renders the result ─────────
+    const html = H.read("public/index.html");
+    H.ok(/id="fbt-run-b2" onclick="runFlowHarnessTab\('B2'\)"/.test(html) && /mode === 'B2' \? 'fbt-run-b2'/.test(html) && /tks === 'T8' \|\| tks === 'B2' \? '&tests=' \+ tks/.test(html), "dashboard: a RUN T9–T11 button calls /api/flow-backtest?format=json&tests=B2 with the secret header");
+    { const a = html.indexOf("function _fbtVerdicts(res) {"), b = html.indexOf("async function runFlowHarnessTab(mode)");
+      const fn = new Function(html.slice(a, b) + "; return _fbtVerdicts;")();
+      const card = fn(q.json.result), cardNo = fn(nc.json.result);
+      H.ok(/T9 Overnight hold — SPY/.test(card) && /T9 Overnight hold — QQQ/.test(card) && /T10 Five-ETF trend/.test(card) && /T11 Put credit spread/.test(card) && (card.match(/>(PASS|fail|INCOMPLETE)</g) || []).length === 4 && !/undefined|NaN/.test(card), "dashboard: the verdict card shows the four trials with grade, Sharpe and drawdown beside their benchmarks", (card.match(/>(PASS|fail|INCOMPLETE)</g) || []).join(" "));
+      H.ok(/T11 Put credit spread[^<]*<\/td><td[^>]*>INCOMPLETE<\/td><td colspan="6"[^>]*>not run — no history for PUT, PPUT/.test(cardNo), "dashboard: a test whose data is missing shows 'not run' and why");
+      const old = fn({ tickers: {}, T8: { graded: {} } }); H.ok(old === "", "dashboard: a T8-only result still renders as before (no T9–T11 card)"); }
     const busy = await call({});
     H.ok(busy.status === 409, "the full 5-minute harness still refuses to run mid-session");
   } catch (e) { H.ok(false, "flow B2 test crashed", e.stack.split("\n").slice(0, 5).join(" | ")); }

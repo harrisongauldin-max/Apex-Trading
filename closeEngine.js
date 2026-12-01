@@ -624,6 +624,9 @@ async function _doClosePosition(ticker, reason, exitPremium = null, contractSym 
       logEvent("warn", `[SPIRAL] ${consecLosses} consecutive ${posType} losses (total trades: ${totalTrades})`);
       if (totalTrades >= 20) {
         state._spiralActive = posType;
+        // 11/30: the start time was never set, so the scanner read the block's age as Infinity and cleared it on its next
+        // pass ("auto-cleared after Infinitymin" within a second, every time since 10/20). The block has never held.
+        state._spiralActiveSince = Date.now();
         logEvent("warn", `[SPIRAL] ${posType} entries blocked — 20+ trade history confirms pattern`);
       } else {
         logEvent("warn", `[SPIRAL] Block NOT activated — only ${totalTrades} total trades (need 20+ to confirm spiral)`);
@@ -632,7 +635,7 @@ async function _doClosePosition(ticker, reason, exitPremium = null, contractSym 
   } else {
     state._spiralTracker[posType] = 0;
     if (state._spiralActive === posType) {
-      state._spiralActive = null;
+      state._spiralActive = null; state._spiralActiveSince = null;
       logEvent("scan", `[SPIRAL] ${posType} spiral broken - consecutive wins reset`);
     }
   }
