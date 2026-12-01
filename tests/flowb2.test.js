@@ -125,7 +125,7 @@ const near = (a, b, tol) => Math.abs(a - b) <= tol;
     H.ok(nc.status === 200 && nc.json.result.T11.note && nc.json.result.T9.SPY.grade === direct.T9.SPY.grade && !nc.json.result.T10.note && /T11 Put credit spread[\s\S]*not run/.test(nc.json.report), "Cboe unreachable: T9 and T10 still run; T11 says it could not");
     // ───────── dashboard: FLOW HARNESS tab has a button for it and renders the result ─────────
     const html = H.read("public/index.html");
-    H.ok(/id="fbt-run-b2" onclick="runFlowHarnessTab\('B2'\)"/.test(html) && /mode === 'B2' \? 'fbt-run-b2'/.test(html) && /tks === 'T8' \|\| tks === 'B2' \? '&tests=' \+ tks/.test(html), "dashboard: a RUN T9–T11 button calls /api/flow-backtest?format=json&tests=B2 with the secret header");
+    H.ok(/id="fbt-run-b2" onclick="runFlowHarnessTab\('B2'\)"/.test(html) && /mode === 'B2' \? 'fbt-run-b2'/.test(html) && /tks === 'T8' \|\| tks === 'B2' \|\| tks === 'B3' \? '&tests=' \+ tks/.test(html), "dashboard: a RUN T9–T11 button calls /api/flow-backtest?format=json&tests=B2 with the secret header");
     { const a = html.indexOf("function _fbtVerdicts(res) {"), b = html.indexOf("async function runFlowHarnessTab(mode)");
       const fn = new Function(html.slice(a, b) + "; return _fbtVerdicts;")();
       const card = fn(q.json.result), cardNo = fn(nc.json.result);

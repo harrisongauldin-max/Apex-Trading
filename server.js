@@ -1726,7 +1726,8 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
     // v1.3 (10/19): ?tests=T8 runs only the premium-selling benchmark test (1 Alpaca call + 4 Cboe files) — allowed any time
     const onlyT8 = String(req.query.tests || "").toUpperCase() === "T8";
     const onlyB2 = String(req.query.tests || "").toUpperCase() === "B2";
-    if (!onlyT8 && !onlyB2 && wd && h >= 9.25 && h < 16.25 && req.query.force !== "1")
+    const onlyB3 = String(req.query.tests || "").toUpperCase() === "B3";
+    if (!onlyT8 && !onlyB2 && !onlyB3 && wd && h >= 9.25 && h < 16.25 && req.query.force !== "1")
       return res.status(409).type("text/plain").send("The flow harness runs outside market hours (it pulls ~10 years of 5-minute bars). Run it after 4:15 PM ET, or add &force=1.");
     const FB = require("./flowBacktest"), TO = require("./trendOptions"), DAYCTX_FB = require("./dayContext");
     const { ALPACA_DATA } = require("./constants");
@@ -1734,24 +1735,51 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
     const nf = require("node-fetch");
     // v1.4 (11/25): ?tests=B2 runs only the three daily-data tests (T9 overnight hold, T10 five-ETF trend, T11 put credit
     // spread) — 7 small Alpaca daily-bar downloads + 2 Cboe files, so it is allowed at any time. Own fetch, as above.
+    // dividend- and split-adjusted daily bars, 2016 on -> [{ date, o, c }]; a failed fetch leaves a note in `src`
+    const dailyAdjOf = (endIso, src) => async (tk) => {
+      const out = []; let tok = null, pg = 0;
+      try {
+        do {
+          const u = `${ALPACA_DATA}/stocks/${tk}/bars?timeframe=1Day&start=2016-01-01T00:00:00Z&end=${endIso}&adjustment=all&feed=sip&limit=10000` + (tok ? `&page_token=${encodeURIComponent(tok)}` : "");
+          const r = await withTimeout(nf(u, { headers: alpacaHeaders() }), 30000);
+          if (!r || !r.ok) { src[tk + " note"] = `fetch stopped (HTTP ${r ? r.status : "timeout"})`; break; }
+          const d = await r.json();
+          for (const b of d.bars || []) out.push({ date: FB.etParts(b.t).day, o: +b.o, c: +b.c });
+          tok = d.next_page_token || null; pg++;
+        } while (tok && pg < 5);
+      } catch (e) { src[tk + " note"] = "fetch failed: " + e.message; }
+      return out;
+    };
+    // v1.6 (12/1): ?tests=B3 runs the three daily-data tests graded on the v1.6 standard (T14 rebalancing pressure, T15
+    // VIX ETP rule, T16 macro announcement days) and re-scores T11 — 5 small Alpaca daily-bar downloads + 4 Cboe files, so
+    // it is allowed at any time. Own fetch, as above.
+    if (onlyB3) {
+      const B3 = require("./flowB3"), t0c = Date.now(), srcC = {};
+      const endDayC = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.end || "")) ? req.query.end : null;
+      const endC = endDayC ? endDayC + "T21:00:00Z" : new Date(Date.now() - 20 * 60000).toISOString();
+      const TKC = ["SPY", "IEF", "BIL", "SVXY", "VIXY"];
+      const gotC = await Promise.all(TKC.map(dailyAdjOf(endC, srcC)));
+      const closesC = {};
+      TKC.forEach((tk, i) => { closesC[tk] = {}; for (const b of gotC[i]) if (b.c > 0) closesC[tk][b.date] = b.c; });
+      srcC["Alpaca daily (dividend- and split-adjusted)"] = TKC.map((tk, i) => `${tk} ${gotC[i].length}${gotC[i].length ? " to " + gotC[i][gotC[i].length - 1].date : ""}`).join(", ");
+      const getTextC = async (url) => { try { const r = await withTimeout(nf(url), 20000); return (r && r.ok) ? await r.text() : null; } catch (_) { return null; } };
+      const CBc = "https://cdn.cboe.com/api/global/us_indices/daily_prices/", IDX = ["VIX", "VIX3M", "PUT", "PPUT"];
+      const txtC = await Promise.all(IDX.map(k => getTextC(CBc + k + "_History.csv")));
+      const seriesC = {}; IDX.forEach((k, i) => { seriesC[k] = TO.parseSeriesCsv(txtC[i]); });
+      const lastC = (o) => { const k = Object.keys(o).sort(); return k.length ? k[k.length - 1] : "none"; };
+      srcC.Cboe = IDX.map(k => `${k} ${Object.keys(seriesC[k]).length} days to ${lastC(seriesC[k])}`).join(", ");
+      srcC["T16 calendar"] = `Federal Reserve and BLS schedules, frozen 12/1/2026, through ${B3.MACRO.through}`;
+      const resC = B3.runB3(closesC, seriesC, { asOf: endDayC || DAYCTX_FB.etDateStr(Date.now()) });
+      const repC = B3.b3Report(resC, srcC);
+      logEvent("scan", `[FLOW-HARNESS] B3 ran in ${((Date.now() - t0c) / 1000).toFixed(0)}s — T14 ${resC.T14.grade} · T15 ${resC.T15.grade} · T16 ${resC.T16.grade} · T11 re-scored ${resC.T11R.grade}`);
+      if (req.query.format === "json") return res.json({ sources: srcC, result: resC, report: repC });
+      return res.type("text/plain").send(repC);
+    }
     if (onlyB2) {
       const t0b = Date.now(), srcB = {};
       const endDayB = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.end || "")) ? req.query.end : null;
       const endB = endDayB ? endDayB + "T21:00:00Z" : new Date(Date.now() - 20 * 60000).toISOString();
-      const dailyAdj = async (tk) => {
-        const out = []; let tok = null, pg = 0;
-        try {
-          do {
-            const u = `${ALPACA_DATA}/stocks/${tk}/bars?timeframe=1Day&start=2016-01-01T00:00:00Z&end=${endB}&adjustment=all&feed=sip&limit=10000` + (tok ? `&page_token=${encodeURIComponent(tok)}` : "");
-            const r = await withTimeout(nf(u, { headers: alpacaHeaders() }), 30000);
-            if (!r || !r.ok) { srcB[tk + " note"] = `fetch stopped (HTTP ${r ? r.status : "timeout"})`; break; }
-            const d = await r.json();
-            for (const b of d.bars || []) out.push({ date: FB.etParts(b.t).day, o: +b.o, c: +b.c });
-            tok = d.next_page_token || null; pg++;
-          } while (tok && pg < 5);
-        } catch (e) { srcB[tk + " note"] = "fetch failed: " + e.message; }
-        return out;
-      };
+      const dailyAdj = dailyAdjOf(endB, srcB);
       const TKS = ["SPY", "QQQ", "EFA", "IEF", "VNQ", "DBC", "BIL"];
       const got = await Promise.all(TKS.map(dailyAdj));
       const dailyB = {}, closesB = {};
@@ -1829,9 +1857,12 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
     const gexSeries = TO.parseSeriesCsv(await getText("https://squeezemetrics.com/monitor/static/DIX.csv"));
     const gexOk = Object.keys(gexSeries).length > 1000;
     sources["SqueezeMetrics GEX"] = gexOk ? `${Object.keys(gexSeries).length} days to ${_lastOf(gexSeries)}` : "unavailable — T12/T13 not run";
-    const result = FB.run(bars, iv, vixPrev, { asOf: endDay || DAYCTX_FB.etDateStr(Date.now()), t8Series, gex: gexOk ? gexSeries : {} });
+    // v1.6 (12/1): T2 re-scored on the alpha standard needs SPY's daily total return (already fetched for T8) and T-bills (BIL)
+    const BILTR = {}; if (!onlyT8) for (const b of await dailyAdjOf(end, sources)("BIL")) if (b.c > 0) BILTR[b.date] = b.c;
+    const result = FB.run(bars, iv, vixPrev, { asOf: endDay || DAYCTX_FB.etDateStr(Date.now()), t8Series, gex: gexOk ? gexSeries : {},
+      daily: Object.keys(BILTR).length > 300 && Object.keys(SPYTR).length > 300 ? { SPY: SPYTR, BIL: BILTR } : null });
     const report = FB.textReport(result, sources);
-    logEvent("scan", `[FLOW-HARNESS] ran in ${((Date.now() - t0) / 1000).toFixed(0)}s — ${Object.entries(result.tickers).map(([tk, r]) => `${tk} (${r.from}→${r.to}): T1 ${r.T1.grade}, T2 ${r.T2.grade}, T2-opt ${r.T2opt.grade}, T2-opt14 ${r.T2opt14.grade}, T7 ${r.T7.a.grade}/${r.T7.b.grade}/${r.T7.c.grade}/${r.T7.cOpt.grade} (${r.T7.trades} trades), T3 ${r.T3.grade}, T5 ${r.T5.grade}, T6 ${r.T6.pd.grade}/${r.T6.round.grade}`).join(" | ")}` + (result.T8 && result.T8.graded ? ` | T8 ${Object.entries(result.T8.graded).filter(([, g]) => g.graded).map(([k, g]) => `${k} ${g.grade}`).join(", ")}` : ""));
+    logEvent("scan", `[FLOW-HARNESS] ran in ${((Date.now() - t0) / 1000).toFixed(0)}s — ${Object.entries(result.tickers).map(([tk, r]) => `${tk} (${r.from}→${r.to}): T1 ${r.T1.grade}, T2 ${r.T2.grade}, T2-opt ${r.T2opt.grade}, T2-opt14 ${r.T2opt14.grade}, T7 ${r.T7.a.grade}/${r.T7.b.grade}/${r.T7.c.grade}/${r.T7.cOpt.grade} (${r.T7.trades} trades), T3 ${r.T3.grade}, T5 ${r.T5.grade}, T6 ${r.T6.pd.grade}/${r.T6.round.grade}${r.T2R ? `, T2 re-scored ${r.T2R.grade}` : ""}`).join(" | ")}` + (result.T8 && result.T8.graded ? ` | T8 ${Object.entries(result.T8.graded).filter(([, g]) => g.graded).map(([k, g]) => `${k} ${g.grade}`).join(", ")}` : ""));
     if (req.query.format === "json") return res.json({ start, sources, result, report });
     res.type("text/plain").send(report);
   } catch (e) { res.status(500).type("text/plain").send("flow-backtest error: " + e.message); }

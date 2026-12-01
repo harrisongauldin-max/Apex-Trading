@@ -47,11 +47,17 @@
 //   T12 Last half hour by gamma — follow the day when gamma is in its lowest fifth, fade it in the highest fifth
 //       (Baltussen, van Bekkum & Da, JFE 2021: end-of-day momentum is a hedging-flow effect, stronger when gamma is negative).
 //   T13 Does the QQQ noise-area momentum rule (T2, what the live QQQ sleeve trades) earn more on low-gamma days?
-// Not testable here (no history in Alpaca): dealer gamma (needs historical open interest), expiration pinning (same),
-// macro-announcement days (dayContext only holds the 2026 calendar). Gamma conditioning is being collected live.
+//   v1.6 (pre-registered 12/1 BEFORE their first run) — a stricter standard (flowStd.js) and three tests on DAILY data
+//   (flowB3.js, ?tests=B3). From here a test is graded on ALPHA against SPY buy-and-hold with a t-statistic, not on a raw
+//   Sharpe ratio. The old lines stay as written; the two past passes (T2 on QQQ, T11) are RE-SCORED on the new standard.
+//   T14 Rebalancing pressure, SPY against IEF (Harvey, Mazzoleni & Melone 2025).
+//   T15 Dual-signal VIX ETP rule (Zarattini, Mele & Aziz 2025, "The Volatility Edge").
+//   T16 Macro announcement days: FOMC, Employment Situation, ISM Manufacturing (Savor & Wilson 2013 and others).
+// Not testable here (no history in Alpaca): expiration pinning (needs historical open interest).
 'use strict';
 
 const TO = require('./trendOptions');
+const STD = require('./flowStd');
 
 // ── PRE-REGISTERED PASS LINES (written 10/15 before any run) ──────────────────────────────────────────────────────
 const PASS = {
@@ -78,12 +84,22 @@ const PASS = {
   // v1.5 — written 12/1, BEFORE T12 or T13 were ever computed. One shot each.
   T12:  'Last half hour by dealer gamma: 15:30 to the close on shares, net of 1 bp per side. A day\'s gamma = SqueezeMetrics GEX at the PRIOR close, ranked against its previous 252 days. Two arms per ticker (SPY, QQQ), each graded alone: FOLLOW the day\'s direction (prior close to 15:30) on days in the lowest fifth; FADE it on days in the highest fifth. An arm passes if its mean net return per traded day > 0 with t >= 2.0 AND is > 0 in both halves, with at least 100 traded days in each half. Reported, not graded: the middle three fifths, negative-GEX days, and all days.',
   T13:  'QQQ noise-area momentum (the T2 rule, unchanged) split by the same gamma ranking: days below the 252-day median vs days at or above it. Passes if the mean net daily return on low-gamma days exceeds that on high-gamma days with t >= 2.0 (unequal variances) AND the difference is > 0 in both halves AND the low-gamma days alone have Sharpe >= 0.5, with at least 100 days in every cell. One trial (QQQ). SPY and the thirds are reported, not graded.',
+  // v1.6 — written 12/1, BEFORE T14, T15 or T16 were ever computed, and before either re-score was computed. One shot each.
+  STD:  'The v1.6 standard, for every test written from 12/1 on. The grade is alpha: the intercept of a regression of the rule\'s daily return over T-bills (BIL) on SPY buy-and-hold\'s return over T-bills, with its t-statistic (heteroskedasticity-robust). Tier A — peer-reviewed and replicated out of sample by another study, run at the paper\'s parameters, one specification: alpha t >= 2.5. Tier B — working paper, single study, or any APEX-specific choice of parameters or instruments: alpha t >= 3.0. Tier C — in-house idea: deflated Sharpe ratio >= 0.95 at the number of trials run to date. Every tier also needs alpha > 0 in both halves (2016-2020, 2021-on); alpha t >= 2.0 at TWICE the assumed trading cost; alpha > 0 with every trade made one period late; data no more than 10 days old. The cost and delay checks apply where the rule has a cost to double or a trade to delay. Reported, never graded: Sharpe over T-bills, the deflated Sharpe ratio, worst drawdown, each year.',
+  T2R:  'Re-score of T2 on the v1.6 standard. The rule and its result are unchanged and this is not a new trial; the line was written knowing T2\'s old t-statistic on QQQ was about 3, so it is not a blind test. Tier B (a working-paper rule, run with APEX approximations, on QQQ as well as SPY): alpha against SPY buy-and-hold t >= 3.0; alpha > 0 in both halves; alpha t >= 2.0 with the trading cost doubled (4 bp a round trip); alpha > 0 when every entry and exit is made one 5-minute bar late. Per ticker. The rule is flat overnight, so its return is already a return over T-bills.',
+  T11R: 'Re-score of T11 on the v1.6 standard. Unchanged, not a new trial, and written after T11 passed on a raw Sharpe ratio. Tier B (an APEX construction from two indexes): alpha against SPY buy-and-hold t >= 3.0 and alpha > 0 in both halves, every return taken over T-bills (BIL). The cost and delay checks do not apply: an index has no trade to double or delay.',
+  T14:  'Rebalancing pressure (Harvey, Mazzoleni & Melone 2025, working paper; their sample ends March 2023). Tier B. Daily, SPY against IEF, dividend-adjusted closes. A simulated 60/40 SPY/IEF portfolio drifts with each day\'s returns. Threshold signal = the average, over 26 copies with no-trade bands of 0.0% to 2.5% in 0.1% steps, of (equity weight − 60%) at the close; a copy goes back to 60/40 after a close outside its band. Calendar signal = (equity weight − 60%) of a copy that goes back to 60/40 only after the last session of each month. Weight at the close of day t = half of (−Threshold / 1.5%) plus half of: sign(−Calendar) when t is one of the last five sessions of the month; sign(Calendar four sessions earlier) when t is the first session of a month; 0 on other days. Next day\'s return = weight × (SPY return − IEF return), less 1 bp per side on each leg for the change in weight. Graded from the first session of February 2016: alpha t >= 3.0; alpha > 0 in both halves; alpha t >= 2.0 at twice the cost; alpha > 0 with every weight applied one session late. One trial. Reported, not graded: SPY alone against T-bills at the same weights, each signal alone, and 2023-03-18 on (after the paper\'s sample).',
+  T15:  'Dual-signal VIX ETP rule (Zarattini, Mele & Aziz 2025, "The Volatility Edge", working paper, rule set 3, fixed weights). Tier B. At each close: eVRP = VIX − (standard deviation of the last 10 daily SPY returns × √252 × 100). Short volatility 20% of equity if eVRP > 0 and VIX < VIX3M; short 10% if eVRP <= 0 and VIX < VIX3M; long volatility 20% if eVRP <= 0 and VIX > VIX3M; otherwise cash. Short volatility is SVXY held long — at the stated weight while SVXY was a −1x fund (decisions before 2018-02-27), at twice the weight since it became −0.5x. Long volatility is VIXY. The rest earns T-bills (BIL). Traded at the same close, and only when a holding is more than 2 points of equity from its target; 5 bp of the amount traded. 2016 on. Graded: alpha t >= 3.0; alpha > 0 in both halves; alpha t >= 2.0 at 10 bp; alpha > 0 with every signal applied one session late. One trial. INCOMPLETE if SVXY or VIXY shows a daily move above 40% other than SVXY on 2018-02-06 (a sign the split adjustment is wrong: an unadjusted 2-for-1 split reads as about −50%). Reported, not graded: Sharpe over T-bills, worst drawdown, February 2018, and 2025-06-01 on (after the paper).',
+  T16:  'Macro announcement days (Savor & Wilson 2013; Lucca & Moench 2015; Hu, Pan, Wang & Zhu 2022). Tier B, not A: the choice of these three releases comes from a 1996-2023 table (Knox, Londono, Samadi & Vissing-Jorgensen 2024) that overlaps the test window. Long SPY from the prior close to the close on: scheduled FOMC statement days (Federal Reserve calendar; unscheduled meetings and notation votes excluded); Employment Situation release days (BLS schedule, as actually released); ISM Manufacturing days (the first NYSE session of the month — in January the first session in 2016-2017 and the second from 2018, ISM\'s holiday). A release on a day the NYSE is closed counts on the next session. T-bills on every other day. 2 bp per event day. The date list is in flowB3.js, compiled 12/1 from those calendars before any return was looked at, and runs to 2026-12-31. Graded: alpha t >= 3.0; alpha > 0 in both halves; alpha t >= 2.0 at 4 bp per event day. The delay check does not apply (the day is the event). One trial. Reported, not graded: each release alone, and the session after each event day.',
   T8:   'Per index (PUT, CNDR), 2016-01-04 to now vs SPY buy-and-hold total return on the same dates: annualised Sharpe >= SPY\'s AND worst drawdown no deeper than SPY\'s; the index series must be current (<= 10 days old). 2007-2015 is reported against SPX without dividends (no total-return SPY history before 2016) and is NOT graded — it flatters the option indexes by roughly the dividend yield.',
 };
 const MIN_HALF_DAYS = 250, MIN_CELL_DAYS = 60, MAX_STALE_DAYS = 10;
 const COST_BP = 1;           // per side, shares
 const OPT_SPREAD = 0.02;     // $ per contract-share, round trip (0DTE/2DTE ATM SPY/QQQ are typically 1-2 cents wide)
 const SPLIT = '2021-01-01';  // halves
+// Trials behind the harness, for the deflated Sharpe ratio: 34 run through v1.4, 5 in v1.5 (T12 x4, T13), 3 in v1.6 (T14-T16).
+// Re-scores are not trials. Raise this with every new pre-registered trial.
+const TRIALS_TO_DATE = 42;
 const RTH_OPEN = 570, RTH_CLOSE = 960;   // minutes of day, ET
 
 // ── ET helpers ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -208,7 +224,13 @@ function t2Day(days, i) {
     tr.capM = Math.min(capM, 960); tr.capPx = b.c;
   }
   const cost = 2 * COST_BP / 1e4;
-  return { date: d.date, ret: trades.reduce((s, t) => s + t.r - cost, 0), capRet: capTrades.reduce((s, r) => s + r - cost, 0), n: trades.length,
+  // v1.6: the same trades with every entry and exit one 5-minute bar late (an exit at the close stays at the close)
+  let late = 0;
+  for (const tr of trades) {
+    const e = pxAt(d, tr.from + 5) || z, x = tr.to >= RTH_CLOSE ? z : (pxAt(d, tr.to + 5) || z);
+    late += tr.dir * (x.c / e.c - 1) - cost;
+  }
+  return { date: d.date, ret: trades.reduce((s, t) => s + t.r - cost, 0), capRet: capTrades.reduce((s, r) => s + r - cost, 0), n: trades.length, late,
            holds: trades.map(t => t.to - t.from), trades };
 }
 function t2(days) {
@@ -603,6 +625,24 @@ function gammaState(gex) {
   };
   return { at, last: ds[ds.length - 1] || null, n: ds.length };
 }
+// ── v1.6: T2 re-scored on the alpha standard ──────────────────────────────────────────────────────────────────────
+// t2rows: t2().rows · daily: { SPY: { date: adjClose }, BIL: { date: adjClose } }. The rule is flat overnight, so its
+// daily return is already a return over T-bills; the benchmark is SPY's close-to-close return less that day's BIL return.
+function t2Rescore(t2rows, daily, opts = {}) {
+  const has = (k) => daily && daily[k] && Object.keys(daily[k]).length > 300;
+  if (!has('SPY') || !has('BIL')) return { note: `no daily history for ${['SPY', 'BIL'].filter(k => !has(k)).join(', ')}`, pass: false, grade: 'INCOMPLETE' };
+  const ds = Object.keys(daily.SPY).filter(d => daily.SPY[d] > 0 && daily.BIL[d] > 0).sort(), prev = {};
+  for (let i = 1; i < ds.length; i++) prev[ds[i]] = ds[i - 1];
+  const rows = [];
+  for (const r of t2rows || []) {
+    const p = prev[r.date]; if (!p) continue;
+    const m = daily.SPY[r.date] / daily.SPY[p] - 1 - (daily.BIL[r.date] / daily.BIL[p] - 1);
+    rows.push({ date: r.date, x: r.ret, m, x2: r.ret - r.n * 2 * COST_BP / 1e4, xd: r.late });
+  }
+  const stale = staleOf(ds[ds.length - 1], opts.asOf), current = stale != null && stale <= MAX_STALE_DAYS;
+  return { ...STD.stdScore(rows, { tier: 'B', trials: opts.trials || TRIALS_TO_DATE, complete: opts.complete !== false && current }), rescore: true };
+}
+
 const _noGamma = () => ({ note: 'no gamma history (SqueezeMetrics file not available)', pass: false, grade: 'INCOMPLETE' });
 
 function t12(days, gs) {
@@ -666,6 +706,8 @@ function run(barsByTicker, ivByTicker = {}, vixFn = null, opts = {}) {
       T1: t1(days, ivByTicker[tk] || null), T2: { ...r2, rows: undefined }, T2opt: t2opt(r2, ivByTicker[tk] || null), T2opt14: t2opt(r2, ivByTicker[tk] || null, { tradingDays: 10, spread: 0.03 }),
       T7: { ...t7(days, ivByTicker[tk] || null, opts.constants || null), rows: undefined }, T3: t3(days), T5: t5(days, r2, vixFn), T6: t6(days) };
     const inc = (o) => { if (o && typeof o === 'object' && 'grade' in o && o.grade !== 'not graded') { o.pass = false; o.grade = 'INCOMPLETE'; } };
+    // v1.6: T2 re-scored on the alpha standard. opts.daily = { SPY: { date: adjClose }, BIL: { date: adjClose } }
+    if (opts.daily) r.T2R = t2Rescore(r2.rows, opts.daily, { asOf, complete: current, trials: opts.trials });
     if (opts.gex) {
       r.T12 = t12(days, gs); r.T13 = t13(r2.rows, gs, tk === 'QQQ');
       if (!current || !gexCurrent) [r.T12.follow, r.T12.fade, r.T13].forEach(inc);
@@ -789,6 +831,10 @@ function textReport(res, sources = {}) {
     L.push(`   SAME entries with a 60-min cap (APEX-style): Sharpe ${f2(r.T2.capSharpe)} · daily ${fs(r.T2.capDaily)} → holding beats the cap in both halves: ${r.T2.holdGrade === 'INCOMPLETE' ? 'INCOMPLETE' : r.T2.holdBeatsCap ? 'YES' : 'no'}`);
     L.push(`   by year (bp/day): ${Object.entries(r.T2.byYear).map(([y, s]) => `${y} ${f2(s.mean, 1)}`).join('  ')}`);
     L.push(`   concentration (diagnostic): ${fc(r.T2.conc)}`);
+    if (r.T2R) {
+      if (r.T2R.note) L.push(`T2 re-scored on the v1.6 standard: not run — ${r.T2R.note}`);
+      else { L.push(`T2 re-scored on the v1.6 standard (same rule, same trades; not a new trial), ${r.T2R.from} → ${r.T2R.to}`); L.push(...STD.stdLines(r.T2R, { period: '5-minute bar' })); }
+    }
     if (r.T2opt) {
       if (r.T2opt.note) L.push(`T2-opt Same trades as ~0.50-delta options (≥ 2 DTE): not run — ${r.T2opt.note}`);
       else {
@@ -851,7 +897,7 @@ function textReport(res, sources = {}) {
     L.push('');
   }
   if (res.T8) { L.push(...t8Report(res.T8)); L.push(''); }
-  L.push('PRE-REGISTERED PASS LINES (T1-T6 written before the first run; T2opt/CONC/GRADE added in v1.1, T2opt14/T7 in v1.2, T8 in v1.3, T9-T11 in v1.4, T12/T13 in v1.5, each before its first run)');
+  L.push('PRE-REGISTERED PASS LINES (T1-T6 written before the first run; T2opt/CONC/GRADE added in v1.1, T2opt14/T7 in v1.2, T8 in v1.3, T9-T11 in v1.4, T12/T13 in v1.5, the v1.6 standard and T14-T16 on 12/1, each before its first run)');
   for (const [k, v] of Object.entries(PASS)) L.push(`  ${k}: ${v}`);
   L.push('');
   L.push('Limits: T2 approximates the published rules; options are Black-Scholes on the daily VIX/VXN (no intraday skew or term');
@@ -862,5 +908,5 @@ function textReport(res, sources = {}) {
 }
 
 module.exports = { PASS, groupDays, pxAt, summ, sharpe, t1, t2, t2Day, t2opt, t3, t5, t6, t7, adxOf, t8, seriesStats, t8Report, fadeDay, concentration, run, textReport, etParts,
-  t9, t10, t11, runB2, b2Report, B2_ETFS, gammaState, t12, t13,
-  MIN_HALF_DAYS, MIN_CELL_DAYS, MAX_STALE_DAYS };
+  t9, t10, t11, runB2, b2Report, B2_ETFS, gammaState, t12, t13, t2Rescore, levelsOf, staleOf, byYear, halves, grade,
+  MIN_HALF_DAYS, MIN_CELL_DAYS, MAX_STALE_DAYS, COST_BP, SPLIT, B2_FROM, TRIALS_TO_DATE };

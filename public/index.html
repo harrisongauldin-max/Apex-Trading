@@ -745,7 +745,8 @@ input[type=text]:focus{border-color:var(--blue)}
       noise-area momentum held to a trailing stop or the close vs. a 60-minute cap (Zarattini &amp; Aziz 2024), APEX's own intraday-trend sleeve replayed with its live rules, turn of the month
       (McConnell &amp; Xu 2008), volatility picking trend vs. fade, and continuation after a level breaks (Osler). <b>T12/T13</b> (12/1) add dealer gamma from the SqueezeMetrics daily series: the last half hour followed on low-gamma days and faded on high-gamma days
       (Baltussen et al. 2021), and whether the momentum rule earns more on low-gamma days. <b>T8</b> (its own button) tests selling premium on real option prices: Cboe's put-write and iron-condor indexes vs. holding SPY. <b>T9–T11</b> (its own button, 11/25) run on daily data: holding only overnight vs. buy-and-hold (Cliff, Cooper &amp; Gulen 2008),
-      the 10-month trend rule on five ETFs (Faber 2007), and a put credit spread built from Cboe's PUT and PPUT indexes vs. SPY. The pass lines were
+      the 10-month trend rule on five ETFs (Faber 2007), and a put credit spread built from Cboe's PUT and PPUT indexes vs. SPY. <b>T14–T16</b> (its own button, 12/1) run on daily data under a stricter standard — a test passes on <b>alpha against holding SPY</b> (t ≥ 3.0), in both halves, at twice the trading cost, and one day late:
+      rebalancing pressure on SPY vs. IEF (Harvey, Mazzoleni &amp; Melone 2025), a VIX-ETP rule on two signals (Zarattini, Mele &amp; Aziz 2025), and macro announcement days (Savor &amp; Wilson 2013). The two earlier passes (T2 on QQQ, T11) are re-scored on the same standard. The pass lines were
       written before the first run and are printed with the results. Every trial is shown, pass or fail.
     </div>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px">
@@ -757,6 +758,7 @@ input[type=text]:focus{border-color:var(--blue)}
       <button class="btn btn-green" id="fbt-run" onclick="runFlowHarnessTab()">▶ RUN HARNESS</button>
       <button class="btn" id="fbt-run-t8" onclick="runFlowHarnessTab('T8')" style="background:#2a1a00;border:1px solid #DD550C;color:#ffb070" title="T8 only: Cboe put-write (PUT) and iron-condor (CNDR) indexes vs SPY buy-and-hold. Seconds; runs during market hours.">▶ RUN T8 — SELLING PREMIUM (any time)</button>
       <button class="btn" id="fbt-run-b2" onclick="runFlowHarnessTab('B2')" style="background:#001a2a;border:1px solid #00c4ff;color:#7fdcff" title="T9-T11 only, on daily data: overnight hold (SPY, QQQ), the Faber 10-month trend rule on five ETFs, and a put credit spread built from two Cboe indexes. Seconds; runs during market hours.">▶ RUN T9–T11 — OVERNIGHT · ETF TREND · PUT SPREAD (any time)</button>
+      <button class="btn" id="fbt-run-b3" onclick="runFlowHarnessTab('B3')" style="background:#1a0a2a;border:1px solid #b06cff;color:#d8b4ff" title="v1.6, on daily data, graded on alpha against SPY buy-and-hold: T14 rebalancing pressure (SPY vs IEF), T15 the dual-signal VIX ETP rule, T16 macro announcement days — and T11 re-scored on the new standard. Seconds; runs during market hours.">▶ RUN T14–T16 — REBALANCING · VIX RULE · MACRO DAYS (any time)</button>
       <button class="btn" id="fbt-dl" onclick="downloadFlowHarnessReport()" disabled style="opacity:.5">⬇ DOWNLOAD REPORT</button>
       <span id="fbt-status" style="font-size:11px;color:var(--muted)">Not run yet. RUN HARNESS: after 4:15 PM ET only (10 years of 5-minute bars, about 2-5 minutes). RUN T8: any time, a few seconds.</span>
     </div>
@@ -764,7 +766,7 @@ input[type=text]:focus{border-color:var(--blue)}
   <div id="fbt-results"></div>
   <div class="card" style="padding:10px 16px;font-size:11px;color:var(--muted);line-height:1.6">
     <b style="color:var(--text)">Limits.</b> The noise-area test approximates the published rules; options are Black-Scholes on the daily VIX/VXN;
-    dealer gamma, expiration pinning and macro days can't be tested here (no history) — gamma is being collected live. Read-only — running it never places a trade.
+    expiration pinning can't be tested here (no open-interest history). T14–T16 start in 2016, about 11 years where the papers have 17 to 26. Read-only — running it never places a trade.
   </div>
 </div>
 
@@ -3099,6 +3101,7 @@ function _fbtVerdicts(res) {
     ['T2-opt14 On APEX\'s 14-DTE instrument (#21)', r => r.T2opt14 ? G(r.T2opt14, r.T2opt14.pass) : '—'],
     ['T7a APEX intraday-trend as live (options)', r => r.T7 ? G(r.T7.a) : '—'], ['T7b Same entries: holding beats live exits', r => r.T7 ? G(r.T7.b) : '—'],
     ['T7c Held version, shares', r => r.T7 ? G(r.T7.c) : '—'], ['T7c-opt Held version, options', r => r.T7 ? G(r.T7.cOpt) : '—'],
+    ['T2 re-scored on the v1.6 standard (alpha vs SPY, t ≥ 3.0)', r => r.T2R ? r.T2R.grade : '—'],
     ['T2 one year > 50% of P&L (diagnostic)', r => r.T2.conc ? (r.T2.conc.tooConcentrated == null ? 'n/a' : r.T2.conc.tooConcentrated ? 'YES ' + r.T2.conc.topYear : 'no') : '—'],
     ['T12 Last half hour: follow the day, lowest-fifth gamma (v1.5)', r => r.T12 ? G(r.T12.follow) : '—'], ['T12 Last half hour: fade the day, highest-fifth gamma', r => r.T12 ? G(r.T12.fade) : '—'],
     ['T13 Momentum (T2) earns more on low-gamma days', r => r.T13 ? r.T13.grade : '—'],
@@ -3111,7 +3114,24 @@ function _fbtVerdicts(res) {
   for (const [name, f] of rows) h += `<tr style="border-top:1px solid var(--border)"><td style="padding:4px 8px">${name}</td>` +
     tks.map(t => { let v = '—'; try { v = f(res.tickers[t]); } catch (_) {} return `<td style="padding:4px 8px;text-align:center;font-weight:700;color:${col(v)}">${v}</td>`; }).join('') + '</tr>';
   h += '</tbody></table></div>';
-  if (!tks.length) h = '';   // T8-only or T9-T11 run: no per-ticker grid
+  if (!tks.length) h = '';   // T8-only, T9-T11 or T14-T16 run: no per-ticker grid
+  // v1.6: T14-T16 on daily data and the T11 re-score — graded on alpha against SPY buy-and-hold
+  if (res.T14 || res.T15 || res.T16 || res.T11R) {
+    const f = (x) => x == null || !isFinite(x) ? '—' : (x >= 0 ? '+' : '') + x.toFixed(2), pc = (x) => x == null || !isFinite(x) ? '—' : (x >= 0 ? '+' : '') + (x * 100).toFixed(1) + '%';
+    const mark = (c) => c == null ? '<span style="color:var(--muted)">n/a</span>' : c ? '<span style="color:var(--green)">yes</span>' : '<span style="color:var(--red)">no</span>';
+    const b3 = [['T14 Rebalancing pressure (SPY vs IEF)', res.T14, res.T14 && res.T14.score], ['T15 Dual-signal VIX ETP rule', res.T15, res.T15 && res.T15.score],
+      ['T16 Macro announcement days', res.T16, res.T16 && res.T16.score], ['T11 Put credit spread — re-scored', res.T11R, res.T11R && !res.T11R.note ? res.T11R : null]];
+    h += '<div class="card" style="padding:10px 16px;margin-bottom:12px"><div style="font-size:11px;font-weight:700;color:var(--blue);margin-bottom:6px">T14–T16 ON DAILY DATA, 2016 → — v1.6 STANDARD: ALPHA AGAINST SPY BUY-AND-HOLD, t ≥ 3.0</div>' +
+      '<table style="width:100%;font-size:12px;border-collapse:collapse"><thead><tr style="color:var(--muted)"><th style="text-align:left;padding:4px 8px">Test</th><th>Grade</th><th>Alpha a year</th><th>Alpha t</th><th>Both halves</th><th>At 2× cost</th><th>One day late</th><th>Sharpe over T-bills</th><th>Deflated Sharpe</th></tr></thead><tbody>';
+    for (const [name, r, sc] of b3) {
+      if (!r) continue;
+      const v = r.grade || '—';
+      h += `<tr style="border-top:1px solid var(--border)"><td style="padding:4px 8px">${name}</td><td style="text-align:center;font-weight:700;color:${col(v)}">${v}</td>` +
+        (sc ? `<td style="text-align:center">${pc(sc.full.alphaAnn)}</td><td style="text-align:center">${f(sc.full.t)}</td><td style="text-align:center">${mark(sc.checks.halves)}</td><td style="text-align:center">${mark(sc.checks.cost2)}</td><td style="text-align:center">${mark(sc.checks.late)}</td><td style="text-align:center">${f(sc.dsr.sharpe)}</td><td style="text-align:center">${sc.dsr.dsr == null ? '—' : sc.dsr.dsr.toFixed(2)}</td>`
+            : `<td colspan="7" style="padding:4px 8px;color:var(--muted)">not run — ${String(r.note || 'no data').replace(/[&<>]/g, '')}</td>`) + '</tr>';
+    }
+    h += '</tbody></table></div>';
+  }
   // v1.4: T9-T11 on daily data — one row per trial: the strategy beside the benchmark its pass line names
   if (res.T9 || res.T10 || res.T11) {
     const pc = (x) => x == null || !isFinite(x) ? '—' : (x >= 0 ? '+' : '') + (x * 100).toFixed(1) + '%', f = (x) => x == null || !isFinite(x) ? '—' : x.toFixed(2);
@@ -3143,13 +3163,13 @@ function _fbtVerdicts(res) {
   return h;
 }
 async function runFlowHarnessTab(mode) {
-  const btn = document.getElementById(mode === 'T8' ? 'fbt-run-t8' : mode === 'B2' ? 'fbt-run-b2' : 'fbt-run'), btnLabel = btn ? btn.textContent : '', st = document.getElementById('fbt-status'), dl = document.getElementById('fbt-dl'), out = document.getElementById('fbt-results');
+  const btn = document.getElementById(mode === 'T8' ? 'fbt-run-t8' : mode === 'B2' ? 'fbt-run-b2' : mode === 'B3' ? 'fbt-run-b3' : 'fbt-run'), btnLabel = btn ? btn.textContent : '', st = document.getElementById('fbt-status'), dl = document.getElementById('fbt-dl'), out = document.getElementById('fbt-results');
   const start = (document.getElementById('fbt-start') || {}).value || '2016-01-01';
-  const tks = mode === 'T8' || mode === 'B2' ? mode : ((document.getElementById('fbt-tickers') || {}).value || 'SPY,QQQ');
+  const tks = mode === 'T8' || mode === 'B2' || mode === 'B3' ? mode : ((document.getElementById('fbt-tickers') || {}).value || 'SPY,QQQ');
   const s = sessionStorage.getItem('apexSecret') || prompt('Enter APEX secret:') || '';
-  btn.disabled = true; btn.textContent = '⏳ RUNNING…'; st.textContent = mode === 'T8' ? 'Fetching SPY daily history and the Cboe indexes… (a few seconds)' : mode === 'B2' ? 'Fetching daily history for seven ETFs and two Cboe indexes… (a few seconds)' : 'Fetching 5-minute history and running the tests… (2-5 min)'; st.style.color = 'var(--muted)';
+  btn.disabled = true; btn.textContent = '⏳ RUNNING…'; st.textContent = mode === 'T8' ? 'Fetching SPY daily history and the Cboe indexes… (a few seconds)' : mode === 'B2' ? 'Fetching daily history for seven ETFs and two Cboe indexes… (a few seconds)' : mode === 'B3' ? 'Fetching daily history for five ETFs and four Cboe indexes… (a few seconds)' : 'Fetching 5-minute history and running the tests… (2-5 min)'; st.style.color = 'var(--muted)';
   try {
-    const r = await fetch('/api/flow-backtest?format=json&start=' + encodeURIComponent(start) + (tks === 'T8' || tks === 'B2' ? '&tests=' + tks : '&tickers=' + encodeURIComponent(tks)), { headers: { 'x-argo-secret': s } });
+    const r = await fetch('/api/flow-backtest?format=json&start=' + encodeURIComponent(start) + (tks === 'T8' || tks === 'B2' || tks === 'B3' ? '&tests=' + tks : '&tickers=' + encodeURIComponent(tks)), { headers: { 'x-argo-secret': s } });
     if (!r.ok) { const t = await r.text(); st.textContent = 'Failed: HTTP ' + r.status + (r.status === 401 ? ' (bad/missing secret)' : r.status === 404 ? ' (server.js / flowBacktest.js not deployed?)' : '') + ' ' + t.slice(0, 200); st.style.color = 'var(--red)'; return; }
     if (s) sessionStorage.setItem('apexSecret', s);
     _fbtLast = await r.json();
