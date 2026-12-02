@@ -3198,7 +3198,7 @@ function _t17Verdict(res) {
 }
 let _t17Timer = null;
 async function runT17(pollOnly) {
-  const btn = document.getElementById('fbt-run-t17'), st = document.getElementById('fbt-status'), dl = document.getElementById('fbt-dl'), out = document.getElementById('fbt-out');
+  const btn = document.getElementById('fbt-run-t17'), st = document.getElementById('fbt-status'), dl = document.getElementById('fbt-dl'), out = document.getElementById('fbt-results');
   const s = sessionStorage.getItem('apexSecret') || prompt('Enter APEX secret:') || '';
   const esc = (x) => String(x).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
   const ask = async (start) => {

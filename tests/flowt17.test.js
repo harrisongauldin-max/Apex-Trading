@@ -123,6 +123,13 @@ const book = (edge) => Object.fromEntries(TK.map(k => [k, tick(mkRows(edge))]));
     const html = H.read("public/index.html");
     H.ok(/id="fbt-run-t17" onclick="runT17\(\)"/.test(html) && /tests=T17' \+ \(start \? '&start=1' : ''\)/.test(html) && /setInterval\(async \(\) =>/.test(html) && /function _t17Verdict\(res\)/.test(html) && /T13F The same split on sessions after 12\/1\/2026/.test(html),
       "dashboard: a T17 button that starts the job and polls it, its verdict table, and a T13F row in the main grid");
+    // 12/1 bug: the T17 button wrote its result to an element that does not exist ('fbt-out'); the run finished and the page
+    // threw. Every element the two harness functions look up must be in the page.
+    for (const fn of ["async function runT17(", "async function runFlowHarnessTab("]) {
+      const i = html.indexOf(fn), body = html.slice(i, html.indexOf("\n}\n", i)), ids = [...new Set([...body.matchAll(/getElementById\('([^']+)'\)/g)].map(m => m[1]))];
+      const missing = ids.filter(id => !new RegExp(`id="${id}"`).test(html));
+      H.ok(i > 0 && ids.length >= 3 && missing.length === 0, `${fn.replace("async function ", "").replace("(", "")}: every element it looks up exists in the page (${ids.join(", ")})`, "missing: " + missing.join(", "));
+    }
   } catch (e) { H.ok(false, "flow T17 test crashed", e.stack.split("\n").slice(0, 6).join(" | ")); }
   H.done();
 })();
