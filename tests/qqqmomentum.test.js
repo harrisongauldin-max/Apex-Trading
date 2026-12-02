@@ -112,7 +112,7 @@ async function runDay(B, state, mode = "live", times = null) {
     H.ok(state._qmomHist.days.length === 1 && state._qmomHist.days[0].n === 2 && Q.totals(state._qmomHist).trades === 2 && Q.totals(state._qmomHist).costBp > 0, "running history: day recorded, cost per trade vs bar price is positive (we pay the spread)");
     H.ok(LOG.some(l => /\[QMOM\] 2026-11-23 ready \(LIVE\)/.test(l)) && LOG.some(l => /\[QMOM\] LONG \d+ QQQ @ \$100\.81 \(bar \$100\.80\) at 10:00/.test(l)) && LOG.some(l => /10:30 check: .* hold long/.test(l)), "log: ready line, the entry with fill and bar price, and a line per quiet check");
     const html = Q.eodSection(s, state._qmomHist), csv = Q.eodCSV(s).split("\n");
-    H.ok(/QQQ intraday momentum — shares \(live on paper\)/.test(html) && /Running \(1 traded day/.test(html) && /Lines set 11\/25/.test(html) && csv.length === 3 && /^2026-11-23,live,QQQ,long,/.test(csv[1]) && /,short,/.test(csv[2]), "EOD section + CSV (one row per trade)");
+    H.ok(/QQQ intraday momentum — shares \(live on paper\)/.test(html) && /Running \(1 traded day/.test(html) && /Lines: stop and fix if cost per trade is above 3 bp after 40 trades \(set at 4 bp on 11\/25; tightened 12\/1/.test(html) && Q.CFG.KILL_COST_BP === 3 && csv.length === 3 && /^2026-11-23,live,QQQ,long,/.test(csv[1]) && /,short,/.test(csv[2]), "EOD section + CSV (one row per trade)");
   }
   // 4. while long, the shares are backed out of the options book's cash
   {
@@ -212,6 +212,57 @@ async function runDay(B, state, mode = "live", times = null) {
       H.ok(re.test(state._qmom.skip) && calls === 0 && /Not traded today/.test(Q.eodSection(state._qmom, null)), `${day}: ${state._qmom.skip.split(" —")[0]} — no data or order calls`);
     }
     H.ok(TT.sessionMinutes("2026-11-26") === 0 && TT.sessionMinutes("2026-11-27") === 210 && TT.sessionMinutes("2026-11-25") === 390, "calendar: 11/26 closed, 11/27 half day, 11/25 full");
+  }
+
+  // 8b. 12/1: the real quote beside each order, and the day's gamma label — records only, no decision uses either
+  {
+    const sc = scenario(), B = fakeBroker(sc), state = {}, events = [];
+    const lastPx = () => { const done = sc.today.filter(b => Date.parse(b.t) + 300000 <= B.now); return done.length ? done[done.length - 1].c : 100; };
+    const post0 = B.io.post; B.io.post = async (p, b) => { events.push("post"); return post0(p, b); };
+    B.io.quote = async () => { await new Promise(r => setTimeout(r, 15)); events.push("quote"); const px = lastPx(); return { status: 200, body: { quote: { bp: +(px - 0.005).toFixed(3), ap: +(px + 0.005).toFixed(3) } } }; };
+    // gamma file: 400 days ending the session before DAY, rising, so the last value ranks at the top of its year
+    const gdays = weekdays("2025-03-03", 600).filter(d => d < DAY).slice(-400);
+    B.io.text = async (url) => { events.push("text:" + url); return "date,price,dix,gex\n" + gdays.map((d, i) => `${d},100,0.4,${1e9 + i * 1e6}`).join("\n"); };
+    const LOG = await runDay(B, state), s = state._qmom, tr = s.trades;
+    H.ok(tr.length === 2 && B.posts.length === 4 && events.filter(e => e === "post").length === 4 && events.indexOf("post") < events.indexOf("quote"), "with quotes: the same four orders, and each order is posted BEFORE its quote comes back (the quote never delays it)");
+    const t0 = tr[0], mid = (t0.entryBid + t0.entryAsk) / 2;
+    H.ok(t0.entryBid > 0 && t0.entryAsk > t0.entryBid && t0.exitBid > 0 && Math.abs(t0.entryAsk - t0.entryBid - 0.01) < 1e-9 && Math.abs(mid - 100.8) < 1e-9, "the bid and ask at the moment of each order are kept on the trade", JSON.stringify([t0.entryBid, t0.entryAsk, t0.exitBid, t0.exitAsk]));
+    // spread 1 cent at ~$100 = about 0.5 bp a side; fills are 1 cent through the last price = about 1 bp a side against the mid
+    H.ok(Math.abs(t0.spreadBp - (T.halfSpreadBp({ bid: t0.entryBid, ask: t0.entryAsk }) + T.halfSpreadBp({ bid: t0.exitBid, ask: t0.exitAsk }))) < 0.011 && t0.spreadBp > 0.9 && t0.spreadBp < 1.1
+      && Math.abs(t0.midBp - (T.vsMidBp({ bid: t0.entryBid, ask: t0.entryAsk }, t0.entryPx, 1) + T.vsMidBp({ bid: t0.exitBid, ask: t0.exitAsk }, t0.exitPx, -1))) < 0.011 && t0.midBp > 1.8 && t0.midBp < 2.2 && tr[1].midBp > 1.8,
+      "per trade: the quoted spread crossed over the round trip (~1 bp) and what the two fills paid against the mid (~2 bp); a short is measured the same way", JSON.stringify([t0.spreadBp, t0.midBp, tr[1].spreadBp, tr[1].midBp]));
+    H.ok(T.vsMidBp({ bid: 99.99, ask: 100.01 }, 100.02, 1) > 0 && T.vsMidBp({ bid: 99.99, ask: 100.01 }, 100.02, -1) < 0 && T.vsMidBp(null, 100, 1) === null && T.halfSpreadBp(null) === null, "fill vs mid: buying above the mid or selling below it is a cost (+); selling above it is a gain (−); no quote = no figure");
+    const Tt = Q.totals(state._qmomHist), csv = Q.eodCSV(s).split("\n"), html = Q.eodSection(s, state._qmomHist);
+    H.ok(Tt.quoteTrades === 2 && Math.abs(Tt.spreadBp - (tr[0].spreadBp + tr[1].spreadBp) / 2) < 0.011 && Math.abs(Tt.midBp - (tr[0].midBp + tr[1].midBp) / 2) < 0.011, "running totals: average quoted spread and average fill-vs-mid over the trades that have both quotes");
+    H.ok(/,entryBid,entryAsk,exitBid,exitAsk,quotedSpreadBp,fillVsMidBp,gammaPct$/.test(csv[0]) && csv[1].split(",").length === csv[0].split(",").length && csv[1].startsWith("2026-11-23,live,QQQ,long,") && +csv[1].split(",").slice(-3)[0] === t0.spreadBp,
+      "CSV: the new columns are added at the END (the old columns keep their places)");
+    H.ok(/Real quotes at the moment of each order \(2 trade\(s\) with both\)/.test(html) && /quoted spread<\/td>/.test(html) && /fills vs mid<\/td>/.test(html) && /The fill is simulated by the paper account; the quote is the real market/.test(html) && LOG.some(l => /LONG \d+ QQQ @ .* · quote \$100\.80 \/ \$100\.81/.test(l)),
+      "EOD section and the trade log show the quote");
+    H.ok(s.gamma && s.gamma.half === "high" && s.gamma.pct === 1 && s.gamma.asOf === gdays[gdays.length - 1] && events.filter(e => e.startsWith("text:")).length === 1 && state._qmomHist.days[0].gammaPct === 1 && Tt.gamma.high.days === 1 && Tt.gamma.low.days === 0
+      && LOG.some(l => /dealer gamma today: 100th percentile .* a high-gamma day; a label only/.test(l)) && /a <b>high-gamma day<\/b>/.test(html) && /By dealer gamma \(a label; no rule uses it\)/.test(html) && csv[1].endsWith(",1"),
+      "gamma label: the PRIOR close's rank, fetched once, kept on the day, in the log, the email and the CSV", JSON.stringify(s.gamma));
+    // identical trading with and without the two records
+    const B2 = fakeBroker(scenario()), st2 = {}; await runDay(B2, st2);
+    const same = (a, b) => a.length === b.length && a.every((t, i) => t.dir === b[i].dir && t.qty === b[i].qty && t.entryM === b[i].entryM && t.exitM === b[i].exitM && t.entryPx === b[i].entryPx && t.exitPx === b[i].exitPx && t.pnl === b[i].pnl);
+    H.ok(same(tr, st2._qmom.trades) && st2._qmom.trades.every(t => t.spreadBp === null && t.midBp === null && t.entryBid === null) && st2._qmom.gamma === undefined && Q.totals(st2._qmomHist).quoteTrades === 0 && Q.totals(st2._qmomHist).spreadBp === null,
+      "no quote feed and no gamma file: exactly the same trades and P&L; the new fields are empty");
+  }
+  {
+    // a quote that throws, a quote that never answers, and a crossed quote: no quote, same orders
+    for (const [name, fn] of [["throws", async () => { throw new Error("ECONNRESET"); }], ["never answers", () => new Promise(() => {})], ["is crossed", async () => ({ status: 200, body: { quote: { bp: 101, ap: 100 } } })], ["is empty", async () => ({ status: 200, body: { quote: { bp: 0, ap: 0 } } })]]) {
+      const B = fakeBroker(scenario()), state = {}; B.io.quote = fn; Q.CFG._quoteCapMs = 20;
+      const t0 = Date.now(); await runDay(B, state); const dt = Date.now() - t0;
+      H.ok(B.posts.length === 4 && state._qmom.trades.length === 2 && state._qmom.trades.every(t => t.spreadBp === null) && state._qmom.pos === 0 && dt < 3000, `a quote that ${name}: the four orders still go out and fill, the trade just has no quote`);
+    }
+    delete Q.CFG._quoteCapMs;
+    // a gamma file that cannot be read: one try at 9:36, the day has no label, nothing else changes
+    const B = fakeBroker(scenario()), state = {}; let asked = 0; B.io.text = async () => { asked++; throw new Error("ENOTFOUND"); };
+    await runDay(B, state);
+    H.ok(asked === 1 && state._qmom.gamma === undefined && state._qmom.trades.length === 2 && state._qmomHist.days[0].gammaPct === null, "gamma file unreachable: no label, same trades");
+    // the fetch only happens between checks (minutes 5-25 of a half hour), never beside an order
+    const src = H.read("qqqMomentum.js");
+    H.ok(/s\.gamma === undefined && p\.min % 30 >= 5 && p\.min % 30 < 25/.test(src) && /const qp = quoteNow\(\);[^\n]*\n\s*const r = await sendMarket\(/.test(src) && (src.match(/const qp = quoteNow\(\);/g) || []).length === 2,
+      "source: the gamma fetch is kept away from the half-hour checks; both order paths start the quote without awaiting it");
   }
 
   // 9. wiring

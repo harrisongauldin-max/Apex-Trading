@@ -53,6 +53,11 @@
 //   T14 Rebalancing pressure, SPY against IEF (Harvey, Mazzoleni & Melone 2025).
 //   T15 Dual-signal VIX ETP rule (Zarattini, Mele & Aziz 2025, "The Volatility Edge").
 //   T16 Macro announcement days: FOMC, Employment Situation, ISM Manufacturing (Savor & Wilson 2013 and others).
+//   v1.7 (pre-registered 12/1 evening, BEFORE any of its data was downloaded) — is the one rule that passed real?
+//   T17  The T2 rule, unchanged, on eight ETFs never looked at (IWM, DIA, XLK, SMH, XLF, XLE, XLV, EEM), graded as ONE
+//        equal-weight portfolio on the v1.6 standard. T2 was run on two tickers and passed on one; after 42 trials that
+//        one pass has a deflated Sharpe of 0.80.
+//   T13F T13's gamma split on sessions after 12/1/2026 only (forward; recorded, and graded when it has the days).
 // Not testable here (no history in Alpaca): expiration pinning (needs historical open interest).
 'use strict';
 
@@ -91,6 +96,9 @@ const PASS = {
   T14:  'Rebalancing pressure (Harvey, Mazzoleni & Melone 2025, working paper; their sample ends March 2023). Tier B. Daily, SPY against IEF, dividend-adjusted closes. A simulated 60/40 SPY/IEF portfolio drifts with each day\'s returns. Threshold signal = the average, over 26 copies with no-trade bands of 0.0% to 2.5% in 0.1% steps, of (equity weight − 60%) at the close; a copy goes back to 60/40 after a close outside its band. Calendar signal = (equity weight − 60%) of a copy that goes back to 60/40 only after the last session of each month. Weight at the close of day t = half of (−Threshold / 1.5%) plus half of: sign(−Calendar) when t is one of the last five sessions of the month; sign(Calendar four sessions earlier) when t is the first session of a month; 0 on other days. Next day\'s return = weight × (SPY return − IEF return), less 1 bp per side on each leg for the change in weight. Graded from the first session of February 2016: alpha t >= 3.0; alpha > 0 in both halves; alpha t >= 2.0 at twice the cost; alpha > 0 with every weight applied one session late. One trial. Reported, not graded: SPY alone against T-bills at the same weights, each signal alone, and 2023-03-18 on (after the paper\'s sample).',
   T15:  'Dual-signal VIX ETP rule (Zarattini, Mele & Aziz 2025, "The Volatility Edge", working paper, rule set 3, fixed weights). Tier B. At each close: eVRP = VIX − (standard deviation of the last 10 daily SPY returns × √252 × 100). Short volatility 20% of equity if eVRP > 0 and VIX < VIX3M; short 10% if eVRP <= 0 and VIX < VIX3M; long volatility 20% if eVRP <= 0 and VIX > VIX3M; otherwise cash. Short volatility is SVXY held long — at the stated weight while SVXY was a −1x fund (decisions before 2018-02-27), at twice the weight since it became −0.5x. Long volatility is VIXY. The rest earns T-bills (BIL). Traded at the same close, and only when a holding is more than 2 points of equity from its target; 5 bp of the amount traded. 2016 on. Graded: alpha t >= 3.0; alpha > 0 in both halves; alpha t >= 2.0 at 10 bp; alpha > 0 with every signal applied one session late. One trial. INCOMPLETE if SVXY or VIXY shows a daily move above 40% other than SVXY on 2018-02-06 (a sign the split adjustment is wrong: an unadjusted 2-for-1 split reads as about −50%). Reported, not graded: Sharpe over T-bills, worst drawdown, February 2018, and 2025-06-01 on (after the paper).',
   T16:  'Macro announcement days (Savor & Wilson 2013; Lucca & Moench 2015; Hu, Pan, Wang & Zhu 2022). Tier B, not A: the choice of these three releases comes from a 1996-2023 table (Knox, Londono, Samadi & Vissing-Jorgensen 2024) that overlaps the test window. Long SPY from the prior close to the close on: scheduled FOMC statement days (Federal Reserve calendar; unscheduled meetings and notation votes excluded); Employment Situation release days (BLS schedule, as actually released); ISM Manufacturing days (the first NYSE session of the month — in January the first session in 2016-2017 and the second from 2018, ISM\'s holiday). A release on a day the NYSE is closed counts on the next session. T-bills on every other day. 2 bp per event day. The date list is in flowB3.js, compiled 12/1 from those calendars before any return was looked at, and runs to 2026-12-31. Graded: alpha t >= 3.0; alpha > 0 in both halves; alpha t >= 2.0 at 4 bp per event day. The delay check does not apply (the day is the event). One trial. Reported, not graded: each release alone, and the session after each event day.',
+  // v1.7 — written 12/1 (evening), BEFORE any 5-minute bar of these eight tickers was downloaded. One shot.
+  T17:  'Out-of-sample check of the one rule that has passed. The T2 noise-area momentum rule, unchanged in every parameter, on IWM, DIA, XLK, SMH, XLF, XLE, XLV and EEM — the list fixed 12/1 before any of the eight was looked at: liquid, unleveraged US-listed equity ETFs with history from 2016, not SPY or QQQ. 5-minute bars 2016 on, split-adjusted (some of these have split), 1 bp per side. ONE trial: an equal-weight portfolio — each day, the sum of the eight tickers\' net rule returns divided by eight; a ticker with no full session that day, or whose open is more than 25% from its prior close, earns 0 that day. Tier B on the v1.6 standard: alpha against SPY buy-and-hold t >= 3.0; alpha > 0 in both halves; alpha t >= 2.0 at twice the cost (4 bp a round trip); alpha > 0 with every entry and exit one 5-minute bar late. INCOMPLETE if any of the eight has fewer than 2,000 days or ends more than 10 days before the run. Reported, not graded: each ticker alone, and the six without XLK and SMH (the two that move most closely with QQQ).',
+  T13F: 'Forward check of T13. Written 12/1 after T13 passed on 2016-2026, so not blind to that result; blind to every session after 2026-12-01. The same split — the T2 rule on QQQ, days below the 252-day gamma median against days at or above it — on sessions AFTER 2026-12-01 only. INCOMPLETE until each side has 100 days. Then it passes if low-gamma days beat high-gamma days with t >= 2.0 AND the low-gamma days alone have Sharpe >= 0.5. Its power is low: if the 11-year gap (about 5 bp a day) holds, the expected t is about 0.7 after one year and reaches 2 only after seven to eight years. It is here so the split is watched on days nobody has seen, not because it will decide soon. No trading change rests on it.',
   T8:   'Per index (PUT, CNDR), 2016-01-04 to now vs SPY buy-and-hold total return on the same dates: annualised Sharpe >= SPY\'s AND worst drawdown no deeper than SPY\'s; the index series must be current (<= 10 days old). 2007-2015 is reported against SPX without dividends (no total-return SPY history before 2016) and is NOT graded — it flatters the option indexes by roughly the dividend yield.',
 };
 const MIN_HALF_DAYS = 250, MIN_CELL_DAYS = 60, MAX_STALE_DAYS = 10;
@@ -98,8 +106,8 @@ const COST_BP = 1;           // per side, shares
 const OPT_SPREAD = 0.02;     // $ per contract-share, round trip (0DTE/2DTE ATM SPY/QQQ are typically 1-2 cents wide)
 const SPLIT = '2021-01-01';  // halves
 // Trials behind the harness, for the deflated Sharpe ratio: 34 run through v1.4, 5 in v1.5 (T12 x4, T13), 3 in v1.6 (T14-T16).
-// Re-scores are not trials. Raise this with every new pre-registered trial.
-const TRIALS_TO_DATE = 42;
+// 2 in v1.7 (T17, T13F). Re-scores are not trials. Raise this with every new pre-registered trial.
+const TRIALS_TO_DATE = 44;
 const RTH_OPEN = 570, RTH_CLOSE = 960;   // minutes of day, ET
 
 // ── ET helpers ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -669,7 +677,8 @@ function t12(days, gs) {
 }
 
 // t2rows: the daily rows of t2() ({ date, ret }); graded only where the pass line says so (QQQ)
-function t13(t2rows, gs, graded = true) {
+// opts.forward (v1.7, T13F): no halves — the rows are the sessions after T13F_FROM; each side needs GEX_MIN_CELL days.
+function t13(t2rows, gs, graded = true, opts = {}) {
   if (!gs || !gs.n) return { ..._noGamma(), graded };
   const rows = [];
   for (const r of t2rows || []) { const g = gs.at(r.date); if (g) rows.push({ date: r.date, ret: r.ret, pct: g.pct, low: g.pct < 0.5 }); }
@@ -682,8 +691,101 @@ function t13(t2rows, gs, graded = true) {
   const sharpeLow = sharpe(rows.filter(r => r.low).map(r => r.ret)), sharpeHigh = sharpe(rows.filter(r => !r.low).map(r => r.ret));
   const complete = [h1.low.n, h1.high.n, h2.low.n, h2.high.n].every(n => n >= GEX_MIN_CELL);
   const thirds = [[0, 1 / 3], [1 / 3, 2 / 3], [2 / 3, 1.01]].map(([a, b]) => summ(rows.filter(r => r.pct >= a && r.pct < b).map(r => r.ret * 1e4)));
+  if (opts.forward) {
+    const done = full.low.n >= GEX_MIN_CELL && full.high.n >= GEX_MIN_CELL;
+    return { n: rows.length, from: rows.length ? rows[0].date : null, to: rows.length ? rows[rows.length - 1].date : null, full, sharpeLow, sharpeHigh, need: GEX_MIN_CELL, forward: true, graded: true,
+             ...grade(full.diff > 0 && full.t >= 2 && sharpeLow >= 0.5, done) };
+  }
   const g = grade(full.diff > 0 && full.t >= 2 && h1.diff > 0 && h2.diff > 0 && sharpeLow >= 0.5, complete);
   return { n: rows.length, full, h1, h2, sharpeLow, sharpeHigh, thirds, graded, ...(graded ? g : { pass: false, grade: 'not graded' }) };
+}
+
+// ── v1.7: T17 — the T2 rule on eight tickers never looked at, as one equal-weight portfolio ───────────────────────────
+const T17_TICKERS = ['IWM', 'DIA', 'XLK', 'SMH', 'XLF', 'XLE', 'XLV', 'EEM'], T17_NEAR_QQQ = ['XLK', 'SMH'], T17_MIN_DAYS = 2000, T17_MAX_GAP = 0.25;
+const T13F_FROM = '2026-12-01';
+// one ticker's 5-minute bars -> the compact daily rows the portfolio needs (so the bars can be dropped before the next download)
+function t17Rows(bars) {
+  const days = groupDays(bars), r2 = t2(days), gap = {};
+  for (const d of days) if (d.prevClose > 0 && Math.abs(d.open / d.prevClose - 1) > T17_MAX_GAP) gap[d.date] = true;   // an unadjusted split: not a tradable gap
+  return { days: days.length, from: days.length ? days[0].date : null, to: days.length ? days[days.length - 1].date : null, gaps: Object.keys(gap),
+           rows: r2.rows.map(r => (gap[r.date] ? { date: r.date, ret: 0, n: 0, late: 0 } : { date: r.date, ret: r.ret, n: r.n, late: r.late })) };
+}
+// byTicker: { IWM: t17Rows(...), ... } · daily: { SPY: { date: adjClose }, BIL: { date: adjClose } }
+function t17(byTicker, daily, opts = {}) {
+  const miss = T17_TICKERS.filter(k => !(byTicker && byTicker[k] && byTicker[k].rows && byTicker[k].rows.length));
+  const has = (k) => daily && daily[k] && Object.keys(daily[k]).length > 300;
+  if (miss.length || !has('SPY') || !has('BIL'))
+    return { note: `no data for ${miss.concat(['SPY', 'BIL'].filter(k => !has(k)).map(k => k + ' (daily)')).join(', ')}`, pass: false, grade: 'INCOMPLETE', tickers: T17_TICKERS };
+  const ds = Object.keys(daily.SPY).filter(d => daily.SPY[d] > 0 && daily.BIL[d] > 0).sort(), mOf = {};
+  for (let i = 1; i < ds.length; i++) mOf[ds[i]] = daily.SPY[ds[i]] / daily.SPY[ds[i - 1]] - 1 - (daily.BIL[ds[i]] / daily.BIL[ds[i - 1]] - 1);
+  const c2 = 2 * COST_BP / 1e4;
+  const port = (list) => {
+    const acc = {};
+    for (const k of list) for (const r of byTicker[k].rows) {
+      if (mOf[r.date] == null) continue;
+      const a = acc[r.date] || (acc[r.date] = { date: r.date, x: 0, x2: 0, xd: 0, n: 0, m: mOf[r.date] });
+      a.x += r.ret / list.length; a.x2 += (r.ret - r.n * c2) / list.length; a.xd += r.late / list.length; a.n += r.n;
+    }
+    return Object.values(acc).sort((a, b) => (a.date < b.date ? -1 : 1));
+  };
+  const each = {}; let dataOk = true;
+  for (const k of T17_TICKERS) {
+    const t = byTicker[k], rs = t.rows.filter(r => mOf[r.date] != null), stale = staleOf(t.to, opts.asOf);
+    const ok = t.days >= T17_MIN_DAYS && stale != null && stale <= MAX_STALE_DAYS; if (!ok) dataOk = false;
+    each[k] = { days: t.days, from: t.from, to: t.to, staleDays: stale, ok, gaps: t.gaps || [], trades: rs.reduce((a, r) => a + r.n, 0), sharpe: sharpe(rs.map(r => r.ret)),
+                daily: summ(rs.map(r => r.ret * 1e4)), alpha: STD.alphaStats(rs.map(r => r.ret), rs.map(r => mOf[r.date])) };
+  }
+  const rows = port(T17_TICKERS), six = port(T17_TICKERS.filter(k => !T17_NEAR_QQQ.includes(k)));
+  const spyStale = staleOf(ds[ds.length - 1], opts.asOf);
+  const score = STD.stdScore(rows, { tier: 'B', trials: opts.trials || TRIALS_TO_DATE, complete: dataOk && spyStale != null && spyStale <= MAX_STALE_DAYS });
+  // how much the eight overlap: the average correlation between pairs of tickers' daily rule returns
+  const byDate = {}; T17_TICKERS.forEach((k, i) => { for (const r of byTicker[k].rows) (byDate[r.date] || (byDate[r.date] = new Array(T17_TICKERS.length).fill(null)))[i] = r.ret; });
+  const full = Object.values(byDate).filter(v => v.every(x => x != null)); let cs = 0, cn = 0;
+  for (let i = 0; i < T17_TICKERS.length; i++) for (let j = i + 1; j < T17_TICKERS.length; j++) {
+    const a = full.map(v => v[i]), b = full.map(v => v[j]), sa = summ(a), sb = summ(b);
+    if (sa.sd > 0 && sb.sd > 0) { let c = 0; for (let q = 0; q < a.length; q++) c += (a[q] - sa.mean) * (b[q] - sb.mean); cs += c / (a.length - 1) / (sa.sd * sb.sd); cn++; }
+  }
+  const L = levelsOf(rows, r => r.x, rows.length ? ds[Math.max(0, ds.indexOf(rows[0].date) - 1)] : null);
+  return { tickers: T17_TICKERS, from: rows.length ? rows[0].date : null, to: rows.length ? rows[rows.length - 1].date : null, n: rows.length, score, each,
+           stats: seriesStats(L.dates, L.ser), perDay: summ(rows.map(r => r.x * 1e4)), halves: halves(rows, r => r.x * 1e4), byYear: byYear(rows, r => r.x * 1e4), conc: concentration(rows, r => r.x),
+           tradesPerDay: rows.length ? rows.reduce((a, r) => a + r.n, 0) / rows.length : 0, avgPairCorr: cn ? cs / cn : null,
+           six: { alpha: STD.alphaStats(six.map(r => r.x), six.map(r => r.m)), sharpe: sharpe(six.map(r => r.x)), perDay: summ(six.map(r => r.x * 1e4)) },
+           passAlone: T17_TICKERS.filter(k => each[k].alpha.t >= STD.TIER_T.B), trials: 1, trialsToDate: opts.trials || TRIALS_TO_DATE, asOf: opts.asOf || null,
+           pass: score.pass, grade: score.grade };
+}
+function t17Report(res, sources = {}) {
+  const L = [], p = (x, d = 1) => (x == null || !isFinite(x) ? '—' : (x >= 0 ? '+' : '') + (x * 100).toFixed(d) + '%');
+  L.push('APEX FLOW HARNESS v1.7 — T17: the QQQ momentum rule, unchanged, on eight tickers never looked at (read-only; places no trades)');
+  L.push(`Sources: ${Object.entries(sources).map(([k, v]) => `${k}: ${v}`).join(' · ') || 'Alpaca 5-minute bars (split-adjusted), Alpaca daily SPY and BIL'}`);
+  L.push(`New trials reported: 1 (pass or fail); ${res.trialsToDate || TRIALS_TO_DATE} trials behind the harness to date. Run as of ${res.asOf || '—'}.`);
+  L.push('');
+  L.push(`════════ T17 Noise-area momentum (the T2 rule) on ${res.tickers.join(', ')} — one equal-weight portfolio ════════`);
+  if (res.note) L.push(`   not run — ${res.note}`);
+  else {
+    L.push(`${res.grade}   (${res.from} → ${res.to}, ${res.n} days)`);
+    L.push(...STD.stdLines(res.score, { period: '5-minute bar' }));
+    L.push(`   portfolio, net  CAGR ${p(res.stats.cagr)} · vol ${p(res.stats.vol)} · worst drawdown ${p(res.stats.maxDD)} (${res.stats.maxDDAt})`);
+    L.push(`   per day, net: ${fs(res.perDay)} · halves: 2016-20 ${fs(res.halves.h1)} | 2021-on ${fs(res.halves.h2)}`);
+    L.push(`   ${res.tradesPerDay.toFixed(1)} trades a day across the eight · average correlation between two tickers' daily results ${f2(res.avgPairCorr)}`);
+    L.push(`   by year (bp a day, net): ${Object.entries(res.byYear).map(([y, s]) => `${y} ${f2(s.mean, 1)}`).join('  ')}`);
+    L.push(`   concentration (diagnostic): ${fc(res.conc)}`);
+    L.push(`   not graded — without XLK and SMH (six tickers): ${fs(res.six.perDay)}, Sharpe ${f2(res.six.sharpe)}, alpha ${p(res.six.alpha.alphaAnn)} a year (t ${f2(res.six.alpha.t)})`);
+    L.push('   not graded — each ticker alone (for comparison: QQQ Sharpe +0.91, alpha t +3.06; SPY +0.27, t +1.05):');
+    for (const k of res.tickers) {
+      const e = res.each[k];
+      L.push(`      ${k.padEnd(4)} Sharpe ${f2(e.sharpe)} · ${fs(e.daily)} · alpha ${p(e.alpha.alphaAnn)} a year (t ${f2(e.alpha.t)}) · ${e.trades} trades on ${e.days} days to ${e.to}${e.ok ? '' : `  ⚠ ${e.days < T17_MIN_DAYS ? 'fewer than ' + T17_MIN_DAYS + ' days' : 'data ends ' + e.staleDays + ' days before the run'}`}${e.gaps.length ? `  · dropped ${e.gaps.length} day(s) with a gap above 25%: ${e.gaps.slice(0, 4).join(', ')}` : ''}`);
+    }
+    L.push(`   tickers that would clear alpha t >= 3.0 on their own: ${res.passAlone.length ? res.passAlone.join(', ') : 'none'} of ${res.tickers.length} (not a grade: eight separate looks would be eight trials)`);
+  }
+  L.push('');
+  L.push('PRE-REGISTERED PASS LINE (written 12/1, before any of these eight tickers was downloaded)');
+  L.push(`  STD: ${PASS.STD}`);
+  L.push(`  T17: ${PASS.T17}`);
+  L.push('');
+  L.push('Limits: the same approximations as T2 (5-minute bars; an exit can only trigger on the half-hour check). Bars are');
+  L.push('split-adjusted but not dividend-adjusted, so an ex-dividend morning reads as a small gap down, as it does for QQQ in');
+  L.push('T2. 1 bp a side is a larger share of the quoted spread on the low-priced funds (XLF, EEM) than on QQQ.');
+  return L.join('\n');
 }
 
 // ── run + report ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -710,7 +812,8 @@ function run(barsByTicker, ivByTicker = {}, vixFn = null, opts = {}) {
     if (opts.daily) r.T2R = t2Rescore(r2.rows, opts.daily, { asOf, complete: current, trials: opts.trials });
     if (opts.gex) {
       r.T12 = t12(days, gs); r.T13 = t13(r2.rows, gs, tk === 'QQQ');
-      if (!current || !gexCurrent) [r.T12.follow, r.T12.fade, r.T13].forEach(inc);
+      if (tk === 'QQQ') r.T13F = t13(r2.rows.filter(x => x.date > T13F_FROM), gs, true, { forward: true });   // v1.7: sessions after 12/1/2026 only
+      if (!current || !gexCurrent) [r.T12.follow, r.T12.fade, r.T13, r.T13F].forEach(inc);
     }
     if (!current) {   // stale data: nothing on this ticker can PASS
       [r.T1, r.T2, r.T2opt, r.T2opt14, r.T7.a, r.T7.b, r.T7.c, r.T7.cOpt, r.T3, r.T5, r.T6.pd, r.T6.round].forEach(inc);
@@ -721,7 +824,7 @@ function run(barsByTicker, ivByTicker = {}, vixFn = null, opts = {}) {
   }
   out.asOf = asOf;
   out.trials = Object.keys(out.tickers).length * 15;   // T1 x3, T2 + hold-vs-cap, T2-opt, T2-opt14, T7 a/b/c/cOpt, T3, T5, T6 x2
-  if (gs && gs.n) out.trials += Object.keys(out.tickers).length * 2 + (out.tickers.QQQ ? 1 : 0);   // T12 follow + fade per ticker; T13 on QQQ
+  if (gs && gs.n) out.trials += Object.keys(out.tickers).length * 2 + (out.tickers.QQQ ? 2 : 0);   // T12 follow + fade per ticker; T13 and T13F on QQQ
   if (opts.t8Series) { out.T8 = t8(opts.t8Series, { asOf }); out.trials += Object.values(out.T8.graded || {}).filter(g => g.graded).length; }
   return out;
 }
@@ -892,21 +995,27 @@ function textReport(res, sources = {}) {
         L.push(`   difference by half: 2016-20 ${f2(r.T13.h1.diff, 1)} bp (t ${f2(r.T13.h1.t)}) | 2021-on ${f2(r.T13.h2.diff, 1)} bp (t ${f2(r.T13.h2.t)}) · by gamma third, low → high: ${r.T13.thirds.map(t => f2(t.mean, 1)).join(' / ')} bp a day`);
       }
     }
+    if (r.T13F && !r.T13F.note) {
+      const F = r.T13F;
+      L.push(`T13F Forward check of the gamma split (sessions after ${T13F_FROM} only): ${gr(F)}${F.grade === 'INCOMPLETE' ? ` — ${F.full.low.n} low-gamma and ${F.full.high.n} high-gamma days so far; graded at ${F.need} each` : ''}`);
+      if (F.n) L.push(`   below-median gamma ${fs(F.full.low)}, Sharpe ${f2(F.sharpeLow)} · at/above median ${fs(F.full.high)}, Sharpe ${f2(F.sharpeHigh)} · difference ${f2(F.full.diff, 1)} bp (t ${f2(F.full.t)})`);
+    }
     L.push(`T6 Continuation after a level breaks (Osler): prior-day high/low ${gr(r.T6.pd)} ${fs(r.T6.pd.full)} | $5 round numbers ${gr(r.T6.round)} ${fs(r.T6.round.full)}`);
     L.push(`   halves: pd ${f2(r.T6.pd.h1.mean, 1)} / ${f2(r.T6.pd.h2.mean, 1)} bp · round ${f2(r.T6.round.h1.mean, 1)} / ${f2(r.T6.round.h2.mean, 1)} bp`);
     L.push('');
   }
   if (res.T8) { L.push(...t8Report(res.T8)); L.push(''); }
-  L.push('PRE-REGISTERED PASS LINES (T1-T6 written before the first run; T2opt/CONC/GRADE added in v1.1, T2opt14/T7 in v1.2, T8 in v1.3, T9-T11 in v1.4, T12/T13 in v1.5, the v1.6 standard and T14-T16 on 12/1, each before its first run)');
+  L.push('PRE-REGISTERED PASS LINES (T1-T6 written before the first run; T2opt/CONC/GRADE added in v1.1, T2opt14/T7 in v1.2, T8 in v1.3, T9-T11 in v1.4, T12/T13 in v1.5, the v1.6 standard and T14-T16 on 12/1, T17/T13F in v1.7, each before its first run)');
   for (const [k, v] of Object.entries(PASS)) L.push(`  ${k}: ${v}`);
   L.push('');
   L.push('Limits: T2 approximates the published rules; options are Black-Scholes on the daily VIX/VXN (no intraday skew or term');
   L.push('structure); bars are 5-minute (a stop can only trigger on the half-hour check, as in the paper). Not testable here:');
-  L.push('expiration pinning, macro days. T12/T13 use the SqueezeMetrics daily GEX estimate (S&P 500 options, one value a day);');
+  L.push('expiration pinning. T12/T13 use the SqueezeMetrics daily GEX estimate (S&P 500 options, one value a day);');
   L.push('it is not APEX\'s own intraday gamma reading, and it applies the S&P figure to QQQ as well.');
   return L.join('\n');
 }
 
 module.exports = { PASS, groupDays, pxAt, summ, sharpe, t1, t2, t2Day, t2opt, t3, t5, t6, t7, adxOf, t8, seriesStats, t8Report, fadeDay, concentration, run, textReport, etParts,
   t9, t10, t11, runB2, b2Report, B2_ETFS, gammaState, t12, t13, t2Rescore, levelsOf, staleOf, byYear, halves, grade,
+  t17Rows, t17, t17Report, T17_TICKERS, T13F_FROM,
   MIN_HALF_DAYS, MIN_CELL_DAYS, MAX_STALE_DAYS, COST_BP, SPLIT, B2_FROM, TRIALS_TO_DATE };

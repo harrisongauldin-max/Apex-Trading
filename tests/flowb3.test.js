@@ -147,7 +147,7 @@ const dow = (d) => new Date(d + "T12:00:00Z").getUTCDay();
     // ───────── runB3 + report ─────────
     const IDX11 = mkIdx(0.0005);
     const all = B3.runB3({ ...c15, IEF: flatB }, { VIX, VIX3M, ...IDX11 }, { asOf: LAST }), rep = B3.b3Report(all, {});
-    H.ok(all.trials === 3 && all.trialsToDate === 42 && all.T14.grade && all.T15.grade === "PASS" && all.T16.grade && all.T11R.grade === "PASS" && Object.keys(all.pass).join() === "STD,T14,T15,T16,T11R", "runB3: three new trials, 42 to date; the T11 re-score is not counted as a trial");
+    H.ok(all.trials === 3 && all.trialsToDate === 44 && all.T14.grade && all.T15.grade === "PASS" && all.T16.grade && all.T11R.grade === "PASS" && Object.keys(all.pass).join() === "STD,T14,T15,T16,T11R", "runB3: three new trials, 44 to date; the T11 re-score is not counted as a trial");
     H.ok(/APEX FLOW HARNESS v1\.6/.test(rep) && /T14 Rebalancing pressure/.test(rep) && /T15 Dual-signal VIX ETP rule/.test(rep) && /T16 Macro announcement days/.test(rep) && /T11 re-scored/.test(rep) && /Not a new trial/.test(rep)
       && (rep.match(/v1\.6 standard, tier B \(alpha t >= 3\.0\)/g) || []).length === 4 && /the day is the event \[does not apply\]/.test(rep) && /an index has no trade to double \[does not apply\]/.test(rep) && /STD: The v1\.6 standard/.test(rep) && /written 12\/1, before the first run/.test(rep) && /Limits:/.test(rep),
       "report: all four sections, each with the standard's four lines; the pass lines and the limits are printed");

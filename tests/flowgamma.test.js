@@ -90,7 +90,12 @@ const leak = market({ lowFollow: 0.0004, highFade: 0.0004, useSameDay: true, sta
   const barsOf = (days) => days.flatMap(d => d.bars.map(b => ({ t: iso(d.date, b.m), o: b.o, h: b.h, l: b.l, c: b.c, v: b.v })));
   const bars = { SPY: barsOf(planted), QQQ: barsOf(flat) };
   const base = FB.run(bars, {}, null, { asOf: LAST }), res = FB.run(bars, {}, null, { asOf: LAST, gex: GEX });
-  H.ok(!base.tickers.SPY.T12 && res.trials === base.trials + 5 && res.gex.current && res.gex.last === ALL[ALL.length - 1], "run: with the gamma file, 5 more trials (T12 follow + fade on each ticker, T13 on QQQ); without it nothing changes", `${base.trials} → ${res.trials}`);
+  // v1.7: in run(), T13F is on QQQ only and counts only sessions after 12/1/2026 (the 2016-2026 result does not leak in)
+  H.ok(res.tickers.QQQ.T13F && res.tickers.QQQ.T13F.forward && res.tickers.QQQ.T13F.grade === "INCOMPLETE" && res.tickers.QQQ.T13F.n <= DAYS.filter(d => d > "2026-12-01").length && res.tickers.QQQ.T13F.n < 100 && !res.tickers.SPY.T13F && !base.tickers.QQQ.T13F,
+    "run(): T13F is on QQQ only, uses only sessions after 12/1/2026, and is INCOMPLETE until it has the days", String(res.tickers.QQQ.T13F.n));
+  { const rep17 = FB.textReport(res, {});
+    H.ok(/T13F Forward check of the gamma split \(sessions after 2026-12-01 only\): INCOMPLETE/.test(rep17) && /T13F: Forward check of T13/.test(rep17) && /T17: Out-of-sample check/.test(rep17) && !/macro days\. T12/.test(rep17), "report: the forward line and both v1.7 pass lines are printed; the stale 'macro days not testable' text is gone"); }
+  H.ok(!base.tickers.SPY.T12 && res.trials === base.trials + 6 && res.gex.current && res.gex.last === ALL[ALL.length - 1], "run: with the gamma file, 6 more trials (T12 follow + fade on each ticker, T13 and its forward check T13F on QQQ); without it nothing changes", `${base.trials} → ${res.trials}`);
   H.ok(res.tickers.SPY.T12.follow.grade === "PASS" && res.tickers.QQQ.T12.follow.grade === "fail" && res.tickers.SPY.T13.grade === "not graded" && ["PASS", "fail"].includes(res.tickers.QQQ.T13.grade), "run: each ticker graded on its own; T13 graded on QQQ only");
   const rep = FB.textReport(res, { test: "synthetic" });
   H.ok(/T12 Last half hour by dealer gamma/.test(rep) && /FOLLOW the day, lowest-fifth gamma: PASS/.test(rep) && /T13 Noise-area momentum \(T2\) on low- vs high-gamma days: not graded \(the trial is QQQ\)/.test(rep) && /T12: Last half hour by dealer gamma/.test(rep) && /T13: QQQ noise-area momentum/.test(rep), "report: both tests printed per ticker, with their pass lines");
@@ -102,6 +107,16 @@ const leak = market({ lowFollow: 0.0004, highFade: 0.0004, useSameDay: true, sta
 
 // ───────── pass lines and wiring ─────────
 H.ok(/BEFORE T12 or T13 were ever computed/.test(H.read("flowBacktest.js")) && /PRIOR close/.test(FB.PASS.T12) && /lowest fifth/.test(FB.PASS.T12) && /highest fifth/.test(FB.PASS.T12) && /at least 100 traded days in each half/.test(FB.PASS.T12) && /Sharpe >= 0\.5/.test(FB.PASS.T13) && /One trial \(QQQ\)/.test(FB.PASS.T13), "pass lines T12 / T13 are in the file, marked as written before any run");
+// v1.7: T13F — the same split on sessions after 12/1/2026 only
+{
+  H.ok(FB.T13F_FROM === "2026-12-01" && /sessions AFTER 2026-12-01 only/.test(FB.PASS.T13F) && /INCOMPLETE until each side has 100 days/.test(FB.PASS.T13F) && /No trading change rests on it/.test(FB.PASS.T13F), "T13F pass line: forward only, 100 days a side, no trading change");
+  const fdays = weekdays("2026-12-02", 420), fg = (() => { const o = {}; let i = 0; for (const d of weekdays("2025-06-02", 800)) o[d] = ((i++ * 7919) % 1000) * 1e6; return o; })(), fgs = FB.gammaState(fg);
+  const mk = (n, edge) => fdays.slice(0, n).map(d => { const g = fgs.at(d); return { date: d, ret: (g && g.pct < 0.5 ? edge : 0) + gauss() * 0.004, n: 1, late: 0 }; });
+  const early = FB.t13(mk(120, 0.004), fgs, true, { forward: true }), pass = FB.t13(mk(420, 0.004), fgs, true, { forward: true }), none = FB.t13(mk(420, 0), fgs, true, { forward: true });
+  H.ok(early.grade === "INCOMPLETE" && early.forward && early.need === 100 && (early.full.low.n < 100 || early.full.high.n < 100), "fewer than 100 days on a side -> INCOMPLETE", `${early.full.low.n} low / ${early.full.high.n} high`);
+  H.ok(pass.grade === "PASS" && pass.full.t >= 2 && pass.sharpeLow >= 0.5 && pass.full.low.n >= 100 && pass.full.high.n >= 100 && pass.from === fdays[0] && !("h1" in pass), "enough days and a real gap -> PASS (no halves: the sample is the forward period)", `t ${pass.full.t.toFixed(2)}`);
+  H.ok(none.grade === "fail", "enough days and no gap -> fail");
+}
 {
   const srv = H.read("server.js"), html = H.read("public/index.html");
   H.ok(/TO\.parseSeriesCsv\(await getText\("https:\/\/squeezemetrics\.com\/monitor\/static\/DIX\.csv"\)\)/.test(srv) && /gex: gexOk \? gexSeries : \{\}/.test(srv) && /sources\["SqueezeMetrics GEX"\]/.test(srv), "server.js: the full harness fetches the gamma file, lists it under Sources, and passes it to the run");

@@ -1727,7 +1727,11 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
     const onlyT8 = String(req.query.tests || "").toUpperCase() === "T8";
     const onlyB2 = String(req.query.tests || "").toUpperCase() === "B2";
     const onlyB3 = String(req.query.tests || "").toUpperCase() === "B3";
-    if (!onlyT8 && !onlyB2 && !onlyB3 && wd && h >= 9.25 && h < 16.25 && req.query.force !== "1")
+    const onlyT17 = String(req.query.tests || "").toUpperCase() === "T17";
+    // v1.7: T17 runs as a background job (eight tickers of 5-minute history, one after another: 10-20 minutes, longer than a
+    // web request should stay open). &start=1 starts it (outside market hours only); every other call reports where it is.
+    const marketHours = wd && h >= 9.25 && h < 16.25 && req.query.force !== "1";
+    if (!onlyT8 && !onlyB2 && !onlyB3 && !onlyT17 && wd && h >= 9.25 && h < 16.25 && req.query.force !== "1")
       return res.status(409).type("text/plain").send("The flow harness runs outside market hours (it pulls ~10 years of 5-minute bars). Run it after 4:15 PM ET, or add &force=1.");
     const FB = require("./flowBacktest"), TO = require("./trendOptions"), DAYCTX_FB = require("./dayContext");
     const { ALPACA_DATA } = require("./constants");
@@ -1750,6 +1754,59 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
       } catch (e) { src[tk + " note"] = "fetch failed: " + e.message; }
       return out;
     };
+    if (onlyT17) {
+      const J = global.__apexT17 || (global.__apexT17 = { state: "idle" });
+      const stuck = J.state === "running" && Date.now() - (J.startedAt || 0) > 45 * 60000;
+      if (req.query.start === "1" && (J.state !== "running" || stuck)) {
+        if (marketHours) return res.status(409).type("text/plain").send("T17 pulls ~10 years of 5-minute bars for eight tickers. Start it after 4:15 PM ET, or add &force=1.");
+        const endDayT = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.end || "")) ? req.query.end : null;
+        const endT = endDayT ? endDayT + "T21:00:00Z" : new Date(Date.now() - 20 * 60000).toISOString();
+        const asOfT = endDayT || DAYCTX_FB.etDateStr(Date.now()), run = Date.now();
+        Object.assign(J, { state: "running", startedAt: run, finishedAt: null, asOf: asOfT, progress: [], sources: {}, result: null, report: null, error: null });
+        // one ticker's regular-hours 5-minute bars, split-adjusted (several of the eight have split), with its own time budget
+        const fetch5 = async (tk) => {
+          const out = []; let token = null, pages = 0, tries = 0; const tk0 = Date.now();
+          for (;;) {
+            if (Date.now() - tk0 > 360000) { J.sources[tk + " note"] = "stopped at the 6-minute budget"; break; }
+            const url = `${ALPACA_DATA}/stocks/${tk}/bars?timeframe=5Min&start=2016-01-01T00:00:00Z&end=${endT}&adjustment=split&feed=sip&limit=10000` + (token ? `&page_token=${encodeURIComponent(token)}` : "");
+            let r = null; try { r = await withTimeout(nf(url, { headers: alpacaHeaders() }), 30000); } catch (_) { r = null; }
+            if (r && r.status === 429 && tries < 6) { tries++; await new Promise(z => setTimeout(z, 3000 * tries)); continue; }
+            if (!r || !r.ok) { J.sources[tk + " note"] = `fetch stopped (HTTP ${r ? r.status : "timeout"}) after ${pages} pages`; break; }
+            const d = await r.json(); tries = 0;
+            if (Array.isArray(d.bars)) for (const b of d.bars) { const q = FB.etParts(b.t); if (q.m >= 570 && q.m < 960) out.push({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v }); }
+            token = d.next_page_token || null; pages++;
+            if (!token || pages > 400) break;
+          }
+          J.sources[tk] = `${out.length} five-minute bars (${pages} pages)`;
+          return out;
+        };
+        (async () => {
+          try {
+            const by = {};
+            for (const tk of FB.T17_TICKERS) {
+              if (J.startedAt !== run) return;                                   // a newer run took over
+              J.progress.push(`${tk}: downloading`);
+              const bars5 = await fetch5(tk);
+              by[tk] = bars5.length >= 20000 ? FB.t17Rows(bars5) : null;          // the bars are dropped here, before the next ticker
+              J.progress[J.progress.length - 1] = by[tk] ? `${tk}: ${bars5.length} bars, ${by[tk].days} days to ${by[tk].to}` : `${tk}: not enough history (${bars5.length} bars)`;
+            }
+            const srcD = {}, [spyD, bilD] = await Promise.all(["SPY", "BIL"].map(dailyAdjOf(endT, srcD)));
+            const dly = { SPY: {}, BIL: {} }; for (const b of spyD) if (b.c > 0) dly.SPY[b.date] = b.c; for (const b of bilD) if (b.c > 0) dly.BIL[b.date] = b.c;
+            Object.assign(J.sources, srcD, { "Alpaca daily (benchmark)": `SPY ${spyD.length}, BIL ${bilD.length}` });
+            if (J.startedAt !== run) return;
+            J.result = FB.t17(by, dly, { asOf: asOfT }); J.report = FB.t17Report(J.result, J.sources);
+            J.state = "done"; J.finishedAt = Date.now();
+            logEvent("scan", `[FLOW-HARNESS] T17 ran in ${((J.finishedAt - run) / 1000).toFixed(0)}s — ${J.result.grade}${J.result.score ? ` (alpha t ${J.result.score.full.t == null ? "n/a" : J.result.score.full.t.toFixed(2)})` : ""}`);
+          } catch (e) { if (J.startedAt === run) { J.state = "error"; J.error = e.message; J.finishedAt = Date.now(); logEvent("warn", `[FLOW-HARNESS] T17 failed: ${e.message}`); } }
+        })();
+      }
+      const view = { state: J.state, startedAt: J.startedAt || null, finishedAt: J.finishedAt || null, asOf: J.asOf || null, progress: J.progress || [], tickers: FB.T17_TICKERS, error: J.error || null,
+                     sources: J.sources || {}, result: J.state === "done" ? J.result : null, report: J.state === "done" ? J.report : null };
+      if (req.query.format === "json") return res.json(view);
+      return res.type("text/plain").send(J.state === "done" ? J.report
+        : J.state === "running" ? `T17 is running (${Math.round((Date.now() - J.startedAt) / 1000)} s).\n${(J.progress || []).join("\n")}`
+        : J.state === "error" ? `T17 failed: ${J.error}` : "T17 has not been run since the last restart. Add &start=1 (after 4:15 PM ET) to start it; it takes 10-20 minutes.");
+    }
     // v1.6 (12/1): ?tests=B3 runs the three daily-data tests graded on the v1.6 standard (T14 rebalancing pressure, T15
     // VIX ETP rule, T16 macro announcement days) and re-scores T11 — 5 small Alpaca daily-bar downloads + 4 Cboe files, so
     // it is allowed at any time. Own fetch, as above.

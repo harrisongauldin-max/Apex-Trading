@@ -746,7 +746,7 @@ input[type=text]:focus{border-color:var(--blue)}
       (McConnell &amp; Xu 2008), volatility picking trend vs. fade, and continuation after a level breaks (Osler). <b>T12/T13</b> (12/1) add dealer gamma from the SqueezeMetrics daily series: the last half hour followed on low-gamma days and faded on high-gamma days
       (Baltussen et al. 2021), and whether the momentum rule earns more on low-gamma days. <b>T8</b> (its own button) tests selling premium on real option prices: Cboe's put-write and iron-condor indexes vs. holding SPY. <b>T9–T11</b> (its own button, 11/25) run on daily data: holding only overnight vs. buy-and-hold (Cliff, Cooper &amp; Gulen 2008),
       the 10-month trend rule on five ETFs (Faber 2007), and a put credit spread built from Cboe's PUT and PPUT indexes vs. SPY. <b>T14–T16</b> (its own button, 12/1) run on daily data under a stricter standard — a test passes on <b>alpha against holding SPY</b> (t ≥ 3.0), in both halves, at twice the trading cost, and one day late:
-      rebalancing pressure on SPY vs. IEF (Harvey, Mazzoleni &amp; Melone 2025), a VIX-ETP rule on two signals (Zarattini, Mele &amp; Aziz 2025), and macro announcement days (Savor &amp; Wilson 2013). The two earlier passes (T2 on QQQ, T11) are re-scored on the same standard. The pass lines were
+      rebalancing pressure on SPY vs. IEF (Harvey, Mazzoleni &amp; Melone 2025), a VIX-ETP rule on two signals (Zarattini, Mele &amp; Aziz 2025), and macro announcement days (Savor &amp; Wilson 2013). The two earlier passes (T2 on QQQ, T11) are re-scored on the same standard. <b>T17</b> (its own button) asks whether the one rule that has passed — QQQ momentum — is real: the same rule, unchanged, on eight ETFs never looked at. The pass lines were
       written before the first run and are printed with the results. Every trial is shown, pass or fail.
     </div>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px">
@@ -759,6 +759,7 @@ input[type=text]:focus{border-color:var(--blue)}
       <button class="btn" id="fbt-run-t8" onclick="runFlowHarnessTab('T8')" style="background:#2a1a00;border:1px solid #DD550C;color:#ffb070" title="T8 only: Cboe put-write (PUT) and iron-condor (CNDR) indexes vs SPY buy-and-hold. Seconds; runs during market hours.">▶ RUN T8 — SELLING PREMIUM (any time)</button>
       <button class="btn" id="fbt-run-b2" onclick="runFlowHarnessTab('B2')" style="background:#001a2a;border:1px solid #00c4ff;color:#7fdcff" title="T9-T11 only, on daily data: overnight hold (SPY, QQQ), the Faber 10-month trend rule on five ETFs, and a put credit spread built from two Cboe indexes. Seconds; runs during market hours.">▶ RUN T9–T11 — OVERNIGHT · ETF TREND · PUT SPREAD (any time)</button>
       <button class="btn" id="fbt-run-b3" onclick="runFlowHarnessTab('B3')" style="background:#1a0a2a;border:1px solid #b06cff;color:#d8b4ff" title="v1.6, on daily data, graded on alpha against SPY buy-and-hold: T14 rebalancing pressure (SPY vs IEF), T15 the dual-signal VIX ETP rule, T16 macro announcement days — and T11 re-scored on the new standard. Seconds; runs during market hours.">▶ RUN T14–T16 — REBALANCING · VIX RULE · MACRO DAYS (any time)</button>
+      <button class="btn" id="fbt-run-t17" onclick="runT17()" style="background:#2a1a0a;border:1px solid #ffa24a;color:#ffd0a0" title="v1.7: is the QQQ momentum edge real? The same rule, unchanged, on eight ETFs never looked at (IWM, DIA, XLK, SMH, XLF, XLE, XLV, EEM), graded as one portfolio on alpha against SPY. Runs in the background for 10–20 minutes; you can leave the tab and come back. After the close only.">▶ RUN T17 — MOMENTUM ON 8 OTHER ETFs (after the close, 10–20 min)</button>
       <button class="btn" id="fbt-dl" onclick="downloadFlowHarnessReport()" disabled style="opacity:.5">⬇ DOWNLOAD REPORT</button>
       <span id="fbt-status" style="font-size:11px;color:var(--muted)">Not run yet. RUN HARNESS: after 4:15 PM ET only (10 years of 5-minute bars, about 2-5 minutes). RUN T8: any time, a few seconds.</span>
     </div>
@@ -3105,6 +3106,7 @@ function _fbtVerdicts(res) {
     ['T2 one year > 50% of P&L (diagnostic)', r => r.T2.conc ? (r.T2.conc.tooConcentrated == null ? 'n/a' : r.T2.conc.tooConcentrated ? 'YES ' + r.T2.conc.topYear : 'no') : '—'],
     ['T12 Last half hour: follow the day, lowest-fifth gamma (v1.5)', r => r.T12 ? G(r.T12.follow) : '—'], ['T12 Last half hour: fade the day, highest-fifth gamma', r => r.T12 ? G(r.T12.fade) : '—'],
     ['T13 Momentum (T2) earns more on low-gamma days', r => r.T13 ? r.T13.grade : '—'],
+    ['T13F The same split on sessions after 12/1/2026 (forward)', r => r.T13F ? r.T13F.grade : '—'],
     ['T3 Turn of the month', r => G(r.T3, r.T3.pass)],
     ['T5 Volatility picks the sleeve', r => G(r.T5, r.T5.pass)], ['T6 Break continuation: prior-day high/low', r => G(r.T6.pd, r.T6.pd.pass)], ['T6 Break continuation: $5 round numbers', r => G(r.T6.round, r.T6.round.pass)]];
   const col = (v) => v === 'PASS' || v === 'no' ? 'var(--green)' : v === 'INCOMPLETE' || v === 'n/a' || v === '—' || v === 'not graded' ? 'var(--yellow, #e0b000)' : 'var(--red)';
@@ -3179,6 +3181,48 @@ async function runFlowHarnessTab(mode) {
     dl.disabled = false; dl.style.opacity = '1';
   } catch (e) { st.textContent = 'Error: ' + e.message; st.style.color = 'var(--red)'; }
   finally { btn.disabled = false; btn.textContent = btnLabel || '▶ RUN HARNESS'; }
+}
+// v1.7 (12/1): T17 runs as a background job on the server — start it, then ask every 8 s until it is done
+function _t17Verdict(res) {
+  if (!res) return '';
+  const f = (x) => x == null || !isFinite(x) ? '—' : (x >= 0 ? '+' : '') + x.toFixed(2), pc = (x) => x == null || !isFinite(x) ? '—' : (x >= 0 ? '+' : '') + (x * 100).toFixed(1) + '%';
+  const col = (v) => v === 'PASS' ? 'var(--green)' : v === 'INCOMPLETE' ? 'var(--amber, #ffb300)' : 'var(--red)';
+  const mark = (c) => c == null ? 'n/a' : c ? '<span style="color:var(--green)">yes</span>' : '<span style="color:var(--red)">no</span>';
+  let h = `<div class="card" style="padding:10px 16px;margin-bottom:12px"><div style="font-size:11px;font-weight:700;color:var(--blue);margin-bottom:6px">T17 — THE QQQ MOMENTUM RULE ON EIGHT OTHER ETFs, ONE EQUAL-WEIGHT PORTFOLIO — v1.6 STANDARD: ALPHA AGAINST SPY, t ≥ 3.0</div>`;
+  if (res.note || !res.score) return h + `<div style="font-size:12px;color:var(--muted)">Not run — ${String(res.note || 'no data').replace(/[&<>]/g, '')}</div></div>`;
+  const sc = res.score;
+  h += `<div style="font-size:13px;margin-bottom:6px">Portfolio: <b style="color:${col(res.grade)}">${res.grade}</b> · alpha ${pc(sc.full.alphaAnn)} a year (t ${f(sc.full.t)}) · both halves ${mark(sc.checks.halves)} · at 2× cost ${mark(sc.checks.cost2)} · one bar late ${mark(sc.checks.late)} · Sharpe ${f(sc.dsr.sharpe)}</div>`;
+  h += '<table style="width:100%;font-size:12px;border-collapse:collapse"><thead><tr style="color:var(--muted)"><th style="text-align:left;padding:3px 8px">Ticker alone (not graded)</th><th>Sharpe</th><th>bp a day</th><th>Alpha a year</th><th>Alpha t</th><th>Trades</th><th>Days</th></tr></thead><tbody>';
+  for (const k of res.tickers) { const e = res.each[k]; h += `<tr style="border-top:1px solid var(--border)"><td style="padding:3px 8px">${k}${e.ok ? '' : ' ⚠'}</td><td style="text-align:center">${f(e.sharpe)}</td><td style="text-align:center">${f(e.daily.mean)}</td><td style="text-align:center">${pc(e.alpha.alphaAnn)}</td><td style="text-align:center">${f(e.alpha.t)}</td><td style="text-align:center">${e.trades}</td><td style="text-align:center">${e.days}</td></tr>`; }
+  return h + '</tbody></table><div style="font-size:11px;color:var(--muted);margin-top:6px">For comparison, the same rule on QQQ: Sharpe +0.91, alpha t +3.06; on SPY: +0.27, t +1.05.</div></div>';
+}
+let _t17Timer = null;
+async function runT17(pollOnly) {
+  const btn = document.getElementById('fbt-run-t17'), st = document.getElementById('fbt-status'), dl = document.getElementById('fbt-dl'), out = document.getElementById('fbt-out');
+  const s = sessionStorage.getItem('apexSecret') || prompt('Enter APEX secret:') || '';
+  const esc = (x) => String(x).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const ask = async (start) => {
+    const r = await fetch('/api/flow-backtest?format=json&tests=T17' + (start ? '&start=1' : ''), { headers: { 'x-argo-secret': s } });
+    if (!r.ok) { const t = await r.text(); throw new Error('HTTP ' + r.status + (r.status === 401 ? ' (bad/missing secret)' : '') + ' ' + t.slice(0, 200)); }
+    if (s) sessionStorage.setItem('apexSecret', s);
+    return r.json();
+  };
+  const show = (j) => {
+    if (j.state === 'running') { st.style.color = 'var(--muted)'; st.textContent = `T17 running — ${Math.round((Date.now() - j.startedAt) / 60000)} min so far, ${j.progress.length} of ${j.tickers.length} tickers: ${j.progress.slice(-1)[0] || 'starting'}. You can leave this tab; press the button again to pick the result up.`; btn.textContent = '⏳ T17 RUNNING…'; return false; }
+    btn.textContent = '▶ RUN T17 — MOMENTUM ON 8 OTHER ETFs (after the close, 10–20 min)';
+    if (j.state === 'done') { _fbtLast = { report: j.report, result: j.result }; out.innerHTML = _t17Verdict(j.result) + `<div class="card" style="padding:10px 16px"><pre style="white-space:pre-wrap;font-size:11px;line-height:1.5;margin:0">${esc(j.report)}</pre></div>`; st.textContent = `T17 done — ${new Date(j.finishedAt).toLocaleTimeString()}`; st.style.color = 'var(--green)'; dl.disabled = false; dl.style.opacity = '1'; }
+    else if (j.state === 'error') { st.textContent = 'T17 failed: ' + j.error; st.style.color = 'var(--red)'; }
+    return true;
+  };
+  if (_t17Timer) { clearInterval(_t17Timer); _t17Timer = null; }
+  try {
+    let j = await ask(false);
+    // a result finished in the last 18 hours is shown as it is (so coming back after midnight does not start over);
+    // anything else — never run since the restart, failed, or older — starts a run
+    if (!pollOnly && j.state !== 'running' && !(j.state === 'done' && Date.now() - j.finishedAt < 18 * 3600000)) j = await ask(true);
+    if (show(j)) return;
+    _t17Timer = setInterval(async () => { try { if (show(await ask(false))) { clearInterval(_t17Timer); _t17Timer = null; } } catch (e) { st.textContent = 'T17 status check failed: ' + e.message + ' (still trying)'; } }, 8000);
+  } catch (e) { st.textContent = 'T17: ' + e.message; st.style.color = 'var(--red)'; }
 }
 function downloadFlowHarnessReport() {
   if (!_fbtLast || !_fbtLast.report) return;

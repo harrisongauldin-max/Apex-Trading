@@ -26,7 +26,7 @@ try {
   H.ok(/alpha t >= 2\.5/.test(FB.PASS.STD) && /alpha t >= 3\.0/.test(FB.PASS.STD) && /deflated Sharpe ratio >= 0\.95/.test(FB.PASS.STD) && /TWICE the assumed trading cost/.test(FB.PASS.STD) && /one period late/.test(FB.PASS.STD) && /both halves/.test(FB.PASS.STD),
     "standard: tier A 2.5, tier B 3.0, tier C deflated Sharpe 0.95; both halves; twice the cost; one period late");
   H.ok(/not a new trial/.test(FB.PASS.T2R) && /not a blind test/.test(FB.PASS.T2R) && /not a new trial/.test(FB.PASS.T11R), "the re-scores say they are not new trials, and T2's says it is not blind");
-  H.ok(STD.TIER_T.A === 2.5 && STD.TIER_T.B === 3.0 && STD.DSR_MIN === 0.95 && STD.COST2_T === 2.0 && FB.TRIALS_TO_DATE === 42, "the numbers in the code match the lines (2.5 / 3.0 / 0.95 / 2.0; 42 trials to date)");
+  H.ok(STD.TIER_T.A === 2.5 && STD.TIER_T.B === 3.0 && STD.DSR_MIN === 0.95 && STD.COST2_T === 2.0 && FB.TRIALS_TO_DATE === 44, "the numbers in the code match the lines (2.5 / 3.0 / 0.95 / 2.0; 44 trials to date)");
   // the old lines are untouched
   H.ok(/Annualised Sharpe >= 0\.5 net of 1 bp per side/.test(FB.PASS.T2) && /The T8 line: annualised Sharpe >= SPY buy-and-hold/.test(FB.PASS.T11), "the old T2 and T11 lines are unchanged");
 

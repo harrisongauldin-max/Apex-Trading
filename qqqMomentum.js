@@ -43,7 +43,10 @@ const CFG = {
   GRACE_MIN: 0.2, WINDOW_MIN: 4,                      // act 12 s to 4 min after the bar closes; later = missed
   EXIT_BEFORE_CLOSE_MIN: 2,
   COST_BP: 1,                                         // per side, used only to net the paper-price replay (as in the test)
-  KILL_COST_BP: 4, KILL_COST_TRADES: 40,              // lines set 11/25, before the first trade (reported, not automatic)
+  // lines set 11/25, before the first trade (reported, not automatic). 12/1: the cost line went from 4 bp to 3 bp — the
+  // re-score on the v1.6 standard shows the tested edge is t 3.1 at 2 bp a round trip, about 2.0 at 3.2 bp and 1.3 at 4 bp.
+  KILL_COST_BP: 3, KILL_COST_TRADES: 40,
+  GAMMA_URL: "https://squeezemetrics.com/monitor/static/DIX.csv",   // 12/1: the day's gamma rank, a label only (T13 / T13F)
   KILL_DD_PCT: 10,
   HIST_DAYS: 400,
 };
@@ -81,6 +84,11 @@ function defaultIO() {
     data:  (p) => req(C.ALPACA_DATA + p),
     trade: (p) => req(C.ALPACA_BASE + p),
     post:  (p, b) => req(C.ALPACA_BASE + p, { method: "POST", body: JSON.stringify(b) }, 10000),
+    quote: (p) => req(C.ALPACA_DATA + p, {}, 2500),                 // 12/1: the quote beside an order must never hold anything up
+    text:  async (url) => {                                         // a public file (no broker headers)
+      const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 8000);
+      try { const r = await fetch(url, { agent, signal: ctl.signal }); return r.ok ? await r.text() : null; } finally { clearTimeout(t); }
+    },
   };
 }
 const io = () => _io || (_io = defaultIO());
@@ -110,6 +118,34 @@ async function brokerQty() {
 async function equityNow(state) {
   try { const r = await io().trade("/account"); if (ok2(r) && +r.body.equity > 0) return +r.body.equity; } catch (_) {}
   return +(state && (state.alpacaEquity || state.cash)) || 0;
+}
+
+// 12/1: the national best bid and offer at the moment an order goes out — { bid, ask } or null. The fill on paper is
+// simulated, the quote is real, so this is the part of trading cost that can be measured here. Started just before the
+// order is sent and read afterwards: it never delays the order, and any failure is simply "no quote".
+function quoteNow() {
+  let p;
+  try { const f = io().quote || io().data; p = Promise.resolve(f(`/stocks/${CFG.TICKER}/quotes/latest?feed=sip`)); } catch (_) { return Promise.resolve(null); }
+  const read = p.then((r) => {
+    const q = ok2(r) && r.body && r.body.quote, bid = q ? +q.bp : NaN, ask = q ? +q.ap : NaN;
+    return bid > 0 && ask >= bid && (ask - bid) / bid < 0.01 ? { bid, ask } : null;          // a crossed, empty or absurd quote is no quote
+  }).catch(() => null);
+  let timer = null;
+  const cap = new Promise((res) => { timer = setTimeout(() => res(null), CFG._quoteCapMs != null ? CFG._quoteCapMs : 3000); });   // hard stop, whatever the transport does (cleared as soon as either settles)
+  return Promise.race([read, cap]).then((v) => { clearTimeout(timer); return v; });
+}
+// what the order paid against that quote, in bp of the mid: + = worse than the mid. side: +1 buy, -1 sell
+const vsMidBp = (q, px, side) => (q && px > 0 ? +(side * (px - (q.bid + q.ask) / 2) / ((q.bid + q.ask) / 2) * 1e4).toFixed(2) : null);
+const halfSpreadBp = (q) => (q ? +((q.ask - q.bid) / 2 / ((q.bid + q.ask) / 2) * 1e4).toFixed(2) : null);
+
+// 12/1: where today sits in dealer gamma — the SqueezeMetrics S&P 500 GEX at the PRIOR close ranked against its previous
+// 252 days, exactly as T13 does. A label for the report (T13: the tested rule earned most of its profit on days below the
+// median); it changes no decision. Only the rank is kept. -> { pct, asOf, half } or null
+async function gammaToday(day) {
+  const f = io().text; if (!f) return null;
+  const txt = await f(CFG.GAMMA_URL); if (!txt) return null;
+  const g = FB.gammaState(require("./trendOptions").parseSeriesCsv(txt)).at(day);
+  return g ? { pct: +g.pct.toFixed(3), asOf: g.asOf, half: g.pct < 0.5 ? "low" : "high" } : null;
 }
 
 // ───────────────────────── pure rule (unit-tested against flowBacktest.t2Day) ─────────────────────────
@@ -234,17 +270,22 @@ async function sendMarket(side, qty, clientId) {
   return { ok: false, pending: true, id: order.id, msg: `order ${order.id} not filled yet (${order.status})` };
 }
 
-function applyEntry(s, dir, qty, px, ref, m) {
-  s.pos = dir; s.qty = qty; s.entryPx = px; s.entryRef = ref; s.entryM = m; s.notional = +(qty * px).toFixed(2);
+// q / qIn / qOut: the quote taken as that order went out (null when there was none — shadow mode, a rebuilt book, a failed read)
+function applyEntry(s, dir, qty, px, ref, m, q = null) {
+  s.pos = dir; s.qty = qty; s.entryPx = px; s.entryRef = ref; s.entryM = m; s.notional = +(qty * px).toFixed(2); s.entryQ = q || null;
   _seq++;
 }
-function applyExit(s, px, ref, m, reason) {
-  const pnl = s.pos * (px - s.entryPx) * s.qty;
+function applyExit(s, px, ref, m, reason, q = null) {
+  const pnl = s.pos * (px - s.entryPx) * s.qty, qIn = s.entryQ || null, qOut = q || null;
   const t = { dir: s.pos, qty: s.qty, entryM: s.entryM, exitM: m, entryPx: s.entryPx, exitPx: px, entryRef: s.entryRef, exitRef: ref,
               pnl: +pnl.toFixed(2), retBp: +((s.pos * (px / s.entryPx - 1)) * 1e4).toFixed(2),
-              refBp: s.entryRef > 0 && ref > 0 ? +((s.pos * (ref / s.entryRef - 1)) * 1e4).toFixed(2) : null, reason };
+              refBp: s.entryRef > 0 && ref > 0 ? +((s.pos * (ref / s.entryRef - 1)) * 1e4).toFixed(2) : null, reason,
+              entryBid: qIn ? qIn.bid : null, entryAsk: qIn ? qIn.ask : null, exitBid: qOut ? qOut.bid : null, exitAsk: qOut ? qOut.ask : null,
+              // both orders quoted: the quoted spread crossed over the round trip, and what the two fills paid against the mid
+              spreadBp: qIn && qOut ? +(halfSpreadBp(qIn) + halfSpreadBp(qOut)).toFixed(2) : null,
+              midBp: qIn && qOut ? +(vsMidBp(qIn, s.entryPx, s.pos) + vsMidBp(qOut, px, -s.pos)).toFixed(2) : null };
   s.trades.push(t);
-  s.pos = 0; s.qty = 0; s.entryPx = null; s.entryRef = null; s.entryM = null;
+  s.pos = 0; s.qty = 0; s.entryPx = null; s.entryRef = null; s.entryM = null; s.entryQ = null;
   _seq++;
   return t;
 }
@@ -257,11 +298,13 @@ async function act(s, kind, dir, ref, m, state, log, reason) {
     const wasDir = s.pos, qty = s.qty;
     if (!live) { const t = applyExit(s, ref, ref, m, reason); log("trade", `[QMOM] SHADOW exit ${wasDir > 0 ? "long" : "short"} ${qty} @ $${ref.toFixed(2)} (${reason}) ${bp(t.retBp)}`); return true; }
     const id = cid(s.day, m, "out" + (s.outTry ? s.outTry : ""));   // a refused exit is re-sent under a new id; an unknown one never is
+    const qp = quoteNow();                                          // started, not awaited: the order goes out now
     const r = await sendMarket(wasDir > 0 ? "sell" : "buy", qty, id);
-    if (r.ok) { const t = applyExit(s, r.px, ref, m, reason); landed(); log("trade", `[QMOM] EXIT ${wasDir > 0 ? "long" : "short"} ${qty} ${CFG.TICKER} @ $${r.px.toFixed(2)} (bar $${ref.toFixed(2)}, ${reason}) ${money(t.pnl)} ${bp(t.retBp)}`); return true; }
-    if (r.pending) { s.pending = { id: r.id, kind, ref, m, reason }; landed(); log("warn", `[QMOM] exit ${r.msg} — will keep checking`); return false; }
+    const q = await qp;
+    if (r.ok) { const t = applyExit(s, r.px, ref, m, reason, q); landed(); log("trade", `[QMOM] EXIT ${wasDir > 0 ? "long" : "short"} ${qty} ${CFG.TICKER} @ $${r.px.toFixed(2)} (bar $${ref.toFixed(2)}, ${reason}) ${money(t.pnl)} ${bp(t.retBp)}${q ? ` · quote $${q.bid.toFixed(2)} / $${q.ask.toFixed(2)}` : ""}`); return true; }
+    if (r.pending) { s.pending = { id: r.id, kind, ref, m, reason, q }; landed(); log("warn", `[QMOM] exit ${r.msg} — will keep checking`); return false; }
     if (r.definite) { s.outTry = (s.outTry || 0) + 1; landed(); log("error", `[QMOM] EXIT REFUSED (${r.msg}) — ${qty} ${CFG.TICKER} ${wasDir > 0 ? "long" : "short"} still open; the rule is applied again at the next half hour and at the close`); return false; }
-    s.verify = { at: Date.now(), cid: id, kind, ref, m, reason }; landed();
+    s.verify = { at: Date.now(), cid: id, kind, ref, m, reason, q }; landed();
     log("error", `[QMOM] exit order: no answer from the broker (${r.msg}) — checking what it holds before anything else`); return false;
   }
   // entry
@@ -271,11 +314,13 @@ async function act(s, kind, dir, ref, m, state, log, reason) {
   if (!(qty >= 1)) { log("warn", `[QMOM] entry skipped: size < 1 share (equity $${eq.toFixed(0)})`); return true; }
   if (!live) { applyEntry(s, dir, qty, ref, ref, m); log("trade", `[QMOM] SHADOW ${dir > 0 ? "LONG" : "SHORT"} ${qty} ${CFG.TICKER} @ $${ref.toFixed(2)} at ${hhmm(m)}`); return true; }
   const id = cid(s.day, m, "in");
+  const qp = quoteNow();                                            // started, not awaited: the order goes out now
   const r = await sendMarket(dir > 0 ? "buy" : "sell", qty, id);
-  if (r.ok) { applyEntry(s, dir, r.qty || qty, r.px, ref, m); landed(); log("trade", `[QMOM] ${dir > 0 ? "LONG" : "SHORT"} ${s.qty} ${CFG.TICKER} @ $${r.px.toFixed(2)} (bar $${ref.toFixed(2)}) at ${hhmm(m)} — $${s.notional.toLocaleString()} (${Math.round(CFG.NOTIONAL_PCT * 100)}% of equity)`); return true; }
-  if (r.pending) { s.pending = { id: r.id, kind: "in", dir, qty, ref, m }; landed(); log("warn", `[QMOM] entry ${r.msg} — will keep checking`); return false; }
+  const q = await qp;
+  if (r.ok) { applyEntry(s, dir, r.qty || qty, r.px, ref, m, q); landed(); log("trade", `[QMOM] ${dir > 0 ? "LONG" : "SHORT"} ${s.qty} ${CFG.TICKER} @ $${r.px.toFixed(2)} (bar $${ref.toFixed(2)}) at ${hhmm(m)} — $${s.notional.toLocaleString()} (${Math.round(CFG.NOTIONAL_PCT * 100)}% of equity)${q ? ` · quote $${q.bid.toFixed(2)} / $${q.ask.toFixed(2)}` : ""}`); return true; }
+  if (r.pending) { s.pending = { id: r.id, kind: "in", dir, qty, ref, m, q }; landed(); log("warn", `[QMOM] entry ${r.msg} — will keep checking`); return false; }
   if (r.definite) { landed(); log("error", `[QMOM] ENTRY FAILED (${r.msg}) — no position`); return true; }
-  s.verify = { at: Date.now(), cid: id, kind: "in", dir, qty, ref, m }; landed();
+  s.verify = { at: Date.now(), cid: id, kind: "in", dir, qty, ref, m, q }; landed();
   log("error", `[QMOM] entry order: no answer from the broker (${r.msg}) — checking what it holds before anything else`); return false;
 }
 
@@ -285,8 +330,8 @@ async function resolvePending(s, log) {
   try { const g = await io().trade(`/orders/${pd.id}`); if (ok2(g) && g.body && g.body.id) o = g.body; } catch (_) {}
   if (!o) return;
   if (o.status === "filled" && +o.filled_avg_price > 0) {
-    if (pd.kind === "in") { applyEntry(s, pd.dir, +o.filled_qty || pd.qty, +o.filled_avg_price, pd.ref, pd.m); log("trade", `[QMOM] entry filled late: ${pd.dir > 0 ? "LONG" : "SHORT"} ${s.qty} @ $${s.entryPx.toFixed(2)}`); }
-    else { const t = applyExit(s, +o.filled_avg_price, pd.ref, pd.m, pd.reason); log("trade", `[QMOM] exit filled late @ $${t.exitPx.toFixed(2)} ${money(t.pnl)}`); }
+    if (pd.kind === "in") { applyEntry(s, pd.dir, +o.filled_qty || pd.qty, +o.filled_avg_price, pd.ref, pd.m, pd.q || null); log("trade", `[QMOM] entry filled late: ${pd.dir > 0 ? "LONG" : "SHORT"} ${s.qty} @ $${s.entryPx.toFixed(2)}`); }
+    else { const t = applyExit(s, +o.filled_avg_price, pd.ref, pd.m, pd.reason, pd.q || null); log("trade", `[QMOM] exit filled late @ $${t.exitPx.toFixed(2)} ${money(t.pnl)}`); }
     s.pending = null;
   } else if (TERMINAL.includes(o.status)) {
     log("error", `[QMOM] ${pd.kind === "in" ? "entry" : "exit"} order ${o.status}${+o.filled_qty > 0 ? ` after ${o.filled_qty} filled — the book is rebuilt from the broker before the next order` : ""}`);
@@ -301,7 +346,7 @@ async function resolveVerify(s, now, log) {
   let g = null;
   try { g = await byClientId(v.cid); } catch (_) { g = null; }
   if (ok2(g) && g.body && g.body.id) {
-    s.pending = { id: g.body.id, kind: v.kind, dir: v.dir, qty: v.qty, ref: v.ref, m: v.m, reason: v.reason }; s.verify = null;
+    s.pending = { id: g.body.id, kind: v.kind, dir: v.dir, qty: v.qty, ref: v.ref, m: v.m, reason: v.reason, q: v.q || null }; s.verify = null;
     await resolvePending(s, log); return;
   }
   if (g && g.status === 404) { s.verify = null; _seq++; log("warn", `[QMOM] the ${v.kind === "in" ? "entry" : "exit"} order never reached the broker — nothing to undo`); return; }
@@ -420,8 +465,10 @@ function summarize(s) {
   const liveBp = s.trades.reduce((a, t) => a + t.retBp, 0);
   const both = s.trades.filter(t => t.refBp != null);          // a trade rebuilt from the broker's record has no bar price
   const costSum = both.reduce((a, t) => a + (t.refBp - t.retBp), 0);
+  const quoted = s.trades.filter(t => t.spreadBp != null && t.midBp != null);    // 12/1: both orders of the trade had a quote
   return { n: s.trades.length, pnl: +pnl.toFixed(2), liveBp: +liveBp.toFixed(2), refBp: +both.reduce((a, t) => a + t.refBp, 0).toFixed(2),
-           costN: both.length, costSum: +costSum.toFixed(2), costBp: both.length ? +(costSum / both.length).toFixed(2) : null };
+           costN: both.length, costSum: +costSum.toFixed(2), costBp: both.length ? +(costSum / both.length).toFixed(2) : null,
+           quoteN: quoted.length, spreadSum: +quoted.reduce((a, t) => a + t.spreadBp, 0).toFixed(2), midSum: +quoted.reduce((a, t) => a + t.midBp, 0).toFixed(2) };
 }
 async function finalize(s, now, state, log) {
   try {
@@ -443,15 +490,22 @@ function recordHistory(state, s, sm) {
   h.days = h.days.filter(d => d.day !== s.day);
   h.days.push({ day: s.day, mode: s.mode, n: sm.n, pnl: sm.pnl, liveBp: sm.liveBp, refBp: sm.refBp, costN: sm.costN, costSum: sm.costSum,
                 idealNetBp: s.ideal ? s.ideal.netBp : null, idealN: s.ideal ? s.ideal.n : null, skip: s.skip || null,
+                quoteN: sm.quoteN || 0, spreadSum: sm.spreadSum || 0, midSum: sm.midSum || 0, gammaPct: s.gamma ? s.gamma.pct : null,
                 notional: Math.max(0, ...s.trades.map(t => t.qty * t.entryPx)) || 0 });
   while (h.days.length > CFG.HIST_DAYS) h.days.shift();
 }
 function totals(hist) {
   const days = ((hist && hist.days) || []).filter(d => !d.skip);
-  let pnl = 0, n = 0, liveBp = 0, costN = 0, costSum = 0, idealNet = 0, peak = 0, dd = 0, maxNotional = 0;
-  for (const d of days) { pnl += d.pnl; n += d.n; liveBp += d.liveBp; costN += d.costN || 0; costSum += d.costSum || 0; idealNet += d.idealNetBp || 0; maxNotional = Math.max(maxNotional, d.notional || 0); peak = Math.max(peak, pnl); dd = Math.min(dd, pnl - peak); }
+  let pnl = 0, n = 0, liveBp = 0, costN = 0, costSum = 0, idealNet = 0, peak = 0, dd = 0, maxNotional = 0, quoteN = 0, spreadSum = 0, midSum = 0;
+  const half = { low: { days: 0, liveBp: 0, idealNetBp: 0 }, high: { days: 0, liveBp: 0, idealNetBp: 0 } };   // 12/1: days with a gamma rank, below / at-or-above the median
+  for (const d of days) {
+    pnl += d.pnl; n += d.n; liveBp += d.liveBp; costN += d.costN || 0; costSum += d.costSum || 0; idealNet += d.idealNetBp || 0; maxNotional = Math.max(maxNotional, d.notional || 0); peak = Math.max(peak, pnl); dd = Math.min(dd, pnl - peak);
+    quoteN += d.quoteN || 0; spreadSum += d.spreadSum || 0; midSum += d.midSum || 0;
+    if (d.gammaPct != null) { const g = half[d.gammaPct < 0.5 ? "low" : "high"]; g.days++; g.liveBp = +(g.liveBp + d.liveBp).toFixed(1); g.idealNetBp = +(g.idealNetBp + (d.idealNetBp || 0)).toFixed(1); }
+  }
   return { days: days.length, trades: n, pnl: +pnl.toFixed(2), liveBp: +liveBp.toFixed(1), idealNetBp: +idealNet.toFixed(1),
-           costBp: costN ? +(costSum / costN).toFixed(2) : null, costTrades: costN, drawdown: +dd.toFixed(2), ddPct: maxNotional > 0 ? +(dd / maxNotional * 100).toFixed(2) : 0 };
+           costBp: costN ? +(costSum / costN).toFixed(2) : null, costTrades: costN, drawdown: +dd.toFixed(2), ddPct: maxNotional > 0 ? +(dd / maxNotional * 100).toFixed(2) : 0,
+           quoteTrades: quoteN, spreadBp: quoteN ? +(spreadSum / quoteN).toFixed(2) : null, midBp: quoteN ? +(midSum / quoteN).toFixed(2) : null, gamma: half };
 }
 
 let _busy = false;
@@ -498,6 +552,16 @@ async function tick(deps) {
       if (!s.ready) { if (p.min >= 961 && !s.skip) { s.skip = "never became ready"; await save(); } return; }
     }
 
+    // 12/1: the day's gamma rank — a label, fetched between checks (minutes 5-25 of a half hour) so it can never sit in
+    // front of an order; up to three tries, ten minutes apart, then the day simply has no label.
+    if (s.gamma === undefined && p.min % 30 >= 5 && p.min % 30 < 25 && now - (s.gammaAt || 0) > 600000) {
+      s.gammaAt = now; s.gammaTries = (s.gammaTries || 0) + 1;
+      let g = null; try { g = await gammaToday(s.day); } catch (_) { g = null; }
+      if (g) { s.gamma = g; log("scan", `[QMOM] dealer gamma today: ${Math.round(g.pct * 100)}th percentile of the last year (S&P 500 GEX at the ${g.asOf} close) — a ${g.half}-gamma day; a label only`); }
+      else if (s.gammaTries >= 3) s.gamma = null;
+      await save();
+    }
+
     if (!s.halt && !s.closed) {
       const due = CHECKS.filter(m => !s.done[m] && p.min >= m + CFG.GRACE_MIN && p.min < m + CFG.WINDOW_MIN).pop();
       for (const m of CHECKS) if (!s.done[m] && p.min >= m + CFG.WINDOW_MIN) { s.done[m] = "missed"; log("warn", `[QMOM] ${hhmm(m)} check missed (bot busy or down)`); }
@@ -527,12 +591,13 @@ async function flattenAll(state, log, why = "emergency") {
 }
 
 // ───────────────────────── reporting ─────────────────────────
-const CSV_HEAD = "day,mode,ticker,dir,qty,entryET,exitET,entryPx,exitPx,barEntry,barExit,pnl,liveBp,barBp,costBp,reason";
+const CSV_HEAD = "day,mode,ticker,dir,qty,entryET,exitET,entryPx,exitPx,barEntry,barExit,pnl,liveBp,barBp,costBp,reason,entryBid,entryAsk,exitBid,exitAsk,quotedSpreadBp,fillVsMidBp,gammaPct";
 function eodCSV(s) {
   if (!s) return "";
   const L = [CSV_HEAD];
   for (const t of s.trades || []) L.push([s.day, s.mode, s.ticker, t.dir > 0 ? "long" : "short", t.qty, hhmm(t.entryM), hhmm(t.exitM), t.entryPx, t.exitPx, t.entryRef, t.exitRef,
-    t.pnl, t.retBp, t.refBp, t.refBp != null ? +(t.refBp - t.retBp).toFixed(2) : "", `"${t.reason}"`].join(","));
+    t.pnl, t.retBp, t.refBp, t.refBp != null ? +(t.refBp - t.retBp).toFixed(2) : "", `"${t.reason}"`,
+    ...[t.entryBid, t.entryAsk, t.exitBid, t.exitAsk, t.spreadBp, t.midBp, s.gamma ? s.gamma.pct : null].map(v => (v == null ? "" : v))].join(","));
   return L.join("\n");
 }
 function eodSection(s, hist) {
@@ -544,10 +609,11 @@ function eodSection(s, hist) {
     const sm = summarize(s);
     h += `<div style="${f};font-size:12px;margin-bottom:4px">Today: ${sm.n} trade(s), <b>${money(sm.pnl)}</b> (${bp(sm.liveBp)} on the position).`
        + (s.ideal ? ` The tested rule at bar prices: ${s.ideal.n} trade(s), ${bp(s.ideal.grossBp)} before costs, ${bp(s.ideal.netBp)} after 1 bp a side.` : "")
-       + (s.halt ? ` <b style="color:#c62828">Stopped: ${s.halt}.</b>` : "") + `</div>`;
+       + (s.halt ? ` <b style="color:#c62828">Stopped: ${s.halt}.</b>` : "")
+       + (s.gamma ? ` Dealer gamma: ${Math.round(s.gamma.pct * 100)}th percentile of the last year — a <b>${s.gamma.half}-gamma day</b>.` : "") + `</div>`;
     if (sm.n) {
-      h += `<table style="${f};font-size:12px;border-collapse:collapse"><tr style="color:#888"><td>side</td><td style="${td}">shares</td><td style="${td}">in</td><td style="${td}">out</td><td style="${td}">fill in / out</td><td style="${td}">bar in / out</td><td style="${td}">P&amp;L</td><td style="${td}">cost vs bar</td><td style="${td}">exit</td></tr>`;
-      for (const t of s.trades) h += `<tr><td>${t.dir > 0 ? "long" : "short"}</td><td style="${td}">${t.qty}</td><td style="${td}">${hhmm(t.entryM)}</td><td style="${td}">${hhmm(t.exitM)}</td><td style="${td}">$${t.entryPx.toFixed(2)} / $${t.exitPx.toFixed(2)}</td><td style="${td}">${t.entryRef > 0 ? "$" + (+t.entryRef).toFixed(2) : "—"} / ${t.exitRef > 0 ? "$" + (+t.exitRef).toFixed(2) : "—"}</td><td style="${td}">${money(t.pnl)}</td><td style="${td}">${t.refBp != null ? bp(t.refBp - t.retBp) : "—"}</td><td style="${td}">${t.reason}</td></tr>`;
+      h += `<table style="${f};font-size:12px;border-collapse:collapse"><tr style="color:#888"><td>side</td><td style="${td}">shares</td><td style="${td}">in</td><td style="${td}">out</td><td style="${td}">fill in / out</td><td style="${td}">bar in / out</td><td style="${td}">P&amp;L</td><td style="${td}">cost vs bar</td><td style="${td}">quoted spread</td><td style="${td}">fills vs mid</td><td style="${td}">exit</td></tr>`;
+      for (const t of s.trades) h += `<tr><td>${t.dir > 0 ? "long" : "short"}</td><td style="${td}">${t.qty}</td><td style="${td}">${hhmm(t.entryM)}</td><td style="${td}">${hhmm(t.exitM)}</td><td style="${td}">$${t.entryPx.toFixed(2)} / $${t.exitPx.toFixed(2)}</td><td style="${td}">${t.entryRef > 0 ? "$" + (+t.entryRef).toFixed(2) : "—"} / ${t.exitRef > 0 ? "$" + (+t.exitRef).toFixed(2) : "—"}</td><td style="${td}">${money(t.pnl)}</td><td style="${td}">${t.refBp != null ? bp(t.refBp - t.retBp) : "—"}</td><td style="${td}">${t.spreadBp != null ? bp(t.spreadBp) : "—"}</td><td style="${td}">${t.midBp != null ? bp(t.midBp) : "—"}</td><td style="${td}">${t.reason}</td></tr>`;
       h += `</table>`;
     }
   }
@@ -555,13 +621,17 @@ function eodSection(s, hist) {
   if (T.days) {
     h += `<div style="${f};font-size:12px;margin-top:8px">Running (${T.days} traded day(s), ${T.trades} trades): <b>${money(T.pnl)}</b>; live ${bp(T.liveBp)} vs the tested rule ${bp(T.idealNetBp)} net; `
        + `cost per trade vs bar price ${T.costBp != null ? bp(T.costBp) : "—"}; deepest drawdown ${money(T.drawdown)} (${T.ddPct}% of the position size).</div>`;
-    h += `<div style="${f};font-size:11px;color:#888;margin-top:3px">Lines set 11/25 before the first trade: stop and fix if cost per trade is above ${CFG.KILL_COST_BP} bp after ${CFG.KILL_COST_TRADES} trades (the test assumed 2 bp); `
+    h += `<div style="${f};font-size:12px;margin-top:3px">Real quotes at the moment of each order (${T.quoteTrades} trade(s) with both): quoted spread crossed per round trip ${T.spreadBp != null ? bp(T.spreadBp) : "—"}; fills against the quoted mid ${T.midBp != null ? bp(T.midBp) : "—"} (+ = paid). `
+       + `The fill is simulated by the paper account; the quote is the real market.</div>`;
+    if (T.gamma.low.days + T.gamma.high.days) h += `<div style="${f};font-size:12px;margin-top:3px">By dealer gamma (a label; no rule uses it): low-gamma days ${T.gamma.low.days}, live ${bp(T.gamma.low.liveBp)}, tested rule ${bp(T.gamma.low.idealNetBp)} · high-gamma days ${T.gamma.high.days}, live ${bp(T.gamma.high.liveBp)}, tested rule ${bp(T.gamma.high.idealNetBp)}. `
+       + `In the 11-year test the low half earned +6.0 bp a day and the high half +0.8.</div>`;
+    h += `<div style="${f};font-size:11px;color:#888;margin-top:3px">Lines: stop and fix if cost per trade is above ${CFG.KILL_COST_BP} bp after ${CFG.KILL_COST_TRADES} trades (set at 4 bp on 11/25; tightened 12/1 — the 10-year edge is t 3.1 at 2 bp a round trip, about 2.0 at 3.2 bp, 1.3 at 4 bp); `
        + `to shadow if the drawdown passes ${CFG.KILL_DD_PCT}% of the position size. The 10-year test averaged about +3 bp a day with a daily swing near 50 bp, so a year of live days is needed to judge the return itself.</div>`;
   }
   return h;
 }
 
 module.exports = { CFG, CHECKS, tick, flattenAll, cashAdjustment, openNotional, isQmomOrder, eodCSV, eodSection, totals, inFlight, flightSeq, dayPnL,
-  _t: { setIO: (x) => { _io = x; }, buildDay, noiseMap, stepRule, replayDay, freshDay, etParts, summarize, recordHistory, sendMarket, runCheck, prepare, closeOut, bookState, ownFillsToday,
+  _t: { setIO: (x) => { _io = x; }, quoteNow, gammaToday, vsMidBp, halfSpreadBp, applyEntry, applyExit, buildDay, noiseMap, stepRule, replayDay, freshDay, etParts, summarize, recordHistory, sendMarket, runCheck, prepare, closeOut, bookState, ownFillsToday,
         setFlight: (ms) => { _flightAt = ms; },
         setBusy: (v) => { _busy = v; } } };
