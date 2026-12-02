@@ -58,6 +58,9 @@
 //        equal-weight portfolio on the v1.6 standard. T2 was run on two tickers and passed on one; after 42 trials that
 //        one pass has a deflated Sharpe of 0.80.
 //   T13F T13's gamma split on sessions after 12/1/2026 only (forward; recorded, and graded when it has the days).
+//   v1.8 (pre-registered 12/1 night, BEFORE any of its data was downloaded) — flowTrend.js, ?tests=T18
+//   T18  Trend following on individual stocks (Zarattini, Pagani & Wilcox 2025): buy at an all-time high, trail a stop
+//        10 ATRs under it; point-in-time S&P 500 members; graded on the v1.6 standard.
 // Not testable here (no history in Alpaca): expiration pinning (needs historical open interest).
 'use strict';
 
@@ -99,6 +102,8 @@ const PASS = {
   // v1.7 — written 12/1 (evening), BEFORE any 5-minute bar of these eight tickers was downloaded. One shot.
   T17:  'Out-of-sample check of the one rule that has passed. The T2 noise-area momentum rule, unchanged in every parameter, on IWM, DIA, XLK, SMH, XLF, XLE, XLV and EEM — the list fixed 12/1 before any of the eight was looked at: liquid, unleveraged US-listed equity ETFs with history from 2016, not SPY or QQQ. 5-minute bars 2016 on, split-adjusted (some of these have split), 1 bp per side. ONE trial: an equal-weight portfolio — each day, the sum of the eight tickers\' net rule returns divided by eight; a ticker with no full session that day, or whose open is more than 25% from its prior close, earns 0 that day. Tier B on the v1.6 standard: alpha against SPY buy-and-hold t >= 3.0; alpha > 0 in both halves; alpha t >= 2.0 at twice the cost (4 bp a round trip); alpha > 0 with every entry and exit one 5-minute bar late. INCOMPLETE if any of the eight has fewer than 2,000 days or ends more than 10 days before the run. Reported, not graded: each ticker alone, and the six without XLK and SMH (the two that move most closely with QQQ).',
   T13F: 'Forward check of T13. Written 12/1 after T13 passed on 2016-2026, so not blind to that result; blind to every session after 2026-12-01. The same split — the T2 rule on QQQ, days below the 252-day gamma median against days at or above it — on sessions AFTER 2026-12-01 only. INCOMPLETE until each side has 100 days. Then it passes if low-gamma days beat high-gamma days with t >= 2.0 AND the low-gamma days alone have Sharpe >= 0.5. Its power is low: if the 11-year gap (about 5 bp a day) holds, the expected t is about 0.7 after one year and reaches 2 only after seven to eight years. It is here so the split is watched on days nobody has seen, not because it will decide soon. No trading change rests on it.',
+  // v1.8 — written 12/1 (night), BEFORE any stock's daily bars were downloaded for it. One shot.
+  T18:  'Trend following on individual stocks (Zarattini, Pagani & Wilcox 2025, "Does Trend Following Still Work on Stocks?", working paper). Tier B. Universe: companies in the S&P 500 on the day of the signal — the membership history in sp500Members.json (from github.com/fja05680/sp500, frozen 12/1, lists to 2026-08-18; the last list is used after that). Alpaca daily bars adjusted for splits and dividends, 2016 on. Signal at a close: the stock is a member, has at least 252 sessions of its own history, its close is at or above its highest close in that history, its close is at least $10 and its 42-day average dollar volume at least $1 million. Buy at the next open. Stop = the highest close to date × (1 − 10 × 42-day ATR ÷ close), recomputed at each close and never lowered; sell at the open after a close below it. A stock whose price history ends is sold at its last price. Size, set once at entry and never re-weighted: (30% ÷ its 42-day annualised volatility) ÷ max(200, stocks held) of equity; no entry that would take the total above 100% of equity (the most liquid first when several compete); the rest earns T-bills (BIL). 5 bp per side. Signals from 2017-01-03 (a one-year warm-up). Graded: alpha against SPY buy-and-hold t >= 3.0; alpha > 0 in both halves (2017-2020, 2021-on); alpha t >= 2.0 at 10 bp per side; alpha > 0 with every order one session late. One trial. INCOMPLETE, with no result computed, if price history covers the membership of fewer than 90% of the tickers (a survivors-only test proves nothing). This is not the paper\'s own test: the paper uses about 3,000 stocks, each stock\'s full price history, daily re-weighting and up to 2x leverage. Stated before the run: the paper\'s own yearly returns for 2017-2023 add up to about 64% against about 103% for SPY, so a fail is the likelier outcome.',
   T8:   'Per index (PUT, CNDR), 2016-01-04 to now vs SPY buy-and-hold total return on the same dates: annualised Sharpe >= SPY\'s AND worst drawdown no deeper than SPY\'s; the index series must be current (<= 10 days old). 2007-2015 is reported against SPX without dividends (no total-return SPY history before 2016) and is NOT graded — it flatters the option indexes by roughly the dividend yield.',
 };
 const MIN_HALF_DAYS = 250, MIN_CELL_DAYS = 60, MAX_STALE_DAYS = 10;
@@ -106,8 +111,8 @@ const COST_BP = 1;           // per side, shares
 const OPT_SPREAD = 0.02;     // $ per contract-share, round trip (0DTE/2DTE ATM SPY/QQQ are typically 1-2 cents wide)
 const SPLIT = '2021-01-01';  // halves
 // Trials behind the harness, for the deflated Sharpe ratio: 34 run through v1.4, 5 in v1.5 (T12 x4, T13), 3 in v1.6 (T14-T16).
-// 2 in v1.7 (T17, T13F). Re-scores are not trials. Raise this with every new pre-registered trial.
-const TRIALS_TO_DATE = 44;
+// 2 in v1.7 (T17, T13F), 1 in v1.8 (T18). Re-scores are not trials. Raise this with every new pre-registered trial.
+const TRIALS_TO_DATE = 45;
 const RTH_OPEN = 570, RTH_CLOSE = 960;   // minutes of day, ET
 
 // ── ET helpers ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1005,7 +1010,7 @@ function textReport(res, sources = {}) {
     L.push('');
   }
   if (res.T8) { L.push(...t8Report(res.T8)); L.push(''); }
-  L.push('PRE-REGISTERED PASS LINES (T1-T6 written before the first run; T2opt/CONC/GRADE added in v1.1, T2opt14/T7 in v1.2, T8 in v1.3, T9-T11 in v1.4, T12/T13 in v1.5, the v1.6 standard and T14-T16 on 12/1, T17/T13F in v1.7, each before its first run)');
+  L.push('PRE-REGISTERED PASS LINES (T1-T6 written before the first run; T2opt/CONC/GRADE added in v1.1, T2opt14/T7 in v1.2, T8 in v1.3, T9-T11 in v1.4, T12/T13 in v1.5, the v1.6 standard and T14-T16 on 12/1, T17/T13F in v1.7, T18 in v1.8, each before its first run)');
   for (const [k, v] of Object.entries(PASS)) L.push(`  ${k}: ${v}`);
   L.push('');
   L.push('Limits: T2 approximates the published rules; options are Black-Scholes on the daily VIX/VXN (no intraday skew or term');

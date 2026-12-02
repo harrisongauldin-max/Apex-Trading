@@ -89,7 +89,7 @@ function stdLines(s, o = {}) {
   const yn = (c) => (c == null ? 'does not apply' : c ? 'met' : 'NOT met');
   const L = [];
   L.push(`   v1.6 standard, tier ${s.tier} (${s.need}): ${s.grade}${o.note ? '   — ' + o.note : ''}`);
-  L.push(`   alpha vs SPY buy-and-hold ${al(s.full)}, beta ${f(s.full.beta)} [${yn(s.checks.tier)}] · halves: 2016-20 ${al(s.h1)} | 2021-on ${al(s.h2)} [${yn(s.checks.halves)}]`);
+  L.push(`   alpha vs SPY buy-and-hold ${al(s.full)}, beta ${f(s.full.beta)} [${yn(s.checks.tier)}] · halves: ${o.h1 || '2016-20'} ${al(s.h1)} | 2021-on ${al(s.h2)} [${yn(s.checks.halves)}]`);
   L.push(`   at twice the cost: ${s.cost2 ? `alpha ${al(s.cost2)}, needs t >= ${COST2_T.toFixed(1)}` : (o.noCost || 'no trading cost to double')} [${yn(s.checks.cost2)}] · one ${o.period || 'session'} late: ${s.late ? `alpha ${al(s.late)}, needs > 0` : (o.noLate || 'no trade to delay')} [${yn(s.checks.late)}]`);
   L.push(`   Sharpe over T-bills ${f(s.dsr.sharpe)} · the best of ${s.dsr.trials} noise trials would show about ${f(s.dsr.noiseBest)} · deflated Sharpe ${s.dsr.dsr == null ? '—' : s.dsr.dsr.toFixed(2)}${s.tier === 'C' ? '' : ' (for information; graded on alpha)'}`);
   return L;

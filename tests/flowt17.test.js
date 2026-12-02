@@ -28,13 +28,13 @@ const book = (edge) => Object.fromEntries(TK.map(k => [k, tick(mkRows(edge))]));
     // ───────── the pass line ─────────
     const src = H.read("flowBacktest.js");
     H.ok(TK.join() === "IWM,DIA,XLK,SMH,XLF,XLE,XLV,EEM" && /written 12\/1 \(evening\), BEFORE any 5-minute bar of these eight tickers was downloaded/.test(src) && /IWM, DIA, XLK, SMH, XLF, XLE, XLV and EEM/.test(FB.PASS.T17) && /ONE trial: an equal-weight portfolio/.test(FB.PASS.T17)
-      && /alpha against SPY buy-and-hold t >= 3\.0/.test(FB.PASS.T17) && /twice the cost \(4 bp a round trip\)/.test(FB.PASS.T17) && /one 5-minute bar late/.test(FB.PASS.T17) && /unchanged in every parameter/.test(FB.PASS.T17) && FB.TRIALS_TO_DATE === 44,
-      "T17 pass line: the eight tickers, one equal-weight portfolio, the v1.6 standard, written before any download; 44 trials to date");
+      && /alpha against SPY buy-and-hold t >= 3\.0/.test(FB.PASS.T17) && /twice the cost \(4 bp a round trip\)/.test(FB.PASS.T17) && /one 5-minute bar late/.test(FB.PASS.T17) && /unchanged in every parameter/.test(FB.PASS.T17) && FB.TRIALS_TO_DATE === 45,
+      "T17 pass line: the eight tickers, one equal-weight portfolio, the v1.6 standard, written before any download; 45 trials to date");
     H.ok(!TK.includes("SPY") && !TK.includes("QQQ") && !/T17_TICKERS = \[[^\]]*(TQQQ|SQQQ|QLD)/.test(src), "the list has neither SPY nor QQQ nor a leveraged fund");
 
     // ───────── the portfolio ─────────
     const B = book(0.0006), r = FB.t17(B, daily, { asOf: LAST });
-    H.ok(r.grade === "PASS" && r.score.tier === "B" && r.score.full.t >= 3 && r.score.checks.halves && r.score.checks.cost2 === true && r.score.checks.late === true && r.trials === 1 && r.trialsToDate === 44, "a real edge in all eight -> PASS on the portfolio", `alpha t ${r.score.full.t.toFixed(2)}`);
+    H.ok(r.grade === "PASS" && r.score.tier === "B" && r.score.full.t >= 3 && r.score.checks.halves && r.score.checks.cost2 === true && r.score.checks.late === true && r.trials === 1 && r.trialsToDate === 45, "a real edge in all eight -> PASS on the portfolio", `alpha t ${r.score.full.t.toFixed(2)}`);
     const d0 = r.from, sum = TK.reduce((a, k) => a + B[k].rows.find(x => x.date === d0).ret, 0), nSum = TK.reduce((a, k) => a + B[k].rows.find(x => x.date === d0).n, 0);
     const rows = (() => { const acc = {}; for (const k of TK) for (const x of B[k].rows) (acc[x.date] = acc[x.date] || []).push(x); return acc; })();
     const direct = STD.alphaStats(DAYS.slice(1).map(d => rows[d].reduce((a, x) => a + x.ret, 0) / 8), DAYS.slice(1).map((d, i) => spy[d] / spy[DAYS[i]] - 1 - (bil[d] / bil[DAYS[i]] - 1)));
@@ -103,9 +103,9 @@ const book = (edge) => Object.fromEntries(TK.map(k => [k, tick(mkRows(edge))]));
     const handler = new Function("require", "logEvent", "getETTime", "return (" + blk + ");")(req2, (t, m) => logs.push(m), () => new Date(2026, 11, 1, hour, 0));
     const call = (query) => new Promise((resolve) => { const o = { _s: 200, status(x) { this._s = x; return this; }, type() { return this; }, send(b) { resolve({ status: this._s, body: b }); }, json(b) { resolve({ status: this._s, json: b }); } }; handler({ query }, o); });
     const waitDone = async () => { for (let i = 0; i < 400; i++) { const j = (await call({ tests: "T17", format: "json" })).json; if (j.state !== "running") return j; await H.sleep(25); } throw new Error("job did not finish"); };
-    delete global.__apexT17;
+    delete global.__apexJobs;
     const idle = await call({ tests: "T17", format: "json" }), idleTxt = await call({ tests: "t17" });
-    H.ok(idle.status === 200 && idle.json.state === "idle" && idle.json.tickers.join() === TK.join() && asked.five.length === 0 && /has not been run since the last restart/.test(idleTxt.body), "asking for T17 without &start=1 never starts it");
+    H.ok(idle.status === 200 && idle.json.state === "idle" && idle.json.tickers.join() === TK.join() && asked.five.length === 0 && /T17 has not been run/.test(idleTxt.body), "asking for T17 without &start=1 never starts it");
     hour = 11; const busy = await call({ tests: "T17", start: "1", format: "json" });
     H.ok(busy.status === 409 && asked.five.length === 0 && (await call({ tests: "T17", format: "json" })).json.state === "idle", "start during market hours is refused (409); the status call still works mid-session");
     hour = 17; slow = 20;
@@ -121,13 +121,15 @@ const book = (edge) => Object.fromEntries(TK.map(k => [k, tick(mkRows(edge))]));
 
     // ───────── dashboard ─────────
     const html = H.read("public/index.html");
-    H.ok(/id="fbt-run-t17" onclick="runT17\(\)"/.test(html) && /tests=T17' \+ \(start \? '&start=1' : ''\)/.test(html) && /setInterval\(async \(\) =>/.test(html) && /function _t17Verdict\(res\)/.test(html) && /T13F The same split on sessions after 12\/1\/2026/.test(html),
+    H.ok(/id="fbt-run-t17" onclick="runBigTest\('T17'\)"/.test(html) && /tests=' \+ name \+ \(start \? '&start=1' : ''\)/.test(html) && /setInterval\(async \(\) =>/.test(html) && /function _t17Verdict\(res\)/.test(html) && /T13F The same split on sessions after 12\/1\/2026/.test(html),
       "dashboard: a T17 button that starts the job and polls it, its verdict table, and a T13F row in the main grid");
     // 12/1 bug: the T17 button wrote its result to an element that does not exist ('fbt-out'); the run finished and the page
     // threw. Every element the two harness functions look up must be in the page.
-    for (const fn of ["async function runT17(", "async function runFlowHarnessTab("]) {
+    for (const fn of ["async function runBigTest(", "async function runFlowHarnessTab("]) {
       const i = html.indexOf(fn), body = html.slice(i, html.indexOf("\n}\n", i)), ids = [...new Set([...body.matchAll(/getElementById\('([^']+)'\)/g)].map(m => m[1]))];
       const missing = ids.filter(id => !new RegExp(`id="${id}"`).test(html));
+      // ids taken from a table (cfg.btn) are checked through the table
+      for (const m of html.matchAll(/btn: '([^']+)'/g)) if (!new RegExp(`id="${m[1]}"`).test(html)) missing.push(m[1]);
       H.ok(i > 0 && ids.length >= 3 && missing.length === 0, `${fn.replace("async function ", "").replace("(", "")}: every element it looks up exists in the page (${ids.join(", ")})`, "missing: " + missing.join(", "));
     }
   } catch (e) { H.ok(false, "flow T17 test crashed", e.stack.split("\n").slice(0, 6).join(" | ")); }

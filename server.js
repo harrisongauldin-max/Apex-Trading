@@ -1727,11 +1727,12 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
     const onlyT8 = String(req.query.tests || "").toUpperCase() === "T8";
     const onlyB2 = String(req.query.tests || "").toUpperCase() === "B2";
     const onlyB3 = String(req.query.tests || "").toUpperCase() === "B3";
-    const onlyT17 = String(req.query.tests || "").toUpperCase() === "T17";
+    const onlyT17 = String(req.query.tests || "").toUpperCase() === "T17", onlyT18 = String(req.query.tests || "").toUpperCase() === "T18";
+    const bigTest = onlyT17 ? "T17" : onlyT18 ? "T18" : null;
     // v1.7: T17 runs as a background job (eight tickers of 5-minute history, one after another: 10-20 minutes, longer than a
     // web request should stay open). &start=1 starts it (outside market hours only); every other call reports where it is.
     const marketHours = wd && h >= 9.25 && h < 16.25 && req.query.force !== "1";
-    if (!onlyT8 && !onlyB2 && !onlyB3 && !onlyT17 && wd && h >= 9.25 && h < 16.25 && req.query.force !== "1")
+    if (!onlyT8 && !onlyB2 && !onlyB3 && !bigTest && wd && h >= 9.25 && h < 16.25 && req.query.force !== "1")
       return res.status(409).type("text/plain").send("The flow harness runs outside market hours (it pulls ~10 years of 5-minute bars). Run it after 4:15 PM ET, or add &force=1.");
     const FB = require("./flowBacktest"), TO = require("./trendOptions"), DAYCTX_FB = require("./dayContext");
     const { ALPACA_DATA } = require("./constants");
@@ -1754,16 +1755,31 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
       } catch (e) { src[tk + " note"] = "fetch failed: " + e.message; }
       return out;
     };
-    if (onlyT17) {
-      const J = global.__apexT17 || (global.__apexT17 = { state: "idle" });
+    // v1.7 / v1.8: T17 and T18 are too long for one web request, so each runs as a background job: &start=1 starts it
+    // (outside market hours only), every other call reports where it is. A finished result is also kept in Redis for 30
+    // days, so a restart or a deploy no longer loses it (12/1: T17's first result lived in memory only).
+    if (bigTest) {
+      const { REDIS_URL: RU, REDIS_TOKEN: RT } = require("./constants");
+      const keyJ = `apex:harness:${bigTest}`, hdrJ = { Authorization: `Bearer ${RT}`, "Content-Type": "application/json" };
+      const saveJ = async (v) => { if (!RU || !RT) return false; try { const r = await withTimeout(nf(`${RU}/pipeline`, { method: "POST", headers: hdrJ, body: JSON.stringify([["set", keyJ, JSON.stringify(v), "EX", "2592000"]]) }), 10000); return !!(r && r.ok); } catch (_) { return false; } };
+      const loadJ = async () => { if (!RU || !RT) return null; try { const r = await withTimeout(nf(`${RU}/get/${keyJ}`, { headers: hdrJ }), 10000); const j = r && r.ok ? await r.json() : null; return j && j.result ? JSON.parse(j.result) : null; } catch (_) { return null; } };
+      const jobs = global.__apexJobs || (global.__apexJobs = {}), J = jobs[bigTest] || (jobs[bigTest] = { state: "idle" });
+      if (J.state === "idle" && !J.looked) { J.looked = true; const sv = await loadJ(); if (sv && sv.report && J.state === "idle") Object.assign(J, sv, { state: "done", restored: true }); }
       const stuck = J.state === "running" && Date.now() - (J.startedAt || 0) > 45 * 60000;
       if (req.query.start === "1" && (J.state !== "running" || stuck)) {
-        if (marketHours) return res.status(409).type("text/plain").send("T17 pulls ~10 years of 5-minute bars for eight tickers. Start it after 4:15 PM ET, or add &force=1.");
+        if (marketHours) return res.status(409).type("text/plain").send(`${bigTest} pulls years of price history for many tickers. Start it after 4:15 PM ET, or add &force=1.`);
         const endDayT = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.end || "")) ? req.query.end : null;
         const endT = endDayT ? endDayT + "T21:00:00Z" : new Date(Date.now() - 20 * 60000).toISOString();
         const asOfT = endDayT || DAYCTX_FB.etDateStr(Date.now()), run = Date.now();
-        Object.assign(J, { state: "running", startedAt: run, finishedAt: null, asOf: asOfT, progress: [], sources: {}, result: null, report: null, error: null });
-        // one ticker's regular-hours 5-minute bars, split-adjusted (several of the eight have split), with its own time budget
+        Object.assign(J, { state: "running", startedAt: run, finishedAt: null, asOf: asOfT, progress: [], sources: {}, result: null, report: null, error: null, restored: false, saved: false });
+        const alive = () => J.startedAt === run;                                   // false once a newer run has taken over
+        const benchmark = async () => {
+          const srcD = {}, [spyD, bilD] = await Promise.all(["SPY", "BIL"].map(dailyAdjOf(endT, srcD)));
+          const dly = { SPY: {}, BIL: {} }; for (const b of spyD) if (b.c > 0) dly.SPY[b.date] = b.c; for (const b of bilD) if (b.c > 0) dly.BIL[b.date] = b.c;
+          Object.assign(J.sources, srcD, { "Alpaca daily (benchmark)": `SPY ${spyD.length}, BIL ${bilD.length}` });
+          return dly;
+        };
+        // T17: one ticker's regular-hours 5-minute bars, split-adjusted (several of the eight have split), with its own time budget
         const fetch5 = async (tk) => {
           const out = []; let token = null, pages = 0, tries = 0; const tk0 = Date.now();
           for (;;) {
@@ -1780,32 +1796,79 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
           J.sources[tk] = `${out.length} five-minute bars (${pages} pages)`;
           return out;
         };
+        const runT17 = async () => {
+          const by = {};
+          for (const tk of FB.T17_TICKERS) {
+            if (!alive()) return null;
+            J.progress.push(`${tk}: downloading`);
+            const bars5 = await fetch5(tk);
+            by[tk] = bars5.length >= 20000 ? FB.t17Rows(bars5) : null;          // the bars are dropped here, before the next ticker
+            J.progress[J.progress.length - 1] = by[tk] ? `${tk}: ${bars5.length} bars, ${by[tk].days} days to ${by[tk].to}` : `${tk}: not enough history (${bars5.length} bars)`;
+          }
+          const dly = await benchmark(); if (!alive()) return null;
+          const result = FB.t17(by, dly, { asOf: asOfT });
+          return { result, report: FB.t17Report(result, J.sources), line: `${result.grade}${result.score ? ` (alpha t ${result.score.full.t == null ? "n/a" : result.score.full.t.toFixed(2)})` : ""}` };
+        };
+        // T18: adjusted daily bars for every ticker that was in the S&P 500 since 2016 (about 750), one request each. A ticker
+        // that has left the index is asked for as of a day it was a member, so a reused or renamed symbol resolves to the
+        // right company; if that returns nothing it is asked for again without the date.
+        const runT18 = async () => {
+          const FT = require("./flowTrend"), mem = FT.MEMBERS.tickers, syms = Object.keys(mem);
+          const dly = await benchmark(); if (!alive()) return null;
+          const B = FT.builder(FT.sessionsOf(dly)); let done = 0, got = 0, viaAsOf = 0, retried = 0, failed = 0, nBars = 0;
+          J.progress.push(`prices: 0 of ${syms.length} tickers`);
+          const one = async (sym, asof) => {
+            const out = []; let token = null, pages = 0, tries = 0;
+            for (;;) {
+              const url = `${ALPACA_DATA}/stocks/${encodeURIComponent(sym)}/bars?timeframe=1Day&start=2016-01-01T00:00:00Z&end=${endT}&adjustment=all&feed=sip&limit=10000` + (asof ? `&asof=${asof}` : "") + (token ? `&page_token=${encodeURIComponent(token)}` : "");
+              let r = null; try { r = await withTimeout(nf(url, { headers: alpacaHeaders() }), 30000); } catch (_) { r = null; }
+              if (r && r.status === 429 && tries < 8) { tries++; await new Promise(z => setTimeout(z, 2500 * tries)); continue; }
+              if (!r || !r.ok) return { out, ok: false };
+              const d = await r.json(); tries = 0;
+              for (const b of d.bars || []) out.push({ date: FB.etParts(b.t).day, o: +b.o, h: +b.h, l: +b.l, c: +b.c, v: +b.v });
+              token = d.next_page_token || null; pages++;
+              if (!token || pages > 5) return { out, ok: true };
+            }
+          };
+          const queue = syms.slice(), pause = req.query.pace != null ? Math.max(0, +req.query.pace || 0) : 500;
+          const worker = async () => {
+            for (;;) {
+              const sym = queue.shift(); if (!sym || !alive()) return;
+              const iv = mem[sym], last = iv[iv.length - 1], asof = last[1] ? last[0] : null;       // left the index: ask as of a day it was in
+              let r = await one(sym, asof);
+              if (asof && r.out.length) viaAsOf++;
+              if (asof && !r.out.length) { retried++; r = await one(sym, null); }
+              if (!r.ok && !r.out.length) failed++;
+              if (r.out.length) { got++; nBars += r.out.length; }
+              B.add(sym, r.out);                                                 // aligned, reduced to the signal inputs, and the raw bars released
+              done++; J.progress[J.progress.length - 1] = `prices: ${done} of ${syms.length} tickers`;
+              if (pause) await new Promise(z => setTimeout(z, pause));
+            }
+          };
+          await Promise.all([worker(), worker()]); if (!alive()) return null;
+          J.sources["Alpaca daily (adjusted for splits and dividends)"] = `${got} of ${syms.length} tickers, ${nBars} bars; ${viaAsOf} read as of a past date, ${retried} asked again without it, ${failed} failed`;
+          J.sources["S&P 500 membership"] = `${FT.MEMBERS.source}; lists to ${FT.MEMBERS.through}`;
+          J.progress.push("computing");
+          const result = FT.t18(null, dly, { asOf: asOfT, built: B.finish() });
+          J.progress[J.progress.length - 1] = "computed";
+          return { result, report: FT.t18Report(result, J.sources), line: `${result.grade}${result.score ? ` (alpha t ${result.score.full.t == null ? "n/a" : result.score.full.t.toFixed(2)})` : result.note ? ` — ${result.note}` : ""}` };
+        };
         (async () => {
           try {
-            const by = {};
-            for (const tk of FB.T17_TICKERS) {
-              if (J.startedAt !== run) return;                                   // a newer run took over
-              J.progress.push(`${tk}: downloading`);
-              const bars5 = await fetch5(tk);
-              by[tk] = bars5.length >= 20000 ? FB.t17Rows(bars5) : null;          // the bars are dropped here, before the next ticker
-              J.progress[J.progress.length - 1] = by[tk] ? `${tk}: ${bars5.length} bars, ${by[tk].days} days to ${by[tk].to}` : `${tk}: not enough history (${bars5.length} bars)`;
-            }
-            const srcD = {}, [spyD, bilD] = await Promise.all(["SPY", "BIL"].map(dailyAdjOf(endT, srcD)));
-            const dly = { SPY: {}, BIL: {} }; for (const b of spyD) if (b.c > 0) dly.SPY[b.date] = b.c; for (const b of bilD) if (b.c > 0) dly.BIL[b.date] = b.c;
-            Object.assign(J.sources, srcD, { "Alpaca daily (benchmark)": `SPY ${spyD.length}, BIL ${bilD.length}` });
-            if (J.startedAt !== run) return;
-            J.result = FB.t17(by, dly, { asOf: asOfT }); J.report = FB.t17Report(J.result, J.sources);
-            J.state = "done"; J.finishedAt = Date.now();
-            logEvent("scan", `[FLOW-HARNESS] T17 ran in ${((J.finishedAt - run) / 1000).toFixed(0)}s — ${J.result.grade}${J.result.score ? ` (alpha t ${J.result.score.full.t == null ? "n/a" : J.result.score.full.t.toFixed(2)})` : ""}`);
-          } catch (e) { if (J.startedAt === run) { J.state = "error"; J.error = e.message; J.finishedAt = Date.now(); logEvent("warn", `[FLOW-HARNESS] T17 failed: ${e.message}`); } }
+            const o = await (bigTest === "T17" ? runT17() : runT18());
+            if (!o || !alive()) return;
+            Object.assign(J, { result: o.result, report: o.report, state: "done", finishedAt: Date.now() });
+            logEvent("scan", `[FLOW-HARNESS] ${bigTest} ran in ${((J.finishedAt - run) / 1000).toFixed(0)}s — ${o.line}`);
+            J.saved = await saveJ({ startedAt: J.startedAt, finishedAt: J.finishedAt, asOf: J.asOf, progress: J.progress, sources: J.sources, result: J.result, report: J.report });
+          } catch (e) { if (alive()) { J.state = "error"; J.error = e.message; J.finishedAt = Date.now(); logEvent("warn", `[FLOW-HARNESS] ${bigTest} failed: ${e.message}`); } }
         })();
       }
-      const view = { state: J.state, startedAt: J.startedAt || null, finishedAt: J.finishedAt || null, asOf: J.asOf || null, progress: J.progress || [], tickers: FB.T17_TICKERS, error: J.error || null,
-                     sources: J.sources || {}, result: J.state === "done" ? J.result : null, report: J.state === "done" ? J.report : null };
+      const view = { test: bigTest, state: J.state, startedAt: J.startedAt || null, finishedAt: J.finishedAt || null, asOf: J.asOf || null, progress: J.progress || [], tickers: FB.T17_TICKERS, error: J.error || null,
+                     restored: !!J.restored, sources: J.sources || {}, result: J.state === "done" ? J.result : null, report: J.state === "done" ? J.report : null };
       if (req.query.format === "json") return res.json(view);
       return res.type("text/plain").send(J.state === "done" ? J.report
-        : J.state === "running" ? `T17 is running (${Math.round((Date.now() - J.startedAt) / 1000)} s).\n${(J.progress || []).join("\n")}`
-        : J.state === "error" ? `T17 failed: ${J.error}` : "T17 has not been run since the last restart. Add &start=1 (after 4:15 PM ET) to start it; it takes 10-20 minutes.");
+        : J.state === "running" ? `${bigTest} is running (${Math.round((Date.now() - J.startedAt) / 1000)} s).\n${(J.progress || []).join("\n")}`
+        : J.state === "error" ? `${bigTest} failed: ${J.error}` : `${bigTest} has not been run. Add &start=1 (after 4:15 PM ET) to start it; it takes ${bigTest === "T17" ? "10-20" : "5-10"} minutes.`);
     }
     // v1.6 (12/1): ?tests=B3 runs the three daily-data tests graded on the v1.6 standard (T14 rebalancing pressure, T15
     // VIX ETP rule, T16 macro announcement days) and re-scores T11 — 5 small Alpaca daily-bar downloads + 4 Cboe files, so
