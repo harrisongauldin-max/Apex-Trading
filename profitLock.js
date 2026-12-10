@@ -106,6 +106,7 @@ function finalize(state, now = Date.now()) {
     close = state._alpacaTruth.totalPnL;
     // 11/25: same basis as observe() — the QQQ momentum share sleeve is left out (server.js takes it out of every reading)
     try { const q = require("./qqqMomentum").dayPnL(state, state._alpacaTruth.openPositions, now); close -= (q.real + q.unreal); } catch (_) {}
+    try { const a = require("./agentSleeve").dayPnL(state, state._alpacaTruth.openPositions, now); close -= (a.real + a.unreal); } catch (_) {}   // 12/10: the agent sleeve, same treatment
     close = +close.toFixed(2);
   }
   const trades = dayTrades(day, state._outcomeBuffer, state._sip);

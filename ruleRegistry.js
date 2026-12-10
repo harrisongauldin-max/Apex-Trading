@@ -41,6 +41,7 @@ function readConfig(over = {}) {
     qmomMode:          _mode(C.QMOM_ENABLED, C.QMOM_MODE),
     sipMode:           _mode(C.SIP_ENABLED, String(process.env.SIP_MODE || C.SIP_MODE || 'live').toLowerCase()),
     trendSwingMode:    _mode(C.TREND_ENABLED, C.TREND_MODE),
+    agentSleeveMode:   C.AGENT_SLEEVE_ENABLED === true ? _mode(true, String(process.env.AGENT_SLEEVE_MODE || C.AGENT_SLEEVE_MODE || 'live').toLowerCase()) : 'off',
     legacyScored:      C.LEGACY_SCORED_ENTRIES === true,
     agentOn:           C.AGENT_ENABLED === true,
   }, over);
@@ -80,6 +81,11 @@ function sleeves(over = {}) {
     { key: 'trendSwing', name: 'Trend-swing (options, multi-week)', mode: c.trendSwingMode,
       harness: HARNESS.UNTESTED, ref: 'shadow since 10/14',
       size: 'trendSwing' },
+    { key: 'agentSleeve', name: 'Agent sleeve (SPY shares, decided by a model)', mode: c.agentSleeveMode,
+      harness: HARNESS.UNTESTED, ref: 'a model\'s judgment cannot be replayed on history; it is scored forward against 1,000 coin-flip twins trading at the same times',
+      exception: 'Trial-and-error experiment on paper by decision 12/10.', stopLine: 'at 200 closed trades: ahead of 95% of the coin-flip twins and above 2 bp a round trip at bar prices, or shadow (set 12/10, before the first trade)',
+      // No gamma rule: the model is shown the gamma reading and decides for itself.
+      size: 'agent' },
   ];
 }
 
@@ -119,6 +125,9 @@ function sizing(equity) {
     { sleeve: 'QQQ intraday momentum',
       rule: `${Math.round(qPct * 100)}% of account equity in one position${eq ? ' (' + usd(eq * qPct) + ')' : ''}, flat every night`,
       cap: 'outside the option heat cap (reported beside it, not counted in it)' },
+    { sleeve: 'Agent sleeve',
+      rule: `${Math.round((C.AGENT_SLEEVE_NOTIONAL_PCT > 0 ? C.AGENT_SLEEVE_NOTIONAL_PCT : 0.1) * 100)}% of account equity in one SPY position${eq ? ' (' + usd(eq * (C.AGENT_SLEEVE_NOTIONAL_PCT > 0 ? C.AGENT_SLEEVE_NOTIONAL_PCT : 0.1)) + ')' : ''}, long, short or flat, flat every night`,
+      cap: 'at most 20 orders a day; outside the option heat cap; model spend stops at about $60 a month' },
     { sleeve: 'Trend-swing (shadow)',
       rule: 'one contract',
       cap: `skipped if the loss at its stop would pass ${Math.round(tsPct * 100)}% of the account${eq ? ' (' + usd(eq * tsPct) + ')' : ''}` },

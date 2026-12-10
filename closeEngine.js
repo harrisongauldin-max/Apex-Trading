@@ -221,6 +221,7 @@ async function syncCashFromAlpaca() {
     else {                                              // position list unreadable: the sleeves' own books, as before 12/1
       try { _sipAdj = require('./stocksInPlay').cashAdjustment(state) || 0; } catch (_) { _sipAdj = 0; }
       try { _sipAdj += require('./qqqMomentum').cashAdjustment(state) || 0; } catch (_) {}   // 11/25: the QQQ momentum sleeve's shares, same treatment
+      try { _sipAdj += require('./agentSleeve').cashAdjustment(state) || 0; } catch (_) {}   // 12/10: the agent sleeve's SPY shares, same treatment
     }
     const alpacaCash      = parseFloat((parseFloat(acct.cash) + _sipAdj).toFixed(2));
     state._sipCashAdj     = _sipAdj;

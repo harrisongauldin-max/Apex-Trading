@@ -168,6 +168,8 @@ async function sendEmail(type) {
       sip:           JSON.parse(JSON.stringify(state._sip || null)),   // 11/02: stocks-in-play share sleeve
       qmom:          JSON.parse(JSON.stringify(state._qmom || null)),  // 11/25: QQQ intraday momentum share sleeve
       qmomHist:      JSON.parse(JSON.stringify(state._qmomHist || null)),
+      agentSleeve:   JSON.parse(JSON.stringify(state._agentSleeve || null)),      // 12/10: the agent sleeve's day and its running record
+      agentSleeveMem: JSON.parse(JSON.stringify(state._agentSleeveMem || null)),
       stradPairs:    JSON.parse(JSON.stringify(state._stradPairs || [])),   // 11/08: long-straddle pair results (running)
       plock:         (() => { try { return require('./profitLock').finalize(state); } catch (_) { return null; } })(),   // 11/11: profit-lock shadow (scores today + running)
     };
@@ -399,6 +401,11 @@ async function sendEmail(type) {
         const _qmCsv = require('./qqqMomentum').eodCSV(_eodSnap.qmom);
         if (_qmCsv && _qmCsv.split("\n").length > 1) attachments.push({ filename: `argo-qqqmomentum-${(_eodSnap.qmom && _eodSnap.qmom.day) || "day"}.csv`, content: Buffer.from(_qmCsv, "utf8").toString("base64") });
       } catch (_qmErr) { /* best-effort — never block the email */ }
+      // ── 12/10: AGENT SLEEVE CSV — one row per trade: fills beside the bar prices its decisions were made at ──
+      try {
+        const _agCsv = require('./agentSleeve').eodCSV(_eodSnap.agentSleeve);
+        if (_agCsv && _agCsv.split("\n").length > 1) attachments.push({ filename: `argo-agentsleeve-${(_eodSnap.agentSleeve && _eodSnap.agentSleeve.day) || "day"}.csv`, content: Buffer.from(_agCsv, "utf8").toString("base64") });
+      } catch (_agErr) { /* best-effort — never block the email */ }
 
       // ── 11/02: STOCKS-IN-PLAY CSV — one row per candidate: live fill/exit AND the paper's ideal replay ──
       try {
@@ -473,6 +480,7 @@ async function sendEmail(type) {
       try { bodyHtml += require('./holdShadow').section(_eodSnap.holdShadow, _eodSnap.outcomeBuffer, require('./outcomes').OUTCOME_HEADER); } catch (_hsErr) { logEvent("warn", `[HOLD-SHADOW] EOD section skipped: ${_hsErr.message}`); }   // 10/15
       try { bodyHtml += require('./stocksInPlay').eodSection(_eodSnap.sip); } catch (_sipErr2) { logEvent("warn", `[SIP] EOD section skipped: ${_sipErr2.message}`); }   // 11/02
       try { bodyHtml += require('./qqqMomentum').eodSection(_eodSnap.qmom, _eodSnap.qmomHist); } catch (_qmErr2) { logEvent("warn", `[QMOM] EOD section skipped: ${_qmErr2.message}`); }   // 11/25
+      try { bodyHtml += require('./agentSleeve').eodSection(_eodSnap.agentSleeve, _eodSnap.agentSleeveMem); } catch (_agErr2) { logEvent("warn", `[AGENT-SLEEVE] EOD section skipped: ${_agErr2.message}`); }   // 12/10
       try { bodyHtml += require('./straddleStrategy').eodSection(_eodSnap.stradPairs, new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" })); } catch (_stErr2) { logEvent("warn", `[STRADDLE] EOD section skipped: ${_stErr2.message}`); }   // 11/08
       try { bodyHtml += require('./profitLock').eodSection(_eodSnap.plock); } catch (_plErr2) { logEvent("warn", `[PROFIT-LOCK] EOD section skipped: ${_plErr2.message}`); }   // 11/11
       try { bodyHtml += require('./ruleRegistry').eodSection(state.alpacaEquity || state.accountBaseline || state.cash); } catch (_rrErr2) { logEvent("warn", `[RULES] EOD section skipped: ${_rrErr2.message}`); }   // 12/10: status, evidence and size of every sleeve in one table

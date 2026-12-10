@@ -61,7 +61,7 @@ H.ok(PL.eodSection(null) === "", "no section without data");
 
 // wiring
 const srv = H.read("server.js"), rep = H.read("reporting.js");
-H.ok(/state\._alpacaTruth = truth;\r?\n\s+try \{[\s\S]{0,900}if \(_plTruth\) require\("\.\/profitLock"\)\.observe\(state, _plTruth, Date\.now\(\), logEvent\)/.test(srv), "server.js: every 5-min Alpaca truth refresh feeds the shadow (11/25: with the QQQ momentum sleeve's P&L taken out)");
+H.ok(/state\._alpacaTruth = truth;\r?\n\s+try \{[\s\S]{0,1600}if \(_plTruth\) require\("\.\/profitLock"\)\.observe\(state, _plTruth, Date\.now\(\), logEvent\)/.test(srv), "server.js: every 5-min Alpaca truth refresh feeds the shadow (11/25: with the QQQ momentum sleeve's P&L taken out)");
 { // 11/25: the day's close is on the same basis — the QQQ share sleeve's closed trades are left out
   const PLx = require("../profitLock"), now = Date.parse("2026-11-30T21:05:00Z");
   const st = { _plock: { day: "2026-11-30", peak: 50, peakAt: "11:00:00", last: { tot: 40, et: "15:55:00" }, hits: {} }, _alpacaTruth: { totalPnL: 240, openPositions: [] }, _outcomeBuffer: [],

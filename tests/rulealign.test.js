@@ -12,7 +12,7 @@ H.ok(C.ITREND_MODE === "shadow", "intraday trend places no orders (failed the 10
 H.ok(C.EODM_MODE === "shadow", "end-of-day momentum still in shadow");
 H.ok(MR.NEG_GAMMA_FADE === false, "fades are off in negative gamma (its own stop clause)");
 const byKey = Object.fromEntries(RR.sleeves().map(s => [s.key, s]));
-H.ok(Object.keys(byKey).length === 7 && ["intradayTrend", "fades", "eodMomentum", "straddle", "qqqMomentum", "stocksInPlay", "trendSwing"].every(k => byKey[k]), "registry covers all seven sleeves");
+H.ok(Object.keys(byKey).length === 8 && ["intradayTrend", "fades", "eodMomentum", "straddle", "qqqMomentum", "stocksInPlay", "trendSwing", "agentSleeve"].every(k => byKey[k]), "registry covers all eight sleeves (12/10: the agent sleeve added)");
 // one gamma belief: every live sleeve that conditions on gamma bets with it
 const liveBets = RR.sleeves().filter(s => s.mode === "live" && s.gamma).flatMap(s => ["neg", "pos"].filter(r => s.gamma[r]).map(r => [s.key, r, s.gamma[r]]));
 H.ok(liveBets.length >= 2 && liveBets.every(([, r, bet]) => bet === RR.GAMMA_BELIEF[r]), "every live gamma bet matches the one belief (negative: carry, positive: revert)", JSON.stringify(liveBets));
@@ -36,17 +36,17 @@ const sc = H.read("scanner.js"), rp = H.read("reporting.js");
 H.ok(/require\('\.\/ruleRegistry'\)\.bootLine\(\)/.test(sc) && sc.indexOf("ruleRegistry').bootLine()") > sc.indexOf("[CONFIG] paperDataMode:"), "scanner logs the registry check once a day beside [CONFIG]");
 H.ok(/require\('\.\/ruleRegistry'\)\.eodSection\(/.test(rp), "EOD email carries the rules table");
 // the registry decides nothing: no order path reads it
-for (const f of ["execution.js", "closeEngine.js", "exitEngine.js", "stocksInPlay.js", "qqqMomentum.js", "straddleStrategy.js", "mrStrategy.js", "eodMomentum.js"])
+for (const f of ["execution.js", "closeEngine.js", "exitEngine.js", "stocksInPlay.js", "qqqMomentum.js", "straddleStrategy.js", "mrStrategy.js", "eodMomentum.js", "agentSleeve.js"])
   H.ok(!/require\(['"]\.\/ruleRegistry/.test(H.read(f)), `${f} does not read the registry (it reports, it does not gate)`);
 
 // ---- 3. sizing: one table, same sizes ----
 const sz = RR.sizing(80000), row = (re) => sz.find(r => re.test(r.sleeve));
-H.ok(sz.length === 5 && /\$40,000/.test(row(/QQQ/).rule) && /50%/.test(row(/QQQ/).rule), "QQQ: 50% of an $80,000 account = $40,000");
+H.ok(sz.length === 6 && /\$8,000/.test(row(/Agent/).rule) && /\$40,000/.test(row(/QQQ/).rule) && /50%/.test(row(/QQQ/).rule), "QQQ: 50% of an $80,000 account = $40,000");
 H.ok(/\$25,000/.test(row(/Stocks/).rule) && /\$1,250/.test(row(/Stocks/).rule) && /\$12\.50/.test(row(/Stocks/).rule) && /\$5,000/.test(row(/Stocks/).cap), "stocks: $25,000 sleeve, $1,250 a name, $12.50 risk, $5,000 cap");
 H.ok(/\$2,400/.test(row(/Trend-swing/).cap) && /one contract/.test(row(/Options/).rule) && /\$2,500/.test(row(/Options/).cap), "trend-swing 3% = $2,400; options one contract; cash floor $2,500");
 H.ok(/no sleeve is sized from it/.test(row(/Not sizing/).cap), "the $10,000 budget is named as a start-up default, not a size");
 H.ok(C.QMOM_NOTIONAL_PCT === 0.5 && C.SIP_SLEEVE_USD === 25000 && C.TREND_MAX_RISK_PCT === 0.03 && C.MAX_HEAT === 0.60 && C.CAPITAL_FLOOR === 2500 && C.MONTHLY_BUDGET === 10000, "no size was changed");
-H.ok(RR.sizing(null).length === 5 && !/NaN|undefined/.test(JSON.stringify(RR.sizing(null))), "sizing table renders without an equity figure");
+H.ok(RR.sizing(null).length === 6 && !/NaN|undefined/.test(JSON.stringify(RR.sizing(null))), "sizing table renders without an equity figure");
 H.ok(!/NaN|undefined/.test(RR.eodSection(80000)) && /No contradictions/.test(RR.eodSection(80000)) && /none set/.test(RR.eodSection(80000)), "EOD section renders; says no contradictions; shows 'none set' where a stop line is missing");
 H.ok(/const _bmBase\s+= state\.accountBaseline > 0 \? state\.accountBaseline : null;/.test(rp) && !/- MONTHLY_BUDGET\) \/ MONTHLY_BUDGET \* 100/.test(rp), "dashboard APEX-vs-SPY return is measured on the account's baseline, not on $10,000");
 

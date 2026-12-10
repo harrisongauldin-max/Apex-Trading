@@ -453,6 +453,8 @@ setInterval(async () => {
           if (_qmPL.inFlight(state) || _qmPL.flightSeq() !== _qmSeq0) _plTruth = null;
           else { const _q = _qmPL.dayPnL(state, truth.openPositions); if (_q.real || _q.unreal) _plTruth = Object.assign({}, truth, { totalPnL: truth.totalPnL - _q.real - _q.unreal, realizedPnL: truth.realizedPnL - _q.real, unrealizedPnL: truth.unrealizedPnL - _q.unreal }); }
         }
+        // 12/10: the agent sleeve's SPY shares are left out too, so the shadow keeps its 11/11 basis.
+        if (_plTruth) { try { const _a = require('./agentSleeve').dayPnL(state, truth.openPositions); if (_a.real || _a.unreal) _plTruth = Object.assign({}, _plTruth, { totalPnL: _plTruth.totalPnL - _a.real - _a.unreal, realizedPnL: _plTruth.realizedPnL - _a.real, unrealizedPnL: _plTruth.unrealizedPnL - _a.unreal }); } catch (_) {} }
         if (_plTruth) require("./profitLock").observe(state, _plTruth, Date.now(), logEvent);
       } catch (_plErr) { logEvent("warn", `[PROFIT-LOCK] shadow skipped: ${_plErr.message}`); }   // 11/11: shadow only
       if (truth.openPositions && truth.openPositions.length > 0) {
@@ -2432,6 +2434,7 @@ app.post("/api/emergency-close", requireSecret, async (req, res) => {
   let _sipClosed = 0;
   try { _sipClosed = await require('./stocksInPlay').flattenAll(state, logEvent, "emergency-close"); } catch (e) { logEvent("error", `[SIP] emergency flatten failed: ${e.message}`); }
   try { await require('./qqqMomentum').flattenAll(state, logEvent, "emergency-close"); } catch (e) { logEvent("error", `[QMOM] emergency flatten failed: ${e.message}`); }   // 11/25
+  try { await require('./agentSleeve').flattenAll(state, logEvent, "emergency-close"); } catch (e) { logEvent("error", `[AGENT-SLEEVE] emergency flatten failed: ${e.message}`); }   // 12/10
   logEvent("circuit", `EMERGENCY CLOSE ALL complete - ${closed} closed, ${failed} failed${_sipClosed ? `; ${_sipClosed} share position(s) sent to market` : ""}`);
   try { await saveStateNow(); } catch(e) {}
   res.json({ ok: true, closed, failed, total: count, sharesClosed: _sipClosed });
@@ -2718,6 +2721,15 @@ initState().then(async () => {
       logEvent("scan", `[QMOM] QQQ intraday momentum sleeve ON — mode ${QMOM.CFG.MODE.toUpperCase()}, ${Math.round(QMOM.CFG.NOTIONAL_PCT * 100)}% of equity per position`);
     }
   } catch (e) { logEvent("error", `[QMOM] could not start: ${e.message}`); }
+
+  // 12/10 (Harrison): the agent sleeve (agentSleeve.js). Own 5 s clock; a model decision on every 5-minute bar 9:40-15:50 ET.
+  try {
+    const AGS = require('./agentSleeve');
+    if (AGS.CFG.ENABLED) {
+      setInterval(() => { if (isShuttingDown || HANDOFF.isHeld()) return; AGS.tick({ state, logEvent, markDirty, saveNow: saveStateNow }).catch(e => logEvent("error", `[AGENT-SLEEVE] ${e.message}`)); }, 5000);
+      logEvent("scan", `[AGENT-SLEEVE] ON — mode ${AGS.CFG.MODE.toUpperCase()}, ${AGS.CFG.TICKER} shares, ${Math.round(AGS.CFG.NOTIONAL_PCT * 100)}% of equity per position, model ${AGS.CFG.MODEL}`);
+    }
+  } catch (e) { logEvent("error", `[AGENT-SLEEVE] could not start: ${e.message}`); }
 
   app.listen(PORT, () => {
     console.log(`APEX running on port ${PORT}`);
