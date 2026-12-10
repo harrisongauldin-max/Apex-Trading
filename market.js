@@ -530,7 +530,7 @@ async function getMacroNews(stateRef = null) {
         timestamp:   new Date().toISOString(),
         _seededFromKeyword: true, // flag - will be overwritten when agent runs
       };
-      logEvent("scan", `[AGENT] No prior signal - seeding _agentMacro from keyword: ${seededSignal} (medium conf) - agent will override on next run`);
+      logEvent("scan", `[MACRO] No prior signal - seeding the macro signal from the keyword scorer: ${seededSignal} (medium conf)` + (require('./constants').AGENT_ENABLED === false ? " - the Claude agent is switched off, so this stands" : " - agent will override on next run"));
     }
 
     // - Agent enhancement - replace keyword scoring with Claude analysis -
@@ -540,7 +540,7 @@ async function getMacroNews(stateRef = null) {
     const agentWindowOpen = etH >= 8.5 && etH <= 17.0; // 8:30am-5pm ET
     if (ANTHROPIC_API_KEY && headlines.length > 0 && agentWindowOpen) {
       try {
-        logEvent("macro", `[AGENT] Running macro analysis (${headlines.length} headlines)...`);
+        if (require('./constants').AGENT_ENABLED !== false) logEvent("macro", `[AGENT] Running macro analysis (${headlines.length} headlines)...`);   // 12/10: silent while the agent is off (no request is made)
         const agentResult = await getAgentMacroAnalysis(headlines);
         if (agentResult) {
           // Store for rescore use

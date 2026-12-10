@@ -475,6 +475,7 @@ async function sendEmail(type) {
       try { bodyHtml += require('./qqqMomentum').eodSection(_eodSnap.qmom, _eodSnap.qmomHist); } catch (_qmErr2) { logEvent("warn", `[QMOM] EOD section skipped: ${_qmErr2.message}`); }   // 11/25
       try { bodyHtml += require('./straddleStrategy').eodSection(_eodSnap.stradPairs, new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" })); } catch (_stErr2) { logEvent("warn", `[STRADDLE] EOD section skipped: ${_stErr2.message}`); }   // 11/08
       try { bodyHtml += require('./profitLock').eodSection(_eodSnap.plock); } catch (_plErr2) { logEvent("warn", `[PROFIT-LOCK] EOD section skipped: ${_plErr2.message}`); }   // 11/11
+      try { bodyHtml += require('./ruleRegistry').eodSection(state.alpacaEquity || state.accountBaseline || state.cash); } catch (_rrErr2) { logEvent("warn", `[RULES] EOD section skipped: ${_rrErr2.message}`); }   // 12/10: status, evidence and size of every sleeve in one table
       try { bodyHtml += buildStandDownSection(_eodSnap); }
       catch (_sdErr) { logEvent("warn", `[STAND-DOWN] EOD section skipped: ${_sdErr.message}`); }
     }
@@ -898,7 +899,11 @@ async function getBenchmarkComparison() {
     const spyBars = await getStockBars("SPY", 30);
     if (spyBars.length < 2) return null;
     const spyReturn   = (spyBars[spyBars.length-1].c - spyBars[0].c) / spyBars[0].c * 100;
-    const apexReturn  = ((state.cash + (state.positions||[]).reduce((s,p)=>s+p.cost,0)) - MONTHLY_BUDGET) / MONTHLY_BUDGET * 100;
+    // 12/10 (rule alignment): this measured the account against MONTHLY_BUDGET ($10,000), so on an $80,000 paper account the
+    // dashboard's APEX-vs-SPY tile read about +700%. Basis is now the account's own baseline; no baseline, no figure.
+    const _bmBase     = state.accountBaseline > 0 ? state.accountBaseline : null;
+    if (!_bmBase) return null;
+    const apexReturn  = ((state.cash + (state.positions||[]).reduce((s,p)=>s+p.cost,0)) - _bmBase) / _bmBase * 100;
     const alpha       = apexReturn - spyReturn;
     return {
       spyReturn:  parseFloat(spyReturn.toFixed(2)),
@@ -980,7 +985,7 @@ async function sendMorningBriefing() {
     if (ANTHROPIC_API_KEY) {
       try {
         agentNarrative = await _getAgentBriefing(positions, macro, macro.headlines || []);
-        logEvent("scan", "[AGENT] Morning briefing written by Claude");
+        if (agentNarrative) logEvent("scan", "[AGENT] Morning briefing written by Claude");   // 12/10: was logged whenever a key was present, even with the agent off
       } catch(e) {
         console.log("[AGENT] Morning briefing failed:", e.message);
       }

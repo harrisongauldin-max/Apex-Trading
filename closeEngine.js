@@ -597,7 +597,7 @@ async function _doClosePosition(ticker, reason, exitPremium = null, contractSym 
     if (!state._dailyLossLockActive && state.todayRealizedPnL <= DAILY_LOSS_LOCK_THRESHOLD) {
       state._dailyLossLockActive    = true;
       state._dailyLossLockTriggeredAt = new Date().toISOString();
-      logEvent("circuit", `[C1-A] Daily loss lock TRIGGERED — todayRealizedPnL $${state.todayRealizedPnL.toFixed(0)} <= $${DAILY_LOSS_LOCK_THRESHOLD} — minScore raised to ${DAILY_LOSS_LOCK_MIN_SCORE}`);
+      logEvent("circuit", `[C1-A] Daily loss lock TRIGGERED — todayRealizedPnL $${state.todayRealizedPnL.toFixed(0)} <= $${DAILY_LOSS_LOCK_THRESHOLD} — ` + (require('./state').paperDataActive(state) ? "NOT enforced: paper data mode lifts loss locks (entries continue)" : "entries blocked for the rest of the session"));   // 12/10: the old text ("minScore raised") was stale since 8/03 and said nothing about paper mode
     }
 
     // C1-B: Per-instrument loss count — increment when loss exceeds threshold
@@ -653,7 +653,10 @@ async function _doClosePosition(ticker, reason, exitPremium = null, contractSym 
         // 11/30: the start time was never set, so the scanner read the block's age as Infinity and cleared it on its next
         // pass ("auto-cleared after Infinitymin" within a second, every time since 10/20). The block has never held.
         state._spiralActiveSince = Date.now();
-        logEvent("warn", `[SPIRAL] ${posType} entries blocked — 20+ trade history confirms pattern`);
+        // 12/10 (rule alignment): only the scored entry path reads this block, and that path is retired (LEGACY_SCORED_ENTRIES false).
+        // The line used to announce "entries blocked" while the sleeves went on trading.
+        if (require('./constants').LEGACY_SCORED_ENTRIES === false) logEvent("scan", `[SPIRAL] ${posType}: loss streak noted — nothing is blocked (only the retired scored entry path reads this; no live sleeve does)`);
+        else logEvent("warn", `[SPIRAL] ${posType} entries blocked — 20+ trade history confirms pattern`);
       } else {
         logEvent("warn", `[SPIRAL] Block NOT activated — only ${totalTrades} total trades (need 20+ to confirm spiral)`);
       }
@@ -700,7 +703,10 @@ async function _doClosePosition(ticker, reason, exitPremium = null, contractSym 
       exitRSI:     _exitRSI,
       optionType:  _lossPos.optionType || null,
     };
-    logEvent("warn", `[THESIS] ${ticker} loss recorded - re-entry requires agent confirmation for 24h`);
+    // 12/10 (rule alignment): this said "re-entry requires agent confirmation for 24h". The agent is off, and the record is read only by
+    // the retired scored path (a 2-hour penalty after a hard stop) and by the minutes-since-last-loss label on the next entry.
+    if (require('./constants').LEGACY_SCORED_ENTRIES === false) logEvent("scan", `[THESIS] ${ticker} loss recorded (label only: sleeves re-enter on their own cooldowns)`);
+    else logEvent("warn", `[THESIS] ${ticker} loss recorded - scored-path re-entry is penalised for 2h after a hard stop`);
   }
 
   state._recentCloses = state._recentCloses || {};

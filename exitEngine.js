@@ -409,9 +409,8 @@ async function checkExits(positions, posSnapshots, posQuotes, posNewsCache, ctx)
     // MR fades are underwater-first by design; the fast-cut / time-cut / progress-check / cp1-crash
     // (all guarded off with !pos._isMrFade) would exit them at max adverse. Give the reversion room:
     // hold until a take-profit OR a max-hold cap. The hard stop, delta/IV guards and the 3:15 flatten
-    // still apply as safety, so a fade can never be stranded. (The precise underlying-LEVEL invalidation
-    // is stored in pos._mrInvalidation for when the live underlying is plumbed into exitEngine; until
-    // then max-hold + hard stop bound the downside.)
+    // still apply as safety, so a fade can never be stranded. (12/10: the underlying-LEVEL invalidation in
+    // pos._mrInvalidation is a scored measurement only. These premium rules ARE the fade exit; one definition of "wrong".)
     if (pos._isMrFade) {
       // 8/24 (panel fix): mr-fade is managed ENTIRELY in this block, then continues UNCONDITIONALLY so
       // the position bypasses ALL ~15 momentum/thesis drift rails below (fast-cut, time-stop, give-back,

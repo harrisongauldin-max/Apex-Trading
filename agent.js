@@ -398,6 +398,9 @@ async function updateRegimeState() {
   }
 }
 
+// 12/10 (rule alignment): while AGENT_ENABLED is false no request is made (callClaudeAgent returns null), so the progress lines
+// below described work that never happened ("Running macro analysis" about every 20 minutes). _alog prints only when the agent is on.
+const _alog = (lvl, msg) => { if (AGENT_ENABLED) _log(lvl, msg); };
 async function getAgentMacroAnalysis(headlines, forceRun = false) {
   if (!ANTHROPIC_API_KEY || !headlines || headlines.length === 0) return null;
 
@@ -405,7 +408,7 @@ async function getAgentMacroAnalysis(headlines, forceRun = false) {
   const deltaCheck = _shouldRunMacroAgent(headlines);
   if (!forceRun && !deltaCheck.shouldRun) {
     // No new headlines and signal is fresh — hold current signal
-    _log("scan", `[AGENT] Macro skipped — ${deltaCheck.reason} (signal: ${state._agentMacro?.signal || 'none'} age: ${state._agentMacro?.timestamp ? ((Date.now() - new Date(state._agentMacro.timestamp).getTime())/60000).toFixed(0) : '?'}min)`);
+    _alog("scan", `[AGENT] Macro skipped — ${deltaCheck.reason} (signal: ${state._agentMacro?.signal || 'none'} age: ${state._agentMacro?.timestamp ? ((Date.now() - new Date(state._agentMacro.timestamp).getTime())/60000).toFixed(0) : '?'}min)`);
     return state._agentMacro || null; // return held signal
   }
 
@@ -422,18 +425,18 @@ async function getAgentMacroAnalysis(headlines, forceRun = false) {
   // not a stale "mild bullish" signal from 3 hours ago.
   if (_agentMacroRunning && !deltaCheck.isEmergency) {
     if (_agentMacroCache.result) {
-      _log("scan", `[AGENT] Macro analysis in-flight — returning cached result (age: ${Math.round((Date.now() - _agentMacroCache.fetchedAt)/60000)}min)`);
+      _alog("scan", `[AGENT] Macro analysis in-flight — returning cached result (age: ${Math.round((Date.now() - _agentMacroCache.fetchedAt)/60000)}min)`);
       return _agentMacroCache.result;
     }
     // No cache yet and another call is running — wait briefly then return null
-    _log("scan", `[AGENT] Macro analysis in-flight on startup — skipping duplicate call`);
+    _alog("scan", `[AGENT] Macro analysis in-flight on startup — skipping duplicate call`);
     return null;
   }
 
   if (deltaCheck.isEmergency) {
-    _log("macro", `[AGENT] ⚠️ EMERGENCY TRIGGER: "${deltaCheck.reason}" — forcing immediate full analysis`);
+    _alog("macro", `[AGENT] ⚠️ EMERGENCY TRIGGER: "${deltaCheck.reason}" — forcing immediate full analysis`);
   } else {
-    _log("scan", `[AGENT] Running macro analysis — reason: ${deltaCheck.reason}`);
+    _alog("scan", `[AGENT] Running macro analysis — reason: ${deltaCheck.reason}`);
   }
   _agentMacroRunning = true;
   try { // outer try/finally guarantees mutex release even if prompt construction throws
@@ -790,7 +793,7 @@ Respond with ONLY the JSON object. No words before or after.`;
   // useTools=true caused 2 sequential round-trips (4.9% timeout rate).
   // Pre-injected: VIX, SPY, MAs, breadth, regime, IV rank, headlines, positions.
   // Tools kept on rescore/briefing where live per-ticker data adds real value.
-  _log("scan", `[AGENT] Macro call - useTools:false (pre-injected data sufficient)`);
+  _alog("scan", `[AGENT] Macro call - useTools:false (pre-injected data sufficient)`);
   const raw = await callClaudeAgent(systemPrompt, userPrompt, 1200, false, 30000); // useTools=false - single round-trip
   if (!raw) {
     if (!AGENT_ENABLED) return null;   // 10/15: switched off by design — not a timeout; don't count it or warn

@@ -16,9 +16,10 @@
 //   3. EXTREME + STRETCH (confluence) — oversold/overbought AND stretched from VWAP. A CONJUNCTION,
 //      not a score sum (summing a good signal with noise produces noise — why APEX's score is
 //      anti-predictive). [Chan; Aronson.]
-//   4. INVALIDATION — MR trades are underwater-first, so the exit is a LEVEL, not a tight timer: the
-//      thesis is dead if price makes a decisive new extreme beyond the wall or the regime flips.
-//      [Chan (exit as first-class); returned here for the exit engine to enforce.]
+//   4. INVALIDATION LEVEL — a MEASUREMENT, not the exit (12/10, rule alignment). The level (INVALIDATION_PCT past entry) is
+//      stamped on the position and scored ("SHADOW INVALIDATION", thesis target-vs-invalidation in the EOD report). The exit
+//      that trades is in exitEngine: -18% premium stop, +30% take-profit, the lock ladder and the max hold. Replayed 11/17 on
+//      the 7 fades that reached the level: exiting there made -$404 against -$298 actual, so it was not adopted. [Chan.]
 //
 // This module DECIDES; it does not place orders. It returns a fade decision only when the full
 // confluence aligns — otherwise it stands down (standing down is the correct action most of the time).
@@ -44,7 +45,10 @@ const MR = {
   // (SpotGamma: fade the overshoot AT the wall; Sinclair: only after flow EXHAUSTS) + expert panel + data
   // all converge. So: ALSO fade in neg gamma, but ONLY when at-wall AND CVD shows exhaustion (flow stalling/
   // turning against the push). Pos-gamma path unchanged. Measure-first via a flag, then confirm live.
-  NEG_GAMMA_FADE:         true,   // 10/28 (Harrison): ON AGAIN AS A PAPER EXPERIMENT — "just let it run, it's paper". SPY/QQQ read negative
+  // 12/10 (Harrison, rule alignment): OFF. The 10/28 note below set its own stop: "review after ~20 fades; switch back to
+  // false if it loses". At 43 negative-gamma fades it was -$329. It also bet on reversal in the regime where the straddle and
+  // the literature (Baltussen et al. 2021) expect moves to carry. Positive-gamma fades are unchanged.
+  NEG_GAMMA_FADE:         false,  // was true 10/28-12/10. 10/28 (Harrison): ON AGAIN AS A PAPER EXPERIMENT — "just let it run, it's paper". SPY/QQQ read negative
                                   // gamma on every scan since 10/19, so the fade sleeve has been off for 8 straight sessions. Strict path
                                   // only (at an intact wall AND CVD exhaustion). Tagged gamma:neg-neg-fade in the reason/outcome so it is
                                   // scored separately. Review after ~20 fades; switch back to false if it loses. Prior note:
@@ -128,7 +132,7 @@ function evaluateMRFade(signals = {}, gex, px, cfg = MR) {
   }
   if (!location) return { fire: false, reason: `extreme but not AT a level (no wall/band) — "oversold in the middle of nowhere"`, regimeSource, side };
 
-  // --- all gates aligned: fire the fade, with an invalidation level for the exit engine ---
+  // --- all gates aligned: fire the fade, with an invalidation level that is recorded and scored (not an exit; see note 4) ---
   const invalidationPx = side === "call"
     ? px * (1 - cfg.INVALIDATION_PCT / 100)    // long call (fade up): dead if price makes a decisive new low
     : px * (1 + cfg.INVALIDATION_PCT / 100);   // long put  (fade down): dead if price makes a decisive new high

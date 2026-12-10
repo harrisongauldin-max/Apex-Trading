@@ -1,7 +1,10 @@
 // qqqMomentum.js — 11/25 (Harrison): QQQ intraday momentum on SHARES ("noise-area" breakout held to a trailing stop or the close).
 //
-// WHY: the only intraday rule that passed APEX's own 10-year test (flowBacktest.js T2, 2016-2026, QQQ): Sharpe 0.93 net of
-// 1 bp a side, positive in both halves (0.76 / 1.07), about +3 bp a day on the underlying. The same trades as options failed
+// WHY: the only intraday rule that passed APEX's 10-year test AS THE LINE STOOD ON 10/16 (flowBacktest.js T2, 2016-2026, QQQ):
+// Sharpe 0.93 net of 1 bp a side, positive in both halves (0.76 / 1.07), about +3 bp a day on the underlying.
+// 12/10 (rule alignment): on the stricter v1.6 standard (12/1) it is a NEAR-PASS: alpha t 3.06, both halves and one-bar-late
+// are met; the twice-the-cost check fails (t 1.29 at 4 bp a round trip), and the rule lost on six ETFs outside technology (T17).
+// It stays live on paper as a named exception, to measure the thing it failed on: cost. See ruleRegistry.js. The same trades as options failed
 // (theta + spread), and on SPY the rule failed — so this sleeve trades QQQ shares only.
 // Literature: Zarattini, Aziz & Barbon (2024), "Beat the Market: An Effective Intraday Momentum Strategy for S&P500 ETF";
 // Gao, Han, Li & Zhou (2018) on intraday momentum.
@@ -626,7 +629,7 @@ function eodSection(s, hist) {
     if (T.gamma.low.days + T.gamma.high.days) h += `<div style="${f};font-size:12px;margin-top:3px">By dealer gamma (a label; no rule uses it): low-gamma days ${T.gamma.low.days}, live ${bp(T.gamma.low.liveBp)}, tested rule ${bp(T.gamma.low.idealNetBp)} · high-gamma days ${T.gamma.high.days}, live ${bp(T.gamma.high.liveBp)}, tested rule ${bp(T.gamma.high.idealNetBp)}. `
        + `In the 11-year test the low half earned +6.0 bp a day and the high half +0.8.</div>`;
     h += `<div style="${f};font-size:11px;color:#888;margin-top:3px">Lines: stop and fix if cost per trade is above ${CFG.KILL_COST_BP} bp after ${CFG.KILL_COST_TRADES} trades (set at 4 bp on 11/25; tightened 12/1 — the 10-year edge is t 3.1 at 2 bp a round trip, about 2.0 at 3.2 bp, 1.3 at 4 bp); `
-       + `to shadow if the drawdown passes ${CFG.KILL_DD_PCT}% of the position size. The 10-year test averaged about +3 bp a day with a daily swing near 50 bp, so a year of live days is needed to judge the return itself.</div>`;
+       + `to shadow if the drawdown passes ${CFG.KILL_DD_PCT}% of the position size. The 10-year test averaged about +3 bp a day with a daily swing near 50 bp, so a year of live days is needed to judge the return itself. Evidence: passed the 10/16 line; on the stricter 12/1 standard it fails one check of four (twice the cost), so it runs as a named near-pass to measure cost.</div>`;
   }
   return h;
 }

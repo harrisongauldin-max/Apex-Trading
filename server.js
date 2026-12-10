@@ -576,7 +576,7 @@ setTimeout(async () => {
   const etH = et.getHours() + et.getMinutes() / 60;
   const day = et.getDay();
   if (day >= 1 && day <= 5 && etH >= 8.5 && etH <= 17.0) {
-    logEvent("macro", "[AGENT] Running initial macro analysis on startup...");
+    logEvent("macro", require("./constants").AGENT_ENABLED === false ? "[MACRO] Startup headline read (keyword scorer only; the Claude agent is switched off, no Anthropic call)" : "[AGENT] Running initial macro analysis on startup...");   // 12/10
     await _runMacroAgent(true);
     _lastAgentInterval = Date.now();
   }
@@ -593,7 +593,7 @@ setInterval(async () => {
   if (agentAge < 90 * 60 * 1000) return;
   if (Date.now() - _agentStalenessCheck < 20 * 60 * 1000) return;
   _agentStalenessCheck = Date.now();
-  logEvent("macro", `[AGENT] Signal stale ${Math.round(agentAge/60000)}min — running refresh`);
+  logEvent("macro", require("./constants").AGENT_ENABLED === false ? "[MACRO] Headline refresh (keyword scorer only; the Claude agent is switched off, no Anthropic call)" : `[AGENT] Signal stale ${Math.round(agentAge/60000)}min — running refresh`);   // 12/10: it read "stale Infinitymin — running refresh" every 20 min with the agent off
   await _runMacroAgent(true);
 }, 5 * 60 * 1000);
 

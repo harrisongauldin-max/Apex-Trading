@@ -1074,8 +1074,8 @@ async function executeTrade(stock, price, score, scoreReasons, vix, optionType =
     } catch (_fErr) { /* feasibility is observational — never block a trade on it */ }
   }
 
-  // 8/24: MR-FADE invalidation — the level where the fade thesis is dead; the exit engine cuts here
-  // instead of fast-cutting (MR trades are underwater-first). Tag the position so the exit recognises it.
+  // 8/24: MR-FADE invalidation — the level where the fade thesis is dead. 12/10: it is recorded and scored only; the exit engine
+  // does NOT cut here (it uses the premium stop / take-profit / max hold). Tag the position so the exit recognises a fade.
   if (stock._mrFade) {
     (_openSame || position)._isMrFade = true;
     (_openSame || position)._mrInvalidation = (typeof stock._mrFade.invalidationPx === "number") ? stock._mrFade.invalidationPx : null;

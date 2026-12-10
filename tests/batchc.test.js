@@ -41,7 +41,7 @@ const n1 = L.length; run(st, "SPY", 0, (a, m) => L.push(m), { withIV: 0, total: 
 t += 16 * 60000; run(st, "SPY", 0, (a, m) => L.push(m), { withIV: 0, total: 1 }, "99", D);
 H.ok(n1 === 1 && L.length === 3, "[IV-COVERAGE]: 60 calls in 10 min -> 1 line; logs again on change (IV missing) and after 15 min", `${n1} then ${L.length}`);
 // 10/19: intraday-trend shadow-only
-H.ok(C.ITREND_MODE === "live", "10/20: intraday-trend back to live (non-literature blocks removed); shadow branch kept for ITREND_MODE=shadow");
+H.ok(C.ITREND_MODE === "shadow", "12/10: intraday-trend in shadow (failed the 10-year harness; same rule as end-of-day momentum)");
 const iSh = sc.indexOf('if (ITREND_MODE === "shadow") {'), iEx = sc.indexOf("const _iOK = await executeTrade(");
 const shBlk = sc.slice(iSh, iEx);
 H.ok(iSh > 0 && iEx > iSh && /recordGateShadow\("itrend-shadow"/.test(shBlk) && /continue;/.test(shBlk),

@@ -401,6 +401,7 @@ async function runScan() {
     // so the active configuration is legible each session (the flag combinatorics were hard to
     // reason about). Add new safety-affecting flags here as they're introduced.
     logEvent("scan", `[CONFIG] paperDataMode:${state.paperDataMode === true ? 'ON — loss-locks + circuit-breaker + gap blocks DISABLED' : 'off'} | paperExperiment:${APEX_PAPER_EXPERIMENT ? 'ON' : 'off'} | callFloor:${EXPERIMENT_CALL_FLOOR} putFloor:${EXPERIMENT_PUT_FLOOR} | MIN_SCORE:${MIN_SCORE}`);
+    try { const _rr = require('./ruleRegistry').bootLine(); logEvent(_rr.level, _rr.text); } catch (_rrErr) { logEvent("warn", `[RULES] registry check skipped: ${_rrErr.message}`); }   // 12/10: do the sleeve settings still agree with each other?
     markDirty();
   }
 
@@ -1109,7 +1110,7 @@ async function runScan() {
   const putsMacroAllowed  = ["bearish", "strongly bearish", "mild bearish", "neutral"].includes(agentMacroSignal);
   const agentHasRun       = !!state._agentMacro;
   const macroClearForPuts = !agentHasRun || putsMacroAllowed;
-  if (!dryRunMode) logEvent("scan", `[MACRO AUTH] ${macroAuthStamp} | signal: ${agentMacroSignal}`);
+  if (!dryRunMode) logEvent("scan", `[MACRO AUTH] ${macroAuthStamp}${AGENT_ENABLED ? "" : " (keyword-seeded; the Claude agent is switched off)"} | signal: ${agentMacroSignal}`);   // 12/10
 
   const isIndexScan  = true;
 
@@ -3107,8 +3108,8 @@ async function runScan() {
                 const _gx = (state._gexNow || {})[liveStock.ticker] || {};
                 recordGateShadow("itrend-neg-gamma", "intraday-trend", liveStock.ticker, _iSide, price,
                   { adx: +(+_iAdx || 0).toFixed(1), gexNetM: typeof _gx.netGexM === "number" ? Math.round(_gx.netGexM) : null });   // 10/14
-                recordStandDown("itrend", "neg-gamma — replaced by end-of-day momentum");
-                logOnChange(`itrend-neg-${liveStock.ticker}-${_iSide}`, "neg", "filter", `[INTRADAY-TREND] ${liveStock.ticker} ${_iSide.toUpperCase()} stands aside — negative gamma: replaced by the 3:30pm end-of-day momentum trade (10/29); signal logged to the gate shadow`);   // 10/29: once per 15 min, not every scan
+                recordStandDown("itrend", "neg-gamma — signal recorded, no order");
+                logOnChange(`itrend-neg-${liveStock.ticker}-${_iSide}`, "neg", "filter", `[INTRADAY-TREND] ${liveStock.ticker} ${_iSide.toUpperCase()} not traded — negative gamma: signal recorded in the itrend-neg-gamma ledger (no order)`);   // 10/29: once per 15 min, not every scan
                 _iSide = null; _iSuppressed = true;
               }
               const _iDT = (state._dailyMA || {})[liveStock.ticker] || null;
@@ -3192,7 +3193,7 @@ async function runScan() {
                 recordGateShadow("itrend-shadow", "intraday-trend", liveStock.ticker, _iSide, price,
                   { adx: +(+_iAdx || 0).toFixed(1), skip: (liveStock._iMeta && liveStock._iMeta.skipBy || []).join("+") || "none" });
                 liveStock._iTrend = null; liveStock._iCvdTag = null; liveStock._iOrTag = null; liveStock._iMeta = null;
-                recordStandDown("itrend", "SHADOW — signal recorded, no order (10/19)");
+                recordStandDown("itrend", "SHADOW — signal recorded, no order");
                 logEvent("filter", `[INTRADAY-TREND] ${liveStock.ticker} ${_iSide.toUpperCase()} SHADOW (no order) — ${_iReason}`);
                 continue;
               }

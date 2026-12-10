@@ -32,6 +32,9 @@ const REDIS_CHAINSNAP_SAVE_MIN = 60;      // 10/12: option-chain snapshots persi
 const MARKETAUX_KEY     = process.env.MARKETAUX_API_KEY || process.env.MARKETAUX_KEY || '';  // 7/1 fix: accept either name (market.js read MARKETAUX_KEY; constants read MARKETAUX_API_KEY — a keyless path failed silently)
 
 // ─── Capital / risk ──────────────────────────────────────────────
+// 12/10 (rule alignment): MONTHLY_BUDGET and CAPITAL_FLOOR are NOT sizing rules. MONTHLY_BUDGET is the cash a brand-new state
+// starts with before Alpaca is read (and the dashboard reset value); CAPITAL_FLOOR is an absolute cash floor that cannot bind on
+// the $80k paper account. Every sleeve's real size is listed in one place: ruleRegistry.sizing() (also in the EOD email).
 const MONTHLY_BUDGET      = 10000; // Reset 6/8/2026: $10K to match planned live capital (post-FINRA PDT alignment)
 const DEFAULT_VIX         = 20;    // 7/7 (Harrison): single source of truth for "VIX when state.vix is null". Was diverging across files (risk 15, scoring 25, agent 28) → subsystems disagreed on volatility on a null-VIX scan.
 const CAPITAL_FLOOR       = 2500;  // 25% of $10K — halt entries if cash drops below $2,500
@@ -750,7 +753,11 @@ const ITREND_ENABLED      = true;
 // 10/19 (Harrison): "shadow" = signals are recorded in the blocked-signal ledger, no orders. Harness T7 (10/16): APEX's
 // intraday-trend rules lost on 10 years of SPY and QQQ (−0.7% of premium per trade, t −9 / −8, every year), and holding
 // longer was worse. Pre-registered consequence. "live" = place orders as before.
-const ITREND_MODE        = "live";     // 10/20 (Harrison): back to live — non-literature entry blocks removed (see ITREND_*_GATE below)
+// 12/10 (Harrison, rule alignment): SHADOW again. Two rules contradicted each other: end-of-day momentum went to shadow because
+// the 10-year harness failed it (T1), while this sleeve failed the same harness (T7a, t about -9) and stayed live. Live record
+// to 12/9: 242 trades, -$1,478, no directional edge. One rule now: a sleeve the harness failed does not place orders.
+// Signals are still recorded and scored in both gamma regimes (ledgers "itrend-shadow" and "itrend-neg-gamma").
+const ITREND_MODE        = "shadow";   // was "live" 10/20-12/10 (non-literature entry blocks removed, see ITREND_*_GATE below)
 const ITREND_DELTA        = 0.50;   // ATM-ish: responsiveness for a same-day move (not deep-ITM)
 const ITREND_DELTA_MIN    = 0.42;
 const ITREND_DELTA_MAX    = 0.60;
@@ -779,6 +786,8 @@ const ITREND_END_ET       = 15.25;  // 10/20 (Harrison): = the global 3:15 entry
 // business there. false = fall back to the older direction-only gate below it.
 // 10/20 (Harrison): OFF. The literature points the other way — intraday momentum is concentrated on negative-gamma
 // days (Baltussen, Da, Lammers & Martens 2021). Signals are now traded in every regime; gexReg is stamped on each entry.
+// 12/10: with ITREND_MODE = "shadow" this no longer decides whether anything trades. It only files a negative-gamma signal
+// under the "itrend-neg-gamma" ledger (kept so the 26-day series stays one series) instead of "itrend-shadow".
 const ITREND_NEG_GAMMA_BLOCK = true;   // 10/29 (Harrison): ON — in NEGATIVE gamma the all-day 20-min intraday-trend trades are REPLACED by
                                       // the end-of-day momentum trade (eodMomentum.js; Baltussen et al. 2021: the negative-gamma momentum
                                       // is concentrated in the last 30 min, held to the close). Positive gamma: intraday-trend unchanged.
