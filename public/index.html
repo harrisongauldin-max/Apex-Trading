@@ -829,6 +829,8 @@ input[type=text]:focus{border-color:var(--blue)}
   <div id="ag-trades"></div>
   <div class="section-title">Its decisions today — newest first (blue: the fast model; gold: a trigger order; orange: not done)</div>
   <div id="ag-log" style="max-height:340px;overflow-y:auto"></div>
+  <div class="section-title">Its record by kind of trade — share trades at decision prices</div>
+  <div id="ag-setup" style="overflow-x:auto"></div>
   <div class="section-title">Day by day</div>
   <div id="ag-days" style="overflow-x:auto"></div>
   <div class="section-title">Its notebook and lessons</div>
@@ -3755,7 +3757,7 @@ function renderAgent(d) {
 
   // plan and lesson
   set('ag-plan', live && (day.playbook || day.lesson)
-    ? `<div class="card" style="padding:10px 14px;font-size:12px;line-height:1.6">${day.playbook ? `<div style="white-space:pre-wrap">${esc(day.playbook)}</div>` : '<span style="color:var(--muted)">No plan was written today.</span>'}${day.lesson ? `<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)"><span style="color:var(--gold)">Its lesson from today:</span> ${esc(day.lesson)}</div>` : ''}</div>`
+    ? `<div class="card" style="padding:10px 14px;font-size:12px;line-height:1.6">${day.dayType ? `<div style="margin-bottom:6px"><span style="color:var(--muted)">Day type it called:</span> <b>${esc(String(day.dayType).replace(/_/g, ' '))}</b>${day.pace ? ` <span style="color:var(--muted)">· ${esc(day.pace.closed)} share trade${day.pace.closed === 1 ? '' : 's'} closed of about ${esc(day.pace.expected)} expected today</span>` : ''}</div>` : ''}${day.playbook ? `<div style="white-space:pre-wrap">${esc(day.playbook)}</div>` : '<span style="color:var(--muted)">No plan was written today.</span>'}${day.lesson ? `<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)"><span style="color:var(--gold)">Its lesson from today:</span> ${esc(day.lesson)}</div>` : ''}</div>`
     : none(live ? 'No plan was written today (the plan is made at 9:36 am ET; a session that starts later has none).' : 'No session yet today.'));
 
   // today's trades
@@ -3767,6 +3769,11 @@ function renderAgent(d) {
   // decisions
   const log = live ? day.decisions.slice().reverse() : [];
   set('ag-log', log.length ? `<div class="card" style="padding:6px 10px"><table>${log.map(l => { const bad = /no decision|not done|not opened|not confirmed|missed/.test(l), who = / fast: /.test(l) ? 'color:var(--blue)' : / trigger: /.test(l) ? 'color:var(--gold)' : ''; return `<tr><td style="${bad ? 'color:var(--orange)' : who}">${esc(l)}</td></tr>`; }).join('')}</table></div>` : none(live ? 'No decision yet today (the first is at 9:40 am ET).' : 'No session yet today.'));
+
+  // record by kind of trade
+  const B = d.bySetup || {}, grp = (title, o) => Object.keys(o || {}).map((k, i) => `<tr><td style="color:var(--muted)">${i ? '' : esc(title)}</td><td>${esc(k)}</td><td>${esc(o[k].trades)}</td><td>${bp(o[k].mean_bp)}</td><td>${num(o[k].win_rate) ? Math.round(o[k].win_rate * 100) + '%' : '—'}</td><td>${bp(o[k].total_bp)}</td></tr>`).join('');
+  set('ag-setup', B.share_trades ? `<div class="card" style="padding:6px 10px"><table><tr><th>SPLIT BY</th><th>GROUP</th><th>TRADES</th><th>MEAN</th><th>WON</th><th>TOTAL</th></tr>${grp('Fund', B.by_fund)}${grp('Side', B.by_side)}${grp('Time of day', B.by_time_of_entry)}${grp('Holding time', B.by_holding_time)}${grp('Opened by', B.by_who_opened)}</table></div>
+    <div style="font-size:10px;color:var(--muted);margin-top:4px">${num(B.measured_cost_bp_per_round_trip) ? `Its fills have cost ${(+B.measured_cost_bp_per_round_trip).toFixed(1)} bp a round trip against decision prices (the score assumes ${esc(R.costBp)}).` : ''} Small groups prove little.</div>` : none('No closed share trade yet.'));
 
   // day by day
   const days = (d.days || []).slice().reverse();
