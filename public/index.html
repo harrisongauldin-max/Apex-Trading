@@ -827,7 +827,7 @@ input[type=text]:focus{border-color:var(--blue)}
   <div id="ag-plan"></div>
   <div class="section-title">Today's trades</div>
   <div id="ag-trades"></div>
-  <div class="section-title">Its decisions today — newest first</div>
+  <div class="section-title">Its decisions today — newest first (blue: the fast model; gold: a trigger order; orange: not done)</div>
   <div id="ag-log" style="max-height:340px;overflow-y:auto"></div>
   <div class="section-title">Day by day</div>
   <div id="ag-days" style="overflow-x:auto"></div>
@@ -3713,12 +3713,13 @@ function renderAgent(d) {
   else st += pill('pill-green', 'running');
   if (live && day.thrift) st += pill('pill-orange', "today's budget share used: cheaper model");
   if (live && day.fallback) st += pill('pill-orange', 'decision model refused: using ' + (M.fallback || 'the fallback'));
+  if (live && day.fast && day.fast.off) st += pill('pill-orange', 'fast model off today: ' + day.fast.off);
   set('ag-head', `<div style="font-size:11px;font-weight:700;letter-spacing:1px;color:var(--blue);margin-bottom:6px">AGENT SLEEVE — A MODEL DECIDES, CODE SIZES AND ENFORCES THE LIMITS</div>
     <div style="margin-bottom:8px">${st}</div>
     <div style="font-size:12px;color:var(--text);line-height:1.6">
-      <b>Shares:</b> one position at a time, ${Math.round((T.sharePct || 0) * 100)}% of the account, long or short, in ${(T.funds || []).map(esc).join(', ')}.
+      <b>Shares:</b> one position per fund, several at once, long or short, in ${(T.funds || []).map(esc).join(', ')}. Together they share ${Math.round((T.sharePct || 0) * 100)}% of the account${T.ordersPerDay ? `; at most ${esc(T.ordersPerDay)} orders a day` : ''}.
       ${(T.optionsOn || []).length ? `<b>Options:</b> one contract at a time on ${T.optionsOn.map(esc).join(' or ')}${T.optionEntriesPerDay ? `, at most ${esc(T.optionEntriesPerDay)} entries a day` : ''}; closed by 3:45 pm ET.` : ''}
-      Decides every 5 minutes on <b>${esc(M.decide)}</b> (${esc(M.effort)} effort); the plan and the review come from <b>${esc(M.plan)}</b>.
+      Decides every 5 minutes on <b>${esc(M.decide)}</b> (${esc(M.effort)} effort)${M.fast ? `; <b>${esc(M.fast)}</b> can act every minute in between, following its guidance` : ''}; its trigger orders fire from code within about 15 seconds. The plan and the review come from <b>${esc(M.plan)}</b>.
     </div>`);
 
   // tiles
@@ -3737,16 +3738,19 @@ function renderAgent(d) {
   if (!live) set('ag-now', none(day ? `Last session: ${day.day}.` : 'No session recorded yet.'));
   else {
     const rows = [], asOf = day.lastDecisionAt ? new Date(day.lastDecisionAt).toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' }) + ' ET' : null;
-    const p = day.position, o = day.option, a = day.alarm;
-    rows.push(p ? `<tr><td>Shares</td><td><b>${esc(p.side.toUpperCase())} ${esc(p.shares)} ${esc(p.symbol)}</b></td><td>since ${esc(p.since || '—')}</td><td>in at ${px(p.entryFill)}; last ${px(p.lastPrice)}</td><td>${usd(p.openUsd)} · ${bp(p.openBp)}</td></tr>`
-                : `<tr><td>Shares</td><td colspan="4" style="color:var(--muted)">flat</td></tr>`);
+    const ps = day.positions || [], o = day.option, a = day.alarm, tg = day.triggers || [];
+    if (ps.length) ps.forEach(p => rows.push(`<tr><td>Shares</td><td><b>${esc(p.side.toUpperCase())} ${esc(p.shares)} ${esc(p.symbol)}</b>${num(p.budgetPct) ? ` <span style="color:var(--muted)">${esc(p.budgetPct)}% of its budget</span>` : ''}</td><td>since ${esc(p.since || '—')}</td><td>in at ${px(p.entryFill)}; last ${px(p.lastPrice)}</td><td>${usd(p.openUsd)} · ${bp(p.openBp)}</td></tr>`));
+    else rows.push(`<tr><td>Shares</td><td colspan="4" style="color:var(--muted)">flat</td></tr>`);
     rows.push(o ? (o.status === 'pending' ? `<tr><td>Option</td><td colspan="4">${esc(o.underlying)} ${esc(o.type)} — order waiting for the next scan</td></tr>`
                 : `<tr><td>Option</td><td><b>${esc(o.underlying)} ${esc(o.type.toUpperCase())}${o.strike != null ? ' $' + esc(o.strike) : ''}</b>${o.shadow ? ' (shadow)' : ''}</td><td>since ${esc(o.since || '—')}${o.expiry ? '; expires ' + esc(o.expiry) : ''}</td><td>in at ${px(o.premiumIn)}; now ${px(o.premiumNow)}</td><td>${usd(o.openUsd)}${num(o.openPct) ? ` · <span style="color:${+o.openPct > 0 ? 'var(--green)' : +o.openPct < 0 ? 'var(--red)' : 'var(--text)'}">${+o.openPct >= 0 ? '+' : '−'}${Math.abs(+o.openPct).toFixed(1)}%</span>` : ''}</td></tr>`)
                 : `<tr><td>Option</td><td colspan="4" style="color:var(--muted)">none</td></tr>`);
+    tg.forEach(g => rows.push(`<tr><td>Trigger order</td><td colspan="4">if ${esc(g.watch)} trades at or ${g.when === 'above' ? 'above' : 'below'} ${px(g.price)}, go <b>${esc(g.action)} ${esc(g.trade)}</b>${num(g.pct) ? ` with ${esc(g.pct)}% of its budget` : ''} — from code, no model call</td></tr>`));
+    if (!tg.length) rows.push(`<tr><td>Trigger orders</td><td colspan="4" style="color:var(--muted)">none standing</td></tr>`);
     rows.push(a ? `<tr><td>Alarm</td><td colspan="4">wakes early if ${esc(a.symbol)} trades ${[a.above ? 'at or above ' + px(a.above) : '', a.below ? 'at or below ' + px(a.below) : ''].filter(Boolean).join(' or ')}</td></tr>`
                 : `<tr><td>Alarm</td><td colspan="4" style="color:var(--muted)">none set</td></tr>`);
     set('ag-now', `<div class="card" style="padding:6px 10px"><table>${rows.join('')}</table></div>
-      <div style="font-size:10px;color:var(--muted);margin-top:4px">Open results use the prices of its last decision${asOf ? ' (' + esc(asOf) + ')' : ''}, so they can be up to 5 minutes old. Today: ${esc(day.orders)} of ${esc(T.ordersPerDay)} share orders, ${esc(day.optionEntries)} option entr${day.optionEntries === 1 ? 'y' : 'ies'}, ${esc(day.wakes)} of ${esc(T.wakesPerDay)} early wakes.</div>`);
+      <div style="font-size:10px;color:var(--muted);margin-top:4px">Open results use the prices of its last decision${asOf ? ' (' + esc(asOf) + ')' : ''}, so they can be a few minutes old.${num(day.budgetUsedPct) ? ` ${esc(day.budgetUsedPct)}% of its budget is in use.` : ''} Today: ${esc(day.orders)} share order${day.orders === 1 ? '' : 's'}${T.ordersPerDay ? ' of ' + esc(T.ordersPerDay) : ''}, ${esc(day.optionEntries)} option entr${day.optionEntries === 1 ? 'y' : 'ies'}, ${esc((day.fast || {}).acts || 0)} action${((day.fast || {}).acts || 0) === 1 ? '' : 's'} by the fast model (${esc((day.fast || {}).calls || 0)} calls), ${esc(day.triggersFired || 0)} trigger order${(day.triggersFired || 0) === 1 ? '' : 's'} fired, ${esc(day.wakes)} of ${esc(T.wakesPerDay)} early wakes.</div>
+      ${day.guidance ? `<div class="card" style="padding:8px 12px;margin-top:6px;font-size:12px;line-height:1.5"><span style="color:var(--muted);font-size:10px;letter-spacing:1px">ITS STANDING GUIDANCE TO THE FAST MODEL</span><br>${esc(day.guidance)}</div>` : ''}`);
   }
 
   // plan and lesson
@@ -3762,7 +3766,7 @@ function renderAgent(d) {
 
   // decisions
   const log = live ? day.decisions.slice().reverse() : [];
-  set('ag-log', log.length ? `<div class="card" style="padding:6px 10px"><table>${log.map(l => { const bad = /no decision|not done|not opened|not confirmed|missed/.test(l); return `<tr><td style="${bad ? 'color:var(--orange)' : ''}">${esc(l)}</td></tr>`; }).join('')}</table></div>` : none(live ? 'No decision yet today (the first is at 9:40 am ET).' : 'No session yet today.'));
+  set('ag-log', log.length ? `<div class="card" style="padding:6px 10px"><table>${log.map(l => { const bad = /no decision|not done|not opened|not confirmed|missed/.test(l), who = / fast: /.test(l) ? 'color:var(--blue)' : / trigger: /.test(l) ? 'color:var(--gold)' : ''; return `<tr><td style="${bad ? 'color:var(--orange)' : who}">${esc(l)}</td></tr>`; }).join('')}</table></div>` : none(live ? 'No decision yet today (the first is at 9:40 am ET).' : 'No session yet today.'));
 
   // day by day
   const days = (d.days || []).slice().reverse();

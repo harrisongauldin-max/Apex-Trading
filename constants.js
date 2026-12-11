@@ -887,6 +887,11 @@ const AGENT_SLEEVE_NOTIONAL_PCT = 0.10;                // one share position, 10
 // 12/11 (Harrison: "I would like it to be more than just spy shares"): the share position may be in SPY, QQQM, IWM, DIA, TLT or GLD
 // (agentSleeve CFG.UNIVERSE; no other APEX rule may hold SHARES of these). Separately it may hold one long call or put on SPY or QQQ.
 const AGENT_SLEEVE_OPTIONS      = true;                // false = shares only
+// 12/11, later (Harrison: "It needs multiple shares open not just one. Also I don't want 5 mins between each action"): several share
+// positions share the 10%; no cap on share orders; trigger orders fire from code; and a fast model acts every minute between the
+// 5-minute decisions, following the strong model's guidance.
+const AGENT_SLEEVE_FAST         = true;                // false = 5-minute decisions and trigger orders only
+const AGENT_SLEEVE_FAST_MODEL   = "claude-haiku-5-5";  // $0.10 / $0.50 per million tokens (model page, 12/11); about ten cents a day
 const SIP_ENABLED        = true;
 const SIP_MODE           = "live";    // "live" = real paper orders; "shadow" = log + ideal replay only (env SIP_MODE overrides)
 const SIP_SLEEVE_USD     = 25000;     // the paper's starting capital: $1,250 per position, $12.50 risk, <= $5,000 notional each
@@ -1202,7 +1207,7 @@ module.exports = {
   TREND_ROLL_DTE, TREND_COOLDOWN_DAYS, TREND_MODE, TREND_RETIRE_LIVE, TREND_RETIRE_AFTER_ET, TREND_TICKERS, TREND_EXIT_MODE, TREND_CHANDELIER_ATR, TREND_CHANDELIER_CHECK_ET, TREND_MA_FAST, TREND_MA_SLOW, TREND_RSI_MIN, TREND_RSI_MAX, TREND_OVEREXT_ATR, TREND_BREADTH_MIN,
   TREND_CUTOFF_ET, TREND_RISK_BUDGET, TREND_TRAIL_ARM_PCT, TREND_STOP_UNDL_PCT, TREND_STOP_PCT, TREND_ATR_STOP_MULT, TREND_USTOP_FLOOR, TREND_USTOP_CEIL, TREND_STALE_DAYS, TREND_STALE_PEAK, TREND_TRAIL_GIVEBACK_PCT,
   QMOM_ENABLED, QMOM_MODE, QMOM_TICKER, QMOM_NOTIONAL_PCT, QMOM_ALLOW_SHORT,
-  AGENT_SLEEVE_ENABLED, AGENT_SLEEVE_MODE, AGENT_SLEEVE_MODEL, AGENT_SLEEVE_EFFORT, AGENT_SLEEVE_PLAN_MODEL, AGENT_SLEEVE_NOTIONAL_PCT, AGENT_SLEEVE_OPTIONS,
+  AGENT_SLEEVE_ENABLED, AGENT_SLEEVE_MODE, AGENT_SLEEVE_MODEL, AGENT_SLEEVE_EFFORT, AGENT_SLEEVE_PLAN_MODEL, AGENT_SLEEVE_NOTIONAL_PCT, AGENT_SLEEVE_OPTIONS, AGENT_SLEEVE_FAST, AGENT_SLEEVE_FAST_MODEL,
   SIP_ENABLED, SIP_MODE, SIP_SLEEVE_USD, SIP_OPT_BP_RESERVE,
   SIP_EXIT_MODE, SIP_LOCK_AT_R, SIP_LOCK_FLOOR_R, SIP_TRAIL_FROM_R, SIP_TRAIL_R, SIP_HARD_CAP_R, SIP_USE_OTO, SIP_CHASE_LATE, SIP_STOP_BASE, SIP_COST_ENTRY_ATR, SIP_COST_EXIT_ATR, SIP_COST_CLOSE_ATR, SIP_STOP_MODE, SIP_NOISE_MULT,
   EODM_ENABLED, EODM_TICKERS, EODM_ENTRY_START_ET, EODM_ENTRY_END_ET, EODM_EXIT_ET, EODM_REQUIRE_NEG_GAMMA, EODM_HOLD_MIN, EODM_MODE,
