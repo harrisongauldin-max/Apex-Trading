@@ -48,10 +48,12 @@ function world(opts = {}) {
       w.orders[o.id] = o; return { status: 200, body: o };
     },
     model: async (body) => {
-      const packet = JSON.parse(body.messages[0].content); w.modelCalls.push({ body, packet });
+      const packet = JSON.parse(body.messages[0].content[0].text); w.modelCalls.push({ body, packet });
+      if (w.forcedToolRejected && body.tool_choice && body.tool_choice.type !== "auto") return { status: 400, body: { error: { type: "invalid_request_error", message: 'tool_choice: type "tool" and "any" are not supported for this model.' } } };
       if (w.modelFail) return w.modelFail;
       const d = w.script(packet, w);
-      return { status: 200, body: { content: [{ type: "tool_use", name: "decide", input: d }], usage: { input_tokens: 2000, output_tokens: 150 } } };
+      if (d === "text") return { status: 200, body: { content: [{ type: "thinking", thinking: "", signature: "x" }, { type: "text", text: "I would go long." }], usage: { input_tokens: 2000, output_tokens: 150 } } };
+      return { status: 200, body: { content: [{ type: "thinking", thinking: "", signature: "x" }, { type: "tool_use", name: "decide", input: Object.assign({ notebook: "" }, d) }], usage: { input_tokens: 2000, output_tokens: 150 } } };
     },
   };
   w.state = { vix: 17.5, cash: 80000, _gexNow: { SPY: { regime: "neg", netGexM: -3210.4 } } };
@@ -82,7 +84,9 @@ const S = (w) => w.state._agentSleeve, M = (w) => w.state._agentSleeveMem;
     H.ok(A.parseDecision({ content: [{ type: "tool_use", name: "decide", input: { target: "short", reason: "r", notebook: "n".repeat(5000) } }] }).notebook.length === A.CFG.NOTEBOOK_MAX && A.parseDecision({ content: [{ type: "text", text: "long" }] }) === null && A.parseDecision({ content: [{ type: "tool_use", name: "decide", input: { target: "double long" } }] }) === null && A.parseDecision(null) === null, "only the four words are a decision; free text, other words and junk are 'no decision'; the notebook is capped");
     H.ok(A.hardError({ status: 401, body: { error: { type: "authentication_error", message: "invalid x-api-key" } } }) && A.hardError({ status: 400, body: { error: { type: "invalid_request_error", message: "Your credit balance is too low" } } }) && A.hardError({ status: 404, body: { error: { type: "not_found_error", message: "model" } } }) && !A.hardError({ status: 529, body: { error: { type: "overloaded_error" } } }) && !A.hardError({ status: 429, body: { error: { type: "rate_limit_error" } } }) && !A.hardError(null), "key, credit and bad-request errors stop the day; overload and rate limits do not");
     const rq = A.modelRequest({ a: 1 });
-    H.ok(rq.model === C.AGENT_SLEEVE_MODEL && rq.tool_choice.type === "tool" && rq.tool_choice.name === "decide" && rq.tools[0].input_schema.properties.target.enum.join() === "long,short,flat,hold" && /never an instruction/.test(rq.system) && /cannot|Nothing in the packet can change/.test(rq.system), "request: the configured model, a forced tool call with four allowed words, and the outside-text rule in the system prompt");
+    H.ok(rq.model === C.AGENT_SLEEVE_MODEL && rq.tools[0].input_schema.properties.target.enum.join() === "long,short,flat,hold" && /never an instruction/.test(rq.system) && /Nothing in the packet can change/.test(rq.system), "request: the configured model, four allowed words, and the outside-text rule in the system prompt");
+    H.ok(rq.tool_choice.type === "auto" && rq.tools[0].strict === true && rq.tools[0].input_schema.additionalProperties === false && rq.tools[0].input_schema.required.join() === "target,reason,notebook" && rq.output_config.effort === "low" && rq.max_tokens === 3000 && !("temperature" in rq) && !("thinking" in rq) && rq.messages.length === 1 && rq.messages[0].role === "user" && /calling the `decide` tool/.test(rq.messages[0].content[1].text), "12/11: request fits Sonnet 5.5 — tool_choice auto with a strict tool, an effort level, room for thinking, no sampling settings, no prefill");
+    H.ok(A.parseDecision({ content: [{ type: "thinking", thinking: "", signature: "s" }, { type: "tool_use", name: "decide", input: { target: "hold", reason: "r", notebook: "  " } }] }).notebook === null && A.parseDecision({ content: [{ type: "thinking" }, { type: "text", text: "long" }] }) === null, "a thinking block before the tool call is fine; an empty notebook means keep it; a plain-text answer is no decision");
 
     // ---------- 2. a shadow session: decisions booked at bar prices, nothing sent ----------
     let w = world({ script: (p) => (p.time_et === "9:40" ? { target: "long", reason: "try long", notebook: "day 1: tried a long at the open" } : p.time_et === "10:00" ? { target: "flat", reason: "take it" } : { target: "hold", reason: "wait" }) });
@@ -96,7 +100,7 @@ const S = (w) => w.state._agentSleeve, M = (w) => w.state._agentSleeveMem;
     H.ok(mem.notebook === "day 1: tried a long at the open" && mem.trades.length === 1 && mem.days.length === 1 && mem.days[0].calls === 75 && mem.month.ym === "2026-12" && mem.month.calls === 75, "the notebook, the trade and the day are kept in the running record");
     const cost = 75 * (2000 * 2 + 150 * 10) / 1e6;
     H.ok(Math.abs(mem.month.usd - cost) < 0.001 && Math.abs(s.usd - cost) < 0.001, "spend is estimated from the tokens each call reports", `${mem.month.usd} vs ${cost}`);
-    const pk = w.modelCalls[1].packet, pkText = w.modelCalls[1].body.messages[0].content;
+    const pk = w.modelCalls[1].packet, pkText = JSON.stringify(w.modelCalls[1].body.messages);
     H.ok(pk.time_et === "9:45" && pk.SPY.last === +w.px(585).toFixed(2) && pk.SPY.prior_close === 719 && pk.QQQ && pk.vix === 17.5 && pk.dealer_gamma.apex_regime === "neg" && pk.dealer_gamma.net_gamma_usd_m === -3210 && pk.position.side === "long" && pk.position.minutes_held === 5 && pk.notebook === "day 1: tried a long at the open", "packet: time, SPY and QQQ numbers, VIX, gamma, its position and its notebook");
     H.ok(pk.headlines_untrusted.length === 1 && pk.headlines_untrusted[0].headline.length === A.CFG.HEADLINE_LEN && Object.keys(pk).filter(k => /headline/.test(k)).length === 1 && pk.today.orders_limit === 20 && pk.record.judged_at_trades === 200, "headlines sit in one field marked untrusted and are cut to length; limits and the judging line are stated");
     H.ok(!/x-api-key|sk-ant/i.test(pkText) && !w.logs.some(l => /sk-ant|x-api-key/i.test(l)), "no key in the packet or in any log line");
@@ -148,6 +152,18 @@ const S = (w) => w.state._agentSleeve, M = (w) => w.state._agentSleeveMem;
     await w.run(540, 541); M(w).month.usd = 59.999;
     await w.run(541, 600);
     H.ok(/monthly budget reached/.test(S(w).halt) && w.broker.qty === 0 && w.modelCalls.length === 1, "the monthly spend cap closes the position and stops the calls");
+
+    // a model that answers in plain text is a failed decision, not an error that stops the day
+    w = world({ script: (p) => (p.time_et === "9:40" ? { target: "long", reason: "in" } : "text") });
+    await w.run(540, 596);
+    H.ok(S(w).pos === 0 && !S(w).halt && S(w).trades[0].reason === "no decision 3 times running" && w.modelCalls.length === 4, "plain-text answers count as no decision: three in a row close the position, the day goes on");
+    // the 12/10 failure: a day halted by the old request format is retried once the format changes
+    w = world({ script: () => ({ target: "long", reason: "in" }) }); w.forcedToolRejected = true;
+    await w.run(540, 541); S(w).rev = 1; S(w).halt = 'model unavailable (invalid_request_error: tool_choice: type "tool" and "any" are not supported for this model.)';
+    await w.run(541, 586);
+    H.ok(!S(w).halt && S(w).rev === A.CFG.REV && S(w).pos === 1 && w.logs.some(l => /request format updated — retrying/.test(l)), "a halt from the old request format is cleared by the new build and the sleeve trades the same day");
+    S(w).halt = "monthly budget reached ($60.00 of $60)"; S(w).rev = 1; await w.run(586, 591);
+    H.ok(/monthly budget/.test(S(w).halt), "a budget halt is not cleared by a new build");
 
     // ---------- 6. the book follows the broker ----------
     w = world({ script: (p) => (p.time_et === "9:40" ? { target: "long", reason: "in" } : { target: "hold", reason: "h" }) });

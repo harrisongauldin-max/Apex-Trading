@@ -875,7 +875,8 @@ const QMOM_ALLOW_SHORT   = true;
 // which stays off. Paid for by the Max plan's monthly API credit; the sleeve stops itself at an estimated $60 a month.
 const AGENT_SLEEVE_ENABLED      = true;
 const AGENT_SLEEVE_MODE         = "live";              // "live" = paper orders; "shadow" = decisions booked at bar prices, no orders
-const AGENT_SLEEVE_MODEL        = "claude-sonnet-5-5"; // about $14 a month at 75 decisions a day (pricing page, 12/10); haiku-5-5 is under $1
+const AGENT_SLEEVE_MODEL        = "claude-sonnet-5-5"; // $2 / $10 per million tokens (pricing page, 12/10). The request in agentSleeve.modelRequest is written for
+                                                       // this model (no forced tool call, effort setting); another model may need a different request.
 const AGENT_SLEEVE_NOTIONAL_PCT = 0.10;                // one position, 10% of account equity (Harrison, 12/10)
 const SIP_ENABLED        = true;
 const SIP_MODE           = "live";    // "live" = real paper orders; "shadow" = log + ideal replay only (env SIP_MODE overrides)
