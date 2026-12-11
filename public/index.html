@@ -172,6 +172,7 @@ input[type=text]:focus{border-color:var(--blue)}
 
 <div class="tabs">
   <div class="tab active" onclick="switchTab('trading')">TRADING</div>
+  <div class="tab" onclick="switchTab('agent')">AGENT</div>
   <div class="tab" onclick="switchTab('analytics')">ANALYTICS</div>
   <div class="tab" onclick="switchTab('theta')">RISK &amp; HEALTH</div>
   <div class="tab" onclick="switchTab('attribution')">ATTRIBUTION</div>
@@ -813,6 +814,26 @@ input[type=text]:focus{border-color:var(--blue)}
 </div>
 
 <!-- ═══════════════ TAX LOG TAB ═══════════════ -->
+
+
+<!-- ═══════════════ AGENT TAB (12/11) ═══════════════ -->
+
+<div id="tab-agent" class="content">
+  <div id="ag-head" class="card" style="margin-bottom:12px;padding:12px 16px"><div class="no-data">Loading the agent sleeve…</div></div>
+  <div id="ag-tiles" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;margin-bottom:4px"></div>
+  <div class="section-title">Holding now</div>
+  <div id="ag-now"></div>
+  <div class="section-title">Its plan for today</div>
+  <div id="ag-plan"></div>
+  <div class="section-title">Today's trades</div>
+  <div id="ag-trades"></div>
+  <div class="section-title">Its decisions today — newest first</div>
+  <div id="ag-log" style="max-height:340px;overflow-y:auto"></div>
+  <div class="section-title">Day by day</div>
+  <div id="ag-days" style="overflow-x:auto"></div>
+  <div class="section-title">Its notebook and lessons</div>
+  <div id="ag-notes"></div>
+</div>
 
 
 <!-- ═══════════════ JOURNAL TAB ═══════════════ -->
@@ -3654,11 +3675,110 @@ function switchTab(name) {
   if (name==='attribution') loadAttribution();
   
   if (name==='journal')     renderJournal();
+  if (name==='agent')       loadAgent();
 }
+
+// ── AGENT TAB (start) ── 12/11 (Harrison): the agent sleeve's live view. Data: GET /api/agent (agentSleeve.dashboard).
+// Everything the model wrote (reasons, plan, notebook, lessons) is escaped before it reaches the page.
+async function loadAgent() {
+  try {
+    const r = await fetch('/api/agent');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    renderAgent(await r.json());
+  } catch (e) {
+    const h = document.getElementById('ag-head');
+    if (h) h.innerHTML = '<div class="no-data">Could not load the agent sleeve (' + String(e && e.message).replace(/[&<>"]/g, '') + ').</div>';
+  }
+}
+function renderAgent(d) {
+  const $ = (id) => document.getElementById(id);
+  const esc = (x) => String(x == null ? '' : x).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const num = (v) => v != null && isFinite(+v);
+  const usd = (v) => !num(v) ? '—' : `<span style="color:${+v > 0 ? 'var(--green)' : +v < 0 ? 'var(--red)' : 'var(--text)'}">${+v >= 0 ? '+' : '−'}$${Math.abs(+v).toFixed(2)}</span>`;
+  const bp = (v) => !num(v) ? '—' : `<span style="color:${+v > 0 ? 'var(--green)' : +v < 0 ? 'var(--red)' : 'var(--text)'}">${+v >= 0 ? '+' : '−'}${Math.abs(+v).toFixed(1)} bp</span>`;
+  const px = (v) => !num(v) ? '—' : '$' + (+v).toFixed(2);
+  const pill = (cls, t) => `<span class="status-pill ${cls}" style="display:inline-block;margin:0 6px 4px 0">${esc(t)}</span>`;
+  const none = (t) => `<div class="no-data">${esc(t)}</div>`;
+  const set = (id, html) => { const el = $(id); if (el) el.innerHTML = html; };
+  const day = d.day, T = d.trades || {}, M = d.models || {}, R = d.record || {}, S = d.spend || {};
+  const live = day && day.isToday;
+
+  // what it is, and whether it is running
+  let st = pill(d.mode === 'live' ? 'pill-green' : 'pill-blue', d.mode === 'live' ? 'LIVE (paper orders)' : 'SHADOW (no orders)');
+  if (!d.enabled) st = pill('pill-red', 'SWITCHED OFF');
+  else if (!day || !live) st += pill('pill-blue', 'no session yet today');
+  else if (day.skip) st += pill('pill-orange', 'not running today: ' + day.skip);
+  else if (day.halt) st += pill('pill-red', 'stopped: ' + day.halt);
+  else if (day.final) st += pill('pill-blue', 'day finished');
+  else st += pill('pill-green', 'running');
+  if (live && day.thrift) st += pill('pill-orange', "today's budget share used: cheaper model");
+  if (live && day.fallback) st += pill('pill-orange', 'decision model refused: using ' + (M.fallback || 'the fallback'));
+  set('ag-head', `<div style="font-size:11px;font-weight:700;letter-spacing:1px;color:var(--blue);margin-bottom:6px">AGENT SLEEVE — A MODEL DECIDES, CODE SIZES AND ENFORCES THE LIMITS</div>
+    <div style="margin-bottom:8px">${st}</div>
+    <div style="font-size:12px;color:var(--text);line-height:1.6">
+      <b>Shares:</b> one position at a time, ${Math.round((T.sharePct || 0) * 100)}% of the account, long or short, in ${(T.funds || []).map(esc).join(', ')}.
+      ${(T.optionsOn || []).length ? `<b>Options:</b> one contract at a time on ${T.optionsOn.map(esc).join(' or ')}${T.optionEntriesPerDay ? `, at most ${esc(T.optionEntriesPerDay)} entries a day` : ''}; closed by 3:45 pm ET.` : ''}
+      Decides every 5 minutes on <b>${esc(M.decide)}</b> (${esc(M.effort)} effort); the plan and the review come from <b>${esc(M.plan)}</b>.
+    </div>`);
+
+  // tiles
+  const tile = (label, big, sub) => `<div class="card" style="padding:12px 14px"><div style="font-size:10px;color:var(--muted);letter-spacing:1px;text-transform:uppercase;margin-bottom:6px">${esc(label)}</div><div class="metric-sm">${big}</div><div style="font-size:11px;color:var(--muted);margin-top:5px;line-height:1.5">${sub}</div></div>`;
+  const todayPnl = live ? (day.sharePnl || 0) + (day.optionPnl || 0) : null;
+  const twin = R.twinPct == null || R.shareTrades < 10 ? null : Math.round(R.twinPct * 100);
+  set('ag-tiles',
+    tile('Closed today', live ? usd(todayPnl) : '—', live ? `shares ${usd(day.sharePnl)} (${bp(day.shareBp)}) · options ${usd(day.optionPnl)}` : 'no session yet today') +
+    tile('Closed, all days', usd((R.sharePnl || 0) + (R.optionPnlAll || 0)), `shares ${usd(R.sharePnl)} · options ${usd(R.optionPnlAll)}`) +
+    tile('Share trades', `${esc(R.shareTrades || 0)} <span style="font-size:11px;color:var(--muted)">of ${esc(R.judgedAt)}</span>`, R.shareTrades ? `${bp(R.meanBp)} a trade at decision prices; ${bp(R.netMeanBp)} after ${esc(R.costBp)} bp cost; ${num(R.winRate) ? Math.round(R.winRate * 100) + '% won' : ''}` : 'no closed share trade yet') +
+    tile('Against coin-flip twins', twin == null ? '—' : `ahead of ${twin}%`, twin == null ? `shown from 10 trades; it must be ahead of ${Math.round((R.passPct || 0) * 100)}% at ${esc(R.judgedAt)} trades` : `needs ${Math.round((R.passPct || 0) * 100)}% at ${esc(R.judgedAt)} trades. No skill sits near 50%.`) +
+    tile('Option trades', `${esc(R.optionTrades || 0)}`, R.optionTrades ? `${usd(R.optionPnl)} · ${esc(R.optionWon)} won · no pass line yet` : 'none closed yet · no pass line yet') +
+    tile('Model spend', `$${(+S.usd || 0).toFixed(2)} <span style="font-size:11px;color:var(--muted)">of $${esc(S.cap)} this month</span>`, live ? `today $${(+day.usd || 0).toFixed(2)}${num(day.allow) ? ` of a $${(+day.allow).toFixed(2)} share` : ''} · ${esc(day.calls)} calls` : `${esc(S.calls || 0)} calls this month`));
+
+  // holding now
+  if (!live) set('ag-now', none(day ? `Last session: ${day.day}.` : 'No session recorded yet.'));
+  else {
+    const rows = [], asOf = day.lastDecisionAt ? new Date(day.lastDecisionAt).toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' }) + ' ET' : null;
+    const p = day.position, o = day.option, a = day.alarm;
+    rows.push(p ? `<tr><td>Shares</td><td><b>${esc(p.side.toUpperCase())} ${esc(p.shares)} ${esc(p.symbol)}</b></td><td>since ${esc(p.since || '—')}</td><td>in at ${px(p.entryFill)}; last ${px(p.lastPrice)}</td><td>${usd(p.openUsd)} · ${bp(p.openBp)}</td></tr>`
+                : `<tr><td>Shares</td><td colspan="4" style="color:var(--muted)">flat</td></tr>`);
+    rows.push(o ? (o.status === 'pending' ? `<tr><td>Option</td><td colspan="4">${esc(o.underlying)} ${esc(o.type)} — order waiting for the next scan</td></tr>`
+                : `<tr><td>Option</td><td><b>${esc(o.underlying)} ${esc(o.type.toUpperCase())}${o.strike != null ? ' $' + esc(o.strike) : ''}</b>${o.shadow ? ' (shadow)' : ''}</td><td>since ${esc(o.since || '—')}${o.expiry ? '; expires ' + esc(o.expiry) : ''}</td><td>in at ${px(o.premiumIn)}; now ${px(o.premiumNow)}</td><td>${usd(o.openUsd)}${num(o.openPct) ? ` · <span style="color:${+o.openPct > 0 ? 'var(--green)' : +o.openPct < 0 ? 'var(--red)' : 'var(--text)'}">${+o.openPct >= 0 ? '+' : '−'}${Math.abs(+o.openPct).toFixed(1)}%</span>` : ''}</td></tr>`)
+                : `<tr><td>Option</td><td colspan="4" style="color:var(--muted)">none</td></tr>`);
+    rows.push(a ? `<tr><td>Alarm</td><td colspan="4">wakes early if ${esc(a.symbol)} trades ${[a.above ? 'at or above ' + px(a.above) : '', a.below ? 'at or below ' + px(a.below) : ''].filter(Boolean).join(' or ')}</td></tr>`
+                : `<tr><td>Alarm</td><td colspan="4" style="color:var(--muted)">none set</td></tr>`);
+    set('ag-now', `<div class="card" style="padding:6px 10px"><table>${rows.join('')}</table></div>
+      <div style="font-size:10px;color:var(--muted);margin-top:4px">Open results use the prices of its last decision${asOf ? ' (' + esc(asOf) + ')' : ''}, so they can be up to 5 minutes old. Today: ${esc(day.orders)} of ${esc(T.ordersPerDay)} share orders, ${esc(day.optionEntries)} option entr${day.optionEntries === 1 ? 'y' : 'ies'}, ${esc(day.wakes)} of ${esc(T.wakesPerDay)} early wakes.</div>`);
+  }
+
+  // plan and lesson
+  set('ag-plan', live && (day.playbook || day.lesson)
+    ? `<div class="card" style="padding:10px 14px;font-size:12px;line-height:1.6">${day.playbook ? `<div style="white-space:pre-wrap">${esc(day.playbook)}</div>` : '<span style="color:var(--muted)">No plan was written today.</span>'}${day.lesson ? `<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)"><span style="color:var(--gold)">Its lesson from today:</span> ${esc(day.lesson)}</div>` : ''}</div>`
+    : none(live ? 'No plan was written today (the plan is made at 9:36 am ET; a session that starts later has none).' : 'No session yet today.'));
+
+  // today's trades
+  let th = '';
+  if (live && day.trades.length) th += `<div class="card" style="padding:6px 10px;margin-bottom:8px;overflow-x:auto"><table><tr><th>FUND</th><th>SIDE</th><th>IN</th><th>OUT</th><th>FILL IN / OUT</th><th>P&amp;L</th><th>AT DECISION PRICES</th><th>WHY IT CLOSED</th></tr>${day.trades.map(t => `<tr><td>${esc(t.symbol)}</td><td>${esc(t.side)} ${esc(t.shares)}</td><td>${esc(t.in)}</td><td>${esc(t.out)}</td><td>${px(t.entryFill)} / ${px(t.exitFill)}</td><td>${usd(t.pnl)}</td><td>${bp(t.bp)}</td><td>${esc(t.reason)}${t.est ? ' (estimated)' : ''}</td></tr>`).join('')}</table></div>`;
+  if (live && day.optionTrades.length) th += `<div class="card" style="padding:6px 10px;overflow-x:auto"><table><tr><th>OPTION</th><th>IN</th><th>OUT</th><th>PREMIUM IN / OUT</th><th>P&amp;L</th><th>UNDERLYING, ITS WAY</th><th>WHY IT CLOSED</th></tr>${day.optionTrades.map(t => `<tr><td>${esc(t.underlying)} ${esc(t.type)}${t.strike != null ? ' $' + esc(t.strike) : ''}${t.expiry ? ' ' + esc(t.expiry) : ''}${t.shadow ? ' (shadow)' : ''}</td><td>${esc(t.in || '—')}</td><td>${esc(t.out || '—')}</td><td>${px(t.premiumIn)} / ${px(t.premiumOut)}</td><td>${usd(t.pnl)}</td><td>${bp(t.underlyingBp)}</td><td>${esc(t.reason)}</td></tr>`).join('')}</table></div>`;
+  set('ag-trades', th || none(live ? 'No closed trade yet today.' : 'No session yet today.'));
+
+  // decisions
+  const log = live ? day.decisions.slice().reverse() : [];
+  set('ag-log', log.length ? `<div class="card" style="padding:6px 10px"><table>${log.map(l => { const bad = /no decision|not done|not opened|not confirmed|missed/.test(l); return `<tr><td style="${bad ? 'color:var(--orange)' : ''}">${esc(l)}</td></tr>`; }).join('')}</table></div>` : none(live ? 'No decision yet today (the first is at 9:40 am ET).' : 'No session yet today.'));
+
+  // day by day
+  const days = (d.days || []).slice().reverse();
+  set('ag-days', days.length ? `<div class="card" style="padding:6px 10px"><table><tr><th>DAY</th><th>SHARE TRADES</th><th>SHARE P&amp;L</th><th>AT DECISION PRICES</th><th>OPTION TRADES</th><th>OPTION P&amp;L</th><th>MODEL CALLS</th><th>MODEL COST</th><th>NOTE</th></tr>${days.map(x => `<tr><td>${esc(x.day)}</td><td>${esc(x.trades)}</td><td>${usd(x.pnl)}</td><td>${bp(x.bp)}</td><td>${esc(x.optionTrades)}</td><td>${usd(x.optionPnl)}</td><td>${esc(x.calls)}</td><td>$${(+x.usd || 0).toFixed(2)}</td><td>${esc([x.mode === 'shadow' ? 'shadow' : '', x.halt ? 'stopped: ' + x.halt : '', x.thrift ? 'cheaper model part of the day' : ''].filter(Boolean).join('; '))}</td></tr>`).join('')}</table></div>` : none('No finished day yet. A day is added here after its close.'));
+
+  // notebook and lessons
+  const ls = (d.lessons || []).slice().reverse();
+  set('ag-notes', `<div class="card" style="padding:10px 14px;font-size:12px;line-height:1.6"><div style="color:var(--muted);font-size:10px;letter-spacing:1px;margin-bottom:4px">NOTEBOOK (IT REWRITES THIS ITSELF)</div><div style="white-space:pre-wrap">${d.notebook ? esc(d.notebook) : '<span style="color:var(--muted)">Empty so far.</span>'}</div>${ls.length ? `<div style="color:var(--muted);font-size:10px;letter-spacing:1px;margin:10px 0 4px">LESSONS FROM ITS DAILY REVIEWS</div>${ls.map(x => `<div><span style="color:var(--muted)">${esc(x.day)}</span> ${esc(x.lesson)}</div>`).join('')}` : ''}</div>`);
+}
+// ── AGENT TAB (end) ──
+
 
 // ── Init ──────────────────────────────────────────────────────────────────
 fetchState();
 setInterval(fetchState, 10000); // refresh every 10 seconds
+setInterval(() => { const t = document.getElementById('tab-agent'); if (t && t.classList.contains('active')) loadAgent(); }, 15000);   // 12/11: the AGENT tab refreshes while it is open
 
 // 10/6: MARKET STATE panel — polls /api/market-state every 20 s. Every field is optional; missing data shows "--".
 const _ms$ = (id) => document.getElementById(id);

@@ -999,6 +999,53 @@ async function flattenAll(state, log, reason = "flatten") {
   return n;
 }
 
+// ───────────────────────── dashboard ─────────────────────────
+// 12/11 (Harrison: "lets create an agent tab"): everything the dashboard's AGENT tab shows, for GET /api/agent. Read-only: it
+// changes nothing in state. Open results use the prices of the agent's last decision (up to 5 minutes old), and say so.
+let _dashSc = { key: "", sc: null };
+function dashboard(state, now = Date.now()) {
+  const s = (state && state._agentSleeve) || null, mem = (state && state._agentSleeveMem) || {};
+  // a day's trades reach the running record when the day is finalised (after 4:01 pm ET); until then they are added here, so
+  // the counts on the tab move as trades close
+  const unfiled = !!(s && !s.final && !(mem.days || []).some(x => x.day === s.day));
+  const allTrades = (mem.trades || []).concat(unfiled ? (s.trades || []).map(t => ({ day: s.day, sym: t.sym, dir: t.dir, refBp: t.refBp, retBp: t.retBp })) : []);
+  const key = `${allTrades.length}|${(allTrades[allTrades.length - 1] || {}).day || ""}`;
+  if (_dashSc.key !== key || !_dashSc.sc) _dashSc = { key, sc: scorecard({ trades: allTrades }) };   // the twin draw is the only costly part; redo it only when a trade is added
+  const sc = _dashSc.sc, optAll = (mem.optTrades || []).concat(unfiled ? (s.optTrades || []) : []).filter(t => t.pnl != null), today = etParts(now).day, sum = (a, f) => +a.reduce((x, t) => x + (+f(t) || 0), 0).toFixed(2);
+  let day = null;
+  if (s) {
+    const held = symOf(s), last = s.lastPx && s.lastPx[held], ref = s.entryRef || s.entryPx, op = optHeld(state), o = s.opt;
+    day = { day: s.day, isToday: s.day === today, mode: s.mode, skip: s.skip || null, halt: s.halt || null, thrift: !!s.thrift, fallback: !!s.decideAlt, planFromFallback: !!s.planAlt, closed: !!s.closed, final: !!s.final,
+      position: s.pos ? { side: dirWord(s.pos), symbol: held, shares: s.qty, entryFill: r2(s.entryPx), entryDecision: r2(ref), since: s.entryM != null ? hhmm(s.entryM) : null, lastPrice: r2(last),
+                          openBp: last > 0 && ref > 0 ? r2(s.pos * (last / ref - 1) * 1e4) : null, openUsd: last > 0 && s.entryPx > 0 ? r2(s.pos * (last - s.entryPx) * s.qty) : null } : null,
+      option: o ? { status: o.status, shadow: !!o.shadow, underlying: o.und, type: o.type, since: o.m != null ? hhmm(o.m) : null, strike: op ? op.strike : (o.strike != null ? o.strike : null), expiry: op ? op.expDate || null : o.exp || null,
+                    premiumIn: r2(op ? op.premium : o.premium), premiumNow: r2(op && op.currentPrice), openPct: op && op.premium > 0 && op.currentPrice > 0 ? r2((op.currentPrice / op.premium - 1) * 100) : null,
+                    openUsd: op && op.premium > 0 && op.currentPrice > 0 ? r2((op.currentPrice - op.premium) * 100 * (op.contracts || 1)) : null } : null,
+      alarm: s.wake ? { symbol: s.wake.sym || CFG.TICKER, above: s.wake.above || null, below: s.wake.below || null } : null,
+      lastDecisionAt: s.lastCallAt || null, playbook: s.playbook || "", lesson: s.lesson || null,
+      sharePnl: sum(s.trades || [], t => t.pnl), shareBp: sum((s.trades || []).filter(t => t.refBp != null), t => t.refBp), optionPnl: sum(s.optTrades || [], t => t.pnl),
+      orders: s.changes || 0, wakes: s.wakes || 0, optionEntries: s.optChanges || 0, calls: s.calls || 0, usd: +(+s.usd || 0).toFixed(2), allow: s.allow != null ? +(+s.allow).toFixed(2) : null,
+      byModel: Object.entries(s.byModel || {}).map(([model, v]) => ({ model, calls: v.calls, usd: +(+v.usd).toFixed(2) })),
+      trades: (s.trades || []).map(t => ({ symbol: t.sym || CFG.TICKER, side: dirWord(t.dir), shares: t.qty, in: hhmm(t.entryM), out: hhmm(t.exitM), entryFill: r2(t.entryPx), exitFill: r2(t.exitPx), pnl: t.pnl, bp: t.refBp, reason: t.reason || "", est: !!t.est })),
+      optionTrades: (s.optTrades || []).map(t => ({ underlying: t.und, type: t.type, strike: t.strike, expiry: t.exp, in: t.entryM != null ? hhmm(t.entryM) : null, out: t.exitM != null ? hhmm(t.exitM) : null, premiumIn: t.premIn, premiumOut: t.premOut, pnl: t.pnl, pct: t.pct, underlyingBp: t.dirBp, reason: t.reason || "", shadow: !!t.shadow })),
+      decisions: (s.log || []).slice(-80) };
+  }
+  const days = (mem.days || []).slice(-60).map(d => ({ day: d.day, mode: d.mode, trades: d.trades || 0, pnl: +d.pnl || 0, bp: d.refBp == null ? null : d.refBp, optionTrades: d.optTrades || 0, optionPnl: +d.optPnl || 0, orders: d.orders || 0, wakes: d.wakes || 0, calls: d.calls || 0, usd: +(+d.usd || 0).toFixed(2), halt: d.halt || null, thrift: !!d.thrift }));
+  const open = unfiled;                                                                  // today is not in the day list until it is finalised
+  return {
+    enabled: CFG.ENABLED, mode: CFG.MODE, asOf: now, today,
+    trades: { funds: CFG.UNIVERSE, fundNotes: CFG.FUND_NOTE, sharePct: CFG.NOTIONAL_PCT, optionsOn: CFG.OPT_ENABLED ? CFG.OPT_ON : [], ordersPerDay: CFG.MAX_CHANGES, optionEntriesPerDay: CFG.OPT_MAX_ENTRIES > 0 ? CFG.OPT_MAX_ENTRIES : null, wakesPerDay: CFG.MAX_WAKES },
+    models: { decide: CFG.MODEL, effort: CFG.EFFORT, plan: CFG.PLAN_MODEL, fallback: CFG.FALLBACK_MODEL },
+    day,
+    record: { shareTrades: sc.n, judgedAt: CFG.REVIEW_TRADES, meanBp: r2(sc.meanBp), netMeanBp: r2(sc.netMeanBp), costBp: 2 * CFG.COST_BP, winRate: sc.win == null ? null : +(+sc.win).toFixed(3), twinPct: sc.n ? +(+sc.twinPct).toFixed(3) : null, passPct: CFG.PASS_PCTL, verdict: sc.verdict,
+              optionTrades: optAll.length, optionPnl: sum(optAll, t => t.pnl), optionWon: optAll.filter(t => t.pnl > 0).length,
+              sharePnl: +(sum(mem.days || [], d => d.pnl) + (open ? day.sharePnl : 0)).toFixed(2), optionPnlAll: +(sum(mem.days || [], d => d.optPnl) + (open ? day.optionPnl : 0)).toFixed(2) },
+    days,
+    spend: { month: (mem.month && mem.month.ym) || null, usd: +(+((mem.month || {}).usd) || 0).toFixed(2), calls: (mem.month || {}).calls || 0, cap: CFG.MONTH_USD_CAP },
+    notebook: mem.notebook || "", lessons: (mem.lessons || []).slice(-6),
+  };
+}
+
 // ───────────────────────── EOD ─────────────────────────
 function eodCSV(s) {
   if (!s || !s.trades || !s.trades.length) return "";
@@ -1034,6 +1081,6 @@ function eodSection(s, mem) {
   return h;
 }
 
-module.exports = { CFG, CHECKS, SYSTEM, TOOL, TOOLS, parsePlan, parseReview, accountError, optionEntry, recordOption, pickOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodSection, scorecard, twinShare,
+module.exports = { CFG, CHECKS, SYSTEM, TOOL, TOOLS, dashboard, parsePlan, parseReview, accountError, optionEntry, recordOption, pickOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodSection, scorecard, twinShare,
   buildDay, barAt, buildPacket, modelRequest, parseDecision, hardError, plan, etParts, freshDay, memOf, summarize,
-  _setIO: (x) => { _io = x; }, _reset: () => { _busy = false; _news = { at: 0, list: [] }; _lastPoll = 0; _optBusy = null; } };
+  _setIO: (x) => { _io = x; }, _reset: () => { _busy = false; _news = { at: 0, list: [] }; _lastPoll = 0; _optBusy = null; _dashSc = { key: "", sc: null }; } };

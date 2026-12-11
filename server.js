@@ -978,6 +978,11 @@ app.get("/api/sip/replay", async (req, res) => {   // 11/03: today's sleeve cand
   catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+app.get("/api/agent", (req, res) => {   // 12/11 (Harrison): the agent sleeve's day, record and notebook for the dashboard's AGENT tab. Read-only.
+  try { res.json(require('./agentSleeve').dashboard(state)); }
+  catch (e) { res.status(500).json({ error: String(e && e.message) }); }
+});
+
 app.get("/api/sip", (req, res) => {   // 11/02: today's stocks-in-play sleeve (candidates, orders, fills, summary)
   const SIPm = require('./stocksInPlay');
   let history = null; try { history = SIPm.historyTable(state); } catch (_) {}
