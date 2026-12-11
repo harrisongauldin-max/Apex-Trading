@@ -402,9 +402,12 @@ async function sendEmail(type) {
         if (_qmCsv && _qmCsv.split("\n").length > 1) attachments.push({ filename: `argo-qqqmomentum-${(_eodSnap.qmom && _eodSnap.qmom.day) || "day"}.csv`, content: Buffer.from(_qmCsv, "utf8").toString("base64") });
       } catch (_qmErr) { /* best-effort — never block the email */ }
       // ── 12/10: AGENT SLEEVE CSV — one row per trade: fills beside the bar prices its decisions were made at ──
+      // 12/11 (Harrison: "we need good EOD data from the agent"): also its option trades, every decision as a row (prices,
+      // holdings, action, reason, cost of the call) and the whole day as one JSON file. Each file on its own: one failing never drops the rest.
       try {
-        const _agCsv = require('./agentSleeve').eodCSV(_eodSnap.agentSleeve);
-        if (_agCsv && _agCsv.split("\n").length > 1) attachments.push({ filename: `argo-agentsleeve-${(_eodSnap.agentSleeve && _eodSnap.agentSleeve.day) || "day"}.csv`, content: Buffer.from(_agCsv, "utf8").toString("base64") });
+        for (const _f of require('./agentSleeve').eodFiles(_eodSnap.agentSleeve, _eodSnap.agentSleeveMem)) {
+          try { attachments.push({ filename: _f.filename, content: Buffer.from(_f.text, "utf8").toString("base64") }); } catch (_agErr1) { /* this file only */ }
+        }
       } catch (_agErr) { /* best-effort — never block the email */ }
 
       // ── 11/02: STOCKS-IN-PLAY CSV — one row per candidate: live fill/exit AND the paper's ideal replay ──

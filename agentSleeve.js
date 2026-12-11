@@ -694,7 +694,7 @@ function scorecard(mem) {
 const DAY_DEFAULTS = () => ({ playbook: "", planDone: false, planTries: 0, reviewDone: false, reviewTries: 0, lesson: null, wake: null, wakes: 0, lastCallAt: 0,
   thrift: false, allow: null, ctx: null, byModel: {}, planAlt: false, decideAlt: false, dayType: null,
   sym: null, obook: [], oseq: 0, oflight: [], opend: null, optTrades: [], optChanges: 0, lastPx: null,
-  trig: [], trigSeq: 0, trigFired: 0, guidance: "", eq: null, lastStrongAt: 0, fastM: 0, fastCalls: 0, fastActs: 0, fastFails: 0, fastOff: null });
+  trig: [], trigSeq: 0, trigFired: 0, guidance: "", decs: [], went: null, eq: null, lastStrongAt: 0, fastM: 0, fastCalls: 0, fastActs: 0, fastFails: 0, fastOff: null });
 function freshDay(day) {
   return Object.assign({ day, mode: CFG.MODE, model: CFG.MODEL, rev: CFG.REV, skip: null, halt: null, book: {}, pos: 0, qty: 0, entryPx: null, entryRef: null, entryM: null,
            trades: [], log: [], done: {}, changes: 0, calls: 0, fails: 0, tokIn: 0, tokOut: 0, usd: 0, closed: false, final: false, outTry: 0 }, DAY_DEFAULTS());
@@ -930,14 +930,17 @@ const gammaOf = (state) => {
 async function callModel(kind, packet, s, mem, now, over = {}) {
   const rq = modelRequest(packet, kind, over);
   s.calls++; mem.month.calls++; s.lastCallAt = now;
-  let resp = null;
+  let resp = null; const t0 = Date.now(), meta = { tin: null, tout: null, usd: null, ms: null };
   try { resp = await io().model(rq, KIND[kind].timeout()); } catch (e) { resp = null; }
+  meta.ms = Date.now() - t0;
   if (ok2(resp)) {
     const u = (resp.body && resp.body.usage) || {}, tin = +u.input_tokens || 0, tout = +u.output_tokens || 0, cost = usd(rq.model, tin, tout);
     s.tokIn += tin; s.tokOut += tout; s.usd = +(s.usd + cost).toFixed(4); mem.month.usd = +(mem.month.usd + cost).toFixed(4);
     const bm = s.byModel[rq.model] || (s.byModel[rq.model] = { calls: 0, usd: 0 }); bm.calls++; bm.usd = +(bm.usd + cost).toFixed(4);
+    bm.tin = (bm.tin || 0) + tin; bm.tout = (bm.tout || 0) + tout;
+    Object.assign(meta, { tin, tout, usd: +cost.toFixed(5) });
   }
-  return { resp, model: rq.model };
+  return { resp, model: rq.model, meta };
 }
 function noteHardError(s, resp, log) {
   const hard = hardError(resp);
@@ -1002,6 +1005,7 @@ async function runReview(s, now, state, log) {
     fundsWent = CFG.UNIVERSE.map(k => { const x = days[k]; return x && x.bars.length ? { symbol: k, open_to_close_pct: pct(x.bars[x.bars.length - 1].c, x.open) } : { symbol: k, open_to_close_pct: null }; });
   } catch (_) {}
   const sc = scorecard(mem), c1 = (s.ctx && s.ctx[CFG.TICKER]) || {};
+  if (went || fundsWent.length) s.went = { [CFG.TICKER]: went || null, funds_open_to_close_pct: Object.fromEntries((fundsWent || []).map(x => [x.symbol, x.open_to_close_pct])) };
   const packet = { day: s.day, day_type_you_called: s.dayType || null, how_the_day_went: went, funds_open_to_close: fundsWent, playbook: s.playbook || "", [CFG.TICKER]: { prior_close: r2(c1.prevClose), closes_5min_today: closes },
     pace: { closed_share_trades: s.trades.length, expected: CFG.TRADES_PER_DAY, actions_by_fast_model: s.fastActs || 0, trigger_orders_fired: s.trigFired || 0 },
     record_by_setup: breakdown(allTrades(s, mem)), today_by_setup: breakdown(todayTrades(s)),
@@ -1234,6 +1238,25 @@ async function closeAll(s, m, px, reason, state, log, deps) {
   return !held(s).length && !obookOf(s).some(p => !p.gaveUp);
 }
 
+// ───────────────────────── the day's record, row by row (12/11, Harrison: "we need good EOD data from the agent") ─────────────────────────
+// s.log is a line of text per decision, written for the model and the dashboard. s.decs is the same day as data, for the
+// end-of-day files: who acted, on which model, what it held and what every symbol traded at when it decided, what it did
+// and why, and what the call cost. Nothing reads it back into a decision.
+const PX_COLS = () => [...CFG.UNIVERSE, CFG.CONTEXT];
+function snapBefore(s, px) {
+  const bk = peekBook(s), ks = Object.keys(bk);
+  let open = 0, any = false;
+  for (const k of ks) { const p = bk[k], last = px && px[k]; if (last > 0 && p.entryPx > 0) { open += p.dir * (last - p.entryPx) * p.qty; any = true; } }
+  return { pos: ks.map(k => `${k}:${bk[k].dir * bk[k].qty}`).join(" "), opt: (s.obook || []).map(p => `#${p.id} ${p.und} ${p.kind}`).join("; "),
+           used: s.eq > 0 ? Math.round(ks.reduce((a, k) => a + bk[k].qty * bk[k].entryPx, 0) / (CFG.NOTIONAL_PCT * s.eq) * 100) : null, open: any ? r2(open) : null };
+}
+function note(s, r) {
+  if (!Array.isArray(s.decs)) s.decs = [];
+  const px = {}; for (const k of PX_COLS()) if (r.px && r.px[k] > 0) px[k] = r2(r.px[k]);
+  s.decs.push(Object.assign({}, r, { px, why: r.why ? clip(r.why, 500) : "" }));
+  if (s.decs.length > 600) s.decs.shift();
+}
+
 // ───────────────────────── one decision (the strong model, every 5 minutes and on an alarm) ─────────────────────────
 // m: the minute the decision belongs to (a bar's closing minute, or the minute of an early wake). px: { SYM: price } the
 // decision is made at (bar closes, or last trades when an alarm fired). -> true when finished; false = try again on the next tick
@@ -1254,7 +1277,8 @@ async function runDecision(s, m, px, days, now, state, log, wokenBy, deps) {
   const kept = wokenBy ? null : s.wake;                               // an alarm that has just fired is spent
   s.wake = null;                                                      // alarms last until the next decision
   const cheap = s.thrift || s.decideAlt;
-  const { resp, model } = await callModel("decide", packet, s, mem, now, cheap ? { model: CFG.FALLBACK_MODEL, effort: CFG.FALLBACK_EFFORT } : {});
+  const before = snapBefore(s, px), whoD = wokenBy ? "alarm (strong model)" : "strong model";
+  const { resp, model, meta } = await callModel("decide", packet, s, mem, now, cheap ? { model: CFG.FALLBACK_MODEL, effort: CFG.FALLBACK_EFFORT } : {});
   const dec = ok2(resp) ? parseDecision(resp.body) : null;
   if (!dec && !cheap && hardError(resp) && !accountError(resp) && CFG.FALLBACK_MODEL !== CFG.MODEL) {
     s.decideAlt = true; s.wake = kept;
@@ -1267,10 +1291,12 @@ async function runDecision(s, m, px, days, now, state, log, wokenBy, deps) {
     if (!hard) log("warn", `[AGENT-SLEEVE] ${hhmm(m)} no decision from ${model} (${resp ? "HTTP " + resp.status : "no answer"}; ${s.fails} in a row)${open && s.fails >= CFG.SILENT_AFTER ? " — closing the position" : open ? " — holding" : ""}`);
     if (open && (hard || s.fails >= CFG.SILENT_AFTER)) await closeAll(s, m, px, hard ? "model unavailable" : `no decision ${s.fails} times running`, state, log, deps);
     s.log.push(`${hhmm(m)} no decision`);
+    note(s, Object.assign({ m, who: whoD, model, px, act: "no decision", err: resp ? `HTTP ${resp.status}${ok2(resp) ? " (answer not usable)" : ""}` : "no answer" }, before, meta));
     return true;
   }
   s.fails = 0;
   if (dec.notebook != null) mem.notebook = dec.notebook;
+  const guidWas = s.guidance || "";
   s.guidance = dec.guidance || "";
   // shares
   const orders = dec.flatAll ? held(s).map(k => ({ symbol: k, target: "flat", pct: 100 })) : dec.orders;
@@ -1291,6 +1317,9 @@ async function runDecision(s, m, px, days, now, state, log, wokenBy, deps) {
   if ((up || dn) && m < CFG.LAST) s.wake = { sym: dec.wakeSym, above: up, below: dn, setM: m };
   const line = `${hhmm(m)}${wokenBy ? " (woken: " + wokenBy + ")" : ""} ${done.note || "hold"}${optNote}${trig.length ? ` [${trig.length} trigger order${trig.length > 1 ? "s" : ""}: ${trig.map(t => `${t.watch} ${t.when} ${t.price} → ${t.action} ${t.trade}`).join(", ")}]` : ""}${dropped ? ` (${dropped} trigger order${dropped > 1 ? "s" : ""} dropped: already true or no price)` : ""}${s.wake ? ` [wake ${s.wake.sym} ${s.wake.below || "–"} / ${s.wake.above || "–"}]` : ""}: ${dec.reason}`;
   s.log.push(clip(line, 320)); if (s.log.length > 220) s.log.shift();
+  note(s, Object.assign({ m, who: whoD, model, px, act: (done.note || "hold") + optNote, why: dec.reason, woke: wokenBy || undefined,
+    trig: trig.length ? trig.map(t => `${t.watch} ${t.when} ${t.price} -> ${t.action} ${t.trade}${t.action === "flat" ? "" : " " + t.pct + "%"}`).join("; ") : undefined,
+    wake: s.wake ? `${s.wake.sym} below ${s.wake.below || "-"} / above ${s.wake.above || "-"}` : undefined, guid: s.guidance !== guidWas ? s.guidance : undefined }, before, meta));
   if (!done.acted) log("scan", `[AGENT-SLEEVE] ${line}`);
   budgetCheck(s, mem, log);
   if (s.halt) await closeAll(s, m, px, "monthly budget", state, log, deps);
@@ -1319,7 +1348,8 @@ async function runFast(s, m, now, state, log, deps) {
   if (!s.ctx) { try { s.ctx = await dailyContext(s.day); } catch (_) { s.ctx = {}; } }
   if (!(s.eq > 0)) s.eq = await equityNow(state);
   const packet = buildFastPacket({ m, px, mins, days: _days5.days, ctx: s.ctx, s, state });
-  const { resp, model } = await callModel("fast", packet, s, mem, now);
+  const before = snapBefore(s, px);
+  const { resp, model, meta } = await callModel("fast", packet, s, mem, now);
   s.fastCalls = (s.fastCalls || 0) + 1;
   const act = ok2(resp) ? parseAct(resp.body) : null;
   if (!act) {
@@ -1338,6 +1368,7 @@ async function runFast(s, m, now, state, log, deps) {
   s.fastActs = (s.fastActs || 0) + 1;
   const line = `${hhmm(m)} fast: ${done.note || "hold"}${optNote}${cancelled ? ` (cancelled ${cancelled} trigger order${cancelled > 1 ? "s" : ""})` : ""}: ${act.reason}`;
   s.log.push(clip(line, 260)); if (s.log.length > 220) s.log.shift();
+  note(s, Object.assign({ m, who: "fast model", model, px, act: (done.note || "hold") + optNote + (cancelled ? ` (cancelled ${cancelled} trigger order${cancelled > 1 ? "s" : ""})` : ""), why: act.reason }, before, meta));
   if (!done.acted) log("scan", `[AGENT-SLEEVE] ${line}`);
   budgetCheck(s, mem, log);
   if (s.halt) await closeAll(s, m, px, "monthly budget", state, log, deps);
@@ -1364,7 +1395,9 @@ async function watch(s, p, now, state, log, deps) {
     if ((await syncBook(s, px, mm, log)) !== "wait") {                // never act on a book that cannot be checked; the trigger stays and is tried at the next read
       for (const t of hits) {
         s.trig = s.trig.filter(x => x.id !== t.id); s.trigFired = (s.trigFired || 0) + 1;
+        const before = snapBefore(s, px);
         const r = await applyOrders(s, [{ symbol: t.trade, target: t.action, pct: t.pct }], mm, px, state, log, "t" + t.id);
+        note(s, Object.assign({ m: +(+p.min).toFixed(2), who: "trigger order", model: null, px, act: r.note || `${t.action} ${t.trade} (nothing to do)`, why: `${t.watch} traded ${live[t.watch].toFixed(2)} (set ${hhmm(t.setM)}: ${t.when} ${t.price})` }, before));
         const line = `${hhmm(p.min)} trigger: ${t.watch} traded ${live[t.watch].toFixed(2)} (${t.when} ${t.price}) → ${r.note || `${t.action} ${t.trade} (nothing to do)`}`;
         s.log.push(clip(line, 220)); if (s.log.length > 220) s.log.shift();
         log("scan", `[AGENT-SLEEVE] ${line}`);
@@ -1502,7 +1535,7 @@ async function tick(deps) {
     }
     if (m >= CFG.FIRST && m <= CFG.LAST && !s.done[m]) {
       if (into < CFG.GRACE_MIN) return;
-      if (into > CFG.WINDOW_MIN) { s.done[m] = "missed"; s.log.push(`${hhmm(m)} missed`); log("warn", `[AGENT-SLEEVE] ${hhmm(m)} decision missed (no bar or no broker answer within ${CFG.WINDOW_MIN} minutes)`); await save(); return; }
+      if (into > CFG.WINDOW_MIN) { s.done[m] = "missed"; s.log.push(`${hhmm(m)} missed`); note(s, { m, who: "strong model", model: null, act: "missed", err: "no bar or no broker reading in time" }); log("warn", `[AGENT-SLEEVE] ${hhmm(m)} decision missed (no bar or no broker answer within ${CFG.WINDOW_MIN} minutes)`); await save(); return; }
       let finished = false;
       try { finished = await decide(s, m, now, state, log, deps); }
       catch (e) { log("warn", `[AGENT-SLEEVE] ${hhmm(m)}: ${e.message} — trying again`); finished = false; }
@@ -1600,12 +1633,81 @@ function dashboard(state, now = Date.now()) {
 }
 
 // ───────────────────────── EOD ─────────────────────────
+// ───────────────────────── end-of-day files ─────────────────────────
+const csvq = (v) => { if (v == null) return ""; const x = String(v); return /[",\n\r]/.test(x) ? '"' + x.replace(/"/g, '""').replace(/[\r\n]+/g, " ") + '"' : x; };
+const csv = (head, rows) => [head.join(","), ...rows.map(r => r.map(csvq).join(","))].join("\n");
+// what a fill cost against the price the decision was made at, in bp of that price (+ = the fill was worse)
+const slipIn = (t) => (t.entryRef > 0 && t.entryPx > 0 ? r2(t.dir * (t.entryPx / t.entryRef - 1) * 1e4) : null);
+const slipOut = (t) => (t.exitRef > 0 && t.exitPx > 0 ? r2(-t.dir * (t.exitPx / t.exitRef - 1) * 1e4) : null);
+function fillCost(s) {
+  const a = (s.trades || []).filter(t => !t.est).map(slipIn).filter(v => v != null), b = (s.trades || []).filter(t => !t.est).map(slipOut).filter(v => v != null);
+  return { trades: Math.min(a.length, b.length), entry_bp: a.length ? r2(_mean(a)) : null, exit_bp: b.length ? r2(_mean(b)) : null, round_trip_bp: a.length && b.length ? r2(_mean(a) + _mean(b)) : null };
+}
+// one row per closed share trade. The first 17 columns are as they have been since 12/10; new ones are added at the end.
 function eodCSV(s) {
   if (!s || !s.trades || !s.trades.length) return "";
-  const head = "day,mode,model,side,shares,entryET,exitET,entryFill,exitFill,entryBar,exitBar,pnl,fillBp,barBp,reason,estimated,symbol";
-  const rows = s.trades.map(t => [s.day, s.mode, s.model, dirWord(t.dir), t.qty, hhmm(t.entryM), hhmm(t.exitM), t.entryPx, t.exitPx, t.entryRef, t.exitRef, t.pnl,
-    t.retBp == null ? "" : t.retBp, t.refBp == null ? "" : t.refBp, `"${String(t.reason || "").replace(/"/g, "'")}"`, t.est ? 1 : 0, t.sym || CFG.TICKER].join(","));
-  return [head, ...rows].join("\n");
+  return csv(["day", "mode", "model", "side", "shares", "entryET", "exitET", "entryFill", "exitFill", "entryBar", "exitBar", "pnl", "fillBp", "barBp", "reason", "estimated", "symbol", "openedBy", "minutesHeld", "entryCostBp", "exitCostBp"],
+    s.trades.map(t => [s.day, s.mode, s.model, dirWord(t.dir), t.qty, hhmm(t.entryM), hhmm(t.exitM), t.entryPx, t.exitPx, t.entryRef, t.exitRef, t.pnl, t.retBp, t.refBp, t.reason || "", t.est ? 1 : 0, t.sym || CFG.TICKER,
+                       t.by || "", t.entryM != null && t.exitM != null ? Math.round(t.exitM - t.entryM) : "", slipIn(t), slipOut(t)]));
+}
+// one row per closed option position. Dollar figures are signed: + money paid, - a credit received.
+function eodOptionsCSV(s) {
+  if (!s || !(s.optTrades || []).length) return "";
+  const d = (v) => (v == null ? null : r2(v * 100));
+  return csv(["day", "mode", "id", "underlying", "structure", "legs", "expiry", "openedBy", "entryET", "exitET", "openedForUsd", "closedForUsd", "pnl", "maxLossUsd", "pnlPctOfMaxLoss", "underlyingIn", "underlyingOut", "underlyingBpItsWay", "reason", "shadow", "estimated"],
+    s.optTrades.map(t => [s.day, s.mode, t.id, t.und, t.type, t.strike, t.exp, t.by || "", t.entryM != null ? hhmm(t.entryM) : "", t.exitM != null ? hhmm(t.exitM) : "", d(t.premIn), d(t.premOut), t.pnl, t.maxLoss, t.pct, t.entryRef, t.exitRef, t.dirBp, t.reason || "", t.shadow ? 1 : 0, t.est ? 1 : 0]));
+}
+// one row per decision or action: every 5-minute decision (and each early wake), each ACTION of the fast model (its
+// do-nothing minutes are counted in the day file, not listed), each trigger order that fired, each missed bar
+function eodDecisionsCSV(s) {
+  if (!s || !(s.decs || []).length) return "";
+  const cols = PX_COLS();
+  return csv(["day", "timeET", "who", "model", "action", "reason", "positionsBefore", "optionsBefore", "budgetUsedPctBefore", "openUsdBefore", "triggerOrdersSet", "alarmSet", "newGuidance", ...cols, "tokensIn", "tokensOut", "costUsd", "answerMs", "problem"],
+    s.decs.map(r => [s.day, hhmm(r.m), r.who, r.model || "", r.act || "", r.why || "", r.pos || "", r.opt || "", r.used, r.open, r.trig || "", r.wake || "", r.guid || "", ...cols.map(k => (r.px || {})[k]), r.tin, r.tout, r.usd, r.ms, r.err || ""]));
+}
+// the whole day in one file: what it was running on, its plan, the day-type call beside what the day did, counts, spend,
+// results, the record, the review's lesson, its notebook, and every decision line
+function eodDay(s, mem) {
+  if (!s) return null;
+  mem = mem || {};
+  const sum = summarize(s), sc = scorecard(mem), decs = s.decs || [], strong = decs.filter(r => /strong model/.test(r.who || "")), answered = strong.filter(r => !r.err);
+  const ms = answered.map(r => r.ms).filter(v => v != null).sort((a, b) => a - b), oAll = (mem.optTrades || []).filter(t => t.pnl != null);
+  const acted = (rs) => rs.filter(r => !r.err && r.act && r.act !== "hold").length;   // opened or closed shares or an option
+  return {
+    day: s.day, mode: s.mode, build: s.rev, written: "by APEX at the end-of-day email; times are ET; share results in bp are at decision prices unless they say fill",
+    status: { not_run: s.skip || null, stopped: s.halt || null, cheaper_model_part_of_day: !!s.thrift, decision_model_refused: !!s.decideAlt, fast_model_off: s.fastOff || null, positions_closed: !!s.closed, record_filed: !!s.final },
+    setup: { funds: CFG.UNIVERSE, share_budget_pct_of_equity: CFG.NOTIONAL_PCT * 100, equity_used_for_sizing: s.eq || null, options_on: CFG.OPT_ENABLED ? CFG.OPT_ON : [], option_positions_at_once: CFG.OPT_MAX_POS, option_max_loss_usd: CFG.OPT_MAX_LOSS_USD,
+             decision_model: CFG.MODEL, decision_effort: CFG.EFFORT, fast_model: CFG.FAST_ENABLED ? CFG.FAST_MODEL : null, plan_and_review_model: CFG.PLAN_MODEL, trades_expected_a_day: CFG.TRADES_PER_DAY, month_usd_cap: CFG.MONTH_USD_CAP },
+    plan: { day_type_called: s.dayType || null, playbook: s.playbook || "", written: !!s.planDone },
+    how_the_day_went: s.went || null,
+    counts: { strong_decisions: strong.length, of_which_early_wakes: strong.filter(r => /alarm/.test(r.who)).length, strong_decisions_that_acted: acted(strong), strong_decisions_that_set_trigger_orders: strong.filter(r => r.trig).length, no_answer: strong.filter(r => r.act === "no decision").length, missed_bars: strong.filter(r => r.act === "missed").length,
+              fast_model_calls: s.fastCalls || 0, fast_model_actions: s.fastActs || 0, fast_model_no_answer: s.fastFails || 0, trigger_orders_fired: s.trigFired || 0, share_orders_filled: s.changes || 0, option_entries: s.optChanges || 0,
+              rows_in_decisions_file: decs.length, decisions_file_complete: decs.length < 600 && (s.log || []).length < 220 },
+    spend: { usd: +(+s.usd || 0).toFixed(4), day_share_usd: s.allow != null ? +(+s.allow).toFixed(2) : null, calls: s.calls || 0, tokens_in: s.tokIn || 0, tokens_out: s.tokOut || 0,
+             by_model: Object.entries(s.byModel || {}).map(([model, v]) => ({ model, calls: v.calls, usd: +(+v.usd).toFixed(4), tokens_in: v.tin != null ? v.tin : null, tokens_out: v.tout != null ? v.tout : null })),
+             answer_seconds_strong: ms.length ? { median: +(ms[Math.floor(ms.length / 2)] / 1000).toFixed(1), slowest: +(ms[ms.length - 1] / 1000).toFixed(1) } : null,
+             month_usd: +((mem.month || {}).usd || 0).toFixed(2), month_calls: (mem.month || {}).calls || 0 },
+    results: { share_trades: sum.trades, share_usd: sum.pnl, share_bp_at_decision_prices: sum.refBp, share_bp_at_fills: r2((s.trades || []).reduce((a, t) => a + (t.retBp || 0), 0)), fills_against_decision_prices: fillCost(s),
+               option_trades: sum.optTrades, option_usd: sum.optPnl, today_by_kind_of_trade: breakdown(todayTrades(s)),
+               still_open: { shares: Object.entries(peekBook(s)).map(([k, p]) => `${dirWord(p.dir)} ${p.qty} ${k}`), options: (s.obook || []).map(p => `#${p.id} ${p.und} ${p.kind} [${legsText(p.legs)}]`) } },
+    record: { share_trades: sc.n, judged_at: CFG.REVIEW_TRADES, mean_bp: r2(sc.meanBp), mean_bp_after_assumed_cost: r2(sc.netMeanBp), win_rate: sc.win == null ? null : +sc.win.toFixed(3), ahead_of_share_of_coin_flip_twins: +sc.twinPct.toFixed(3), needs: CFG.PASS_PCTL, verdict: sc.verdict,
+              by_kind_of_trade: breakdown(mem.trades || []), options: { closed: oAll.length, usd: r2(oAll.reduce((a, t) => a + t.pnl, 0)), won: oAll.filter(t => t.pnl > 0).length, pass_line: "none set" },
+              days: (mem.days || []).slice(-10).map(d => ({ day: d.day, share_trades: d.trades, share_usd: d.pnl, share_bp: d.refBp, option_trades: d.optTrades || 0, option_usd: d.optPnl || 0, calls: d.calls, usd: d.usd, stopped: d.halt || null })) },
+    review: { lesson: s.lesson || null, written: !!s.reviewDone, earlier_lessons: (mem.lessons || []).filter(x => x.day !== s.day).slice(-5) },
+    notebook: mem.notebook || "",
+    last_guidance_to_fast_model: s.guidance || "",
+    decision_lines: s.log || [],
+  };
+}
+// every file for the end-of-day email. -> [{ filename, text }]
+function eodFiles(s, mem) {
+  if (!s) return [];
+  const out = [], add = (filename, text) => { if (text) out.push({ filename, text }); };
+  add(`argo-agentsleeve-${s.day}.csv`, eodCSV(s));
+  add(`argo-agent-options-${s.day}.csv`, eodOptionsCSV(s));
+  add(`argo-agent-decisions-${s.day}.csv`, eodDecisionsCSV(s));
+  if (!s.skip || (s.decs || []).length) { try { add(`argo-agent-day-${s.day}.json`, JSON.stringify(eodDay(s, mem), null, 1)); } catch (_) {} }
+  return out;
 }
 function eodSection(s, mem) {
   if (!CFG.ENABLED && !s) return "";
@@ -1617,11 +1719,14 @@ function eodSection(s, mem) {
   const sum = summarize(s);
   const models = Object.entries(s.byModel || {}).map(([k, v]) => `${esc(k)} ${v.calls} calls $${(+v.usd).toFixed(2)}`).join(", ") || esc(s.model);
   h += `<div style="${f};font-size:12px;margin-bottom:4px">Today: ${sum.trades} share trade(s), <b>${money(sum.pnl)}</b>, ${bp(sum.refBp)} at decision prices; ${sum.optTrades} option trade(s), <b>${money(sum.optPnl)}</b>; ${sum.orders} share order(s)${CFG.MAX_CHANGES > 0 ? " of " + CFG.MAX_CHANGES : ""}; ${sum.fastActs} action(s) by the fast model; ${sum.triggers} trigger order(s) fired; ${sum.wakes} early wake(s); ${sum.calls} model calls, about $${sum.usd.toFixed(2)} (${models})${s.thrift ? ". Budget share used: later decisions ran on the cheaper model" : ""}${s.halt ? `. <b>Stopped:</b> ${esc(s.halt)}` : ""}.</div>`;
+  { const decs = s.decs || [], strong = decs.filter(r => /strong model/.test(r.who || "")), fc = fillCost(s), b = (v) => (v == null ? "—" : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)} bp`);
+    if (decs.length) h += `<div style="${f};font-size:12px;margin-bottom:4px">Decisions recorded: ${strong.length} by the strong model (${strong.filter(r => r.act === "no decision").length} with no answer, ${strong.filter(r => r.act === "missed").length} missed), ${s.fastActs || 0} action(s) in ${s.fastCalls || 0} fast-model calls.${fc.trades ? ` Its fills cost ${b(fc.round_trip_bp)} a round trip against the prices it decided at (in ${b(fc.entry_bp)}, out ${b(fc.exit_bp)}; + is worse).` : ""}</div>`;
+    if (s.dayType) h += `<div style="${f};font-size:12px;margin-bottom:4px">Day type it called: <b>${esc(String(s.dayType).replace(/_/g, " "))}</b>${s.went && s.went[CFG.TICKER] ? `. ${CFG.TICKER} went ${esc(s.went[CFG.TICKER].open_to_close_pct)}% open to close, range ${esc(s.went[CFG.TICKER].day_range_pct)}%${s.went[CFG.TICKER].range_vs_20d_average != null ? ` (${esc(s.went[CFG.TICKER].range_vs_20d_average)}× its 20-day average)` : ""}, closed ${esc(s.went[CFG.TICKER].closed_in_range || "—")}` : ""}.</div>`; }
   if (s.playbook) h += `<div style="${f};font-size:12px;margin:4px 0;color:#333"><b>Its plan for the day:</b> ${esc(s.playbook)}</div>`;
   if (s.trades.length) h += `<table style="${f};font-size:12px;border-collapse:collapse"><tr style="color:#888"><td>side</td><td style="${td}">in</td><td style="${td}">out</td><td style="${td}">fill in / out</td><td style="${td}">P&amp;L</td><td style="${td}">at decision prices</td><td style="padding:2px 10px">why it closed</td></tr>`
     + s.trades.map(t => `<tr><td>${dirWord(t.dir)} ${t.qty} ${esc(t.sym || CFG.TICKER)}</td><td style="${td}">${hhmm(t.entryM)}</td><td style="${td}">${hhmm(t.exitM)}</td><td style="${td}">$${(+t.entryPx).toFixed(2)} / $${(+t.exitPx).toFixed(2)}</td><td style="${td}">${money(t.pnl)}</td><td style="${td}">${bp(t.refBp)}</td><td style="padding:2px 10px">${esc(t.reason)}${t.est ? " (estimated)" : ""}</td></tr>`).join("") + "</table>";
-  if ((s.optTrades || []).length) h += `<table style="${f};font-size:12px;border-collapse:collapse;margin-top:6px"><tr style="color:#888"><td>option</td><td style="${td}">in</td><td style="${td}">out</td><td style="${td}">value in / out (per share; a credit is negative)</td><td style="${td}">P&amp;L</td><td style="${td}">underlying, its way</td><td style="padding:2px 10px">why it closed</td></tr>`
-    + s.optTrades.map(t => `<tr><td>${esc(t.und)} ${esc(t.type)}${t.strike != null ? " [" + esc(t.strike) + "]" : ""}${t.exp ? " " + esc(t.exp) : ""}${t.shadow ? " (shadow)" : ""}</td><td style="${td}">${t.entryM != null ? hhmm(t.entryM) : "—"}</td><td style="${td}">${hhmm(t.exitM)}</td><td style="${td}">${t.premIn != null ? (+t.premIn).toFixed(2) : "—"} / ${t.premOut != null ? (+t.premOut).toFixed(2) : "—"}</td><td style="${td}">${t.pnl == null ? "—" : money(t.pnl)}</td><td style="${td}">${bp(t.dirBp)}</td><td style="padding:2px 10px">${esc(t.reason)}</td></tr>`).join("") + "</table>";
+  if ((s.optTrades || []).length) h += `<table style="${f};font-size:12px;border-collapse:collapse;margin-top:6px"><tr style="color:#888"><td>option</td><td style="${td}">in</td><td style="${td}">out</td><td style="${td}">opened for / closed for</td><td style="${td}">P&amp;L</td><td style="${td}">underlying, its way</td><td style="padding:2px 10px">why it closed</td></tr>`
+    + s.optTrades.map(t => `<tr><td>${esc(t.und)} ${esc(t.type)}${t.strike != null ? " [" + esc(t.strike) + "]" : ""}${t.exp ? " " + esc(t.exp) : ""}${t.shadow ? " (shadow)" : ""}</td><td style="${td}">${t.entryM != null ? hhmm(t.entryM) : "—"}</td><td style="${td}">${hhmm(t.exitM)}</td><td style="${td}">${t.premIn != null ? (t.premIn >= 0 ? "paid $" : "received $") + Math.abs(t.premIn * 100).toFixed(0) : "—"} / ${t.premOut != null ? (t.premOut >= 0 ? "sold for $" : "paid $") + Math.abs(t.premOut * 100).toFixed(0) : "—"}</td><td style="${td}">${t.pnl == null ? "—" : money(t.pnl)}</td><td style="${td}">${bp(t.dirBp)}</td><td style="padding:2px 10px">${esc(t.reason)}</td></tr>`).join("") + "</table>";
   const oAll = ((mem || {}).optTrades || []).filter(t => t.pnl != null);
   h += `<div style="${f};font-size:12px;margin-top:8px">Record: ${sc.n} closed share trade(s), ${bp(sc.meanBp)} a trade at decision prices (${bp(sc.netMeanBp)} after the assumed ${2 * CFG.COST_BP} bp), `
      + `${sc.win == null ? "—" : Math.round(sc.win * 100) + "%"} won; ahead of <b>${(sc.twinPct * 100).toFixed(0)}%</b> of ${CFG.TWINS.toLocaleString()} coin-flip twins trading at the same times. ${esc(sc.verdict)}.</div>`;
@@ -1630,10 +1735,11 @@ function eodSection(s, mem) {
   if (s.lesson) h += `<div style="${f};font-size:12px;margin-top:6px;color:#333"><b>Its lesson from today:</b> ${esc(s.lesson)}</div>`;
   if (mem && mem.notebook) h += `<div style="${f};font-size:12px;margin-top:6px;color:#555"><b>Its notebook:</b> ${esc(mem.notebook)}</div>`;
   if (s.log && s.log.length) h += `<div style="${f};font-size:11px;margin-top:6px;color:#888">Last decisions: ${s.log.slice(-8).map(esc).join(" · ")}</div>`;
+  { const names = eodFiles(s, mem).map(x => x.filename); if (names.length) h += `<div style="${f};font-size:11px;color:#888;margin-top:4px">Attached: ${names.map(esc).join(", ")}. The decisions file has one row per decision with the price of every fund at that moment, what it held, what it did and why, and what the call cost.</div>`; }
   h += `<div style="${f};font-size:11px;color:#888;margin-top:4px">Line set 12/10 before the first trade: judged at ${CFG.REVIEW_TRADES} closed share trades; it must be ahead of ${Math.round(CFG.PASS_PCTL * 100)}% of the twins and average more than ${2 * CFG.COST_BP} bp a round trip at decision prices, or it goes to shadow. A trader with no skill in direction sits near 50%.</div>`;
   return h;
 }
 
-module.exports = { CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodSection, scorecard, twinShare,
+module.exports = { CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, eodSection, scorecard, twinShare,
   buildDay, barAt, buildPacket, modelRequest, parseDecision, hardError, plan, etParts, freshDay, memOf, summarize,
   _setIO: (x) => { _io = x; }, _setOptIO: (x) => { _optIO = x; }, _reset: () => { _busy = false; _news = { at: 0, list: [] }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };
