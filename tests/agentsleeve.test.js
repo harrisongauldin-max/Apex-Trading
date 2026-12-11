@@ -724,6 +724,22 @@ const S = (w) => w.state._agentSleeve, M = (w) => w.state._agentSleeveMem;
     { const big = A.freshDay(DAY); for (let i = 0; i < 650; i++) A.note(big, { m: 580 + i, who: "strong model", model: "m", px: { SPY: 720.123, XXX: 5, QQQ: 0 }, act: "hold", why: "x".repeat(900) });
       H.ok(big.decs.length === 600 && big.decs[0].m === 630 && big.decs[0].why.length <= 500 && Object.keys(big.decs[0].px).join() === "SPY" && big.decs[0].px.SPY === 720.12 && JSON.parse(A.eodFiles(big, {}).find(x => /day/.test(x.filename)).text).counts.decisions_file_complete === false, "the record is bounded (600 rows, 500-character reasons, known symbols only) and the day file says when rows were dropped"); }
     A.CFG.FAST_ENABLED = false;
+
+    // ---------- 17. what the first night's files showed (12/11 EOD) ----------
+    { const long = "RULES\n1. Wait for the range.\r\n2. Short the laggard.\n\n\n\n" + "A full sentence about the tape. ".repeat(120) + "And a last rule that will not fit beca";
+      const c = A.clipNote(long, 3000), short = A.clipNote("Rule 1: x.\nRule 2: y.\u0007\tz", 3000);
+      H.ok(c.length <= 3000 && c.length > 2900 && /tape\.$/.test(c) && c.startsWith("RULES\n1. Wait for the range.\n2. Short the laggard.\n\nA full") && short === "Rule 1: x.\nRule 2: y. z" && A.clipNote("x".repeat(4000), 3000).length === 3000 && A.parseReview({ content: [{ type: "tool_use", name: "write_review", input: { notebook: long, lesson: "l" } }] }).notebook === c, "a notebook over the limit is cut at the end of its last whole sentence (12/11: it was cut mid-word); line breaks are kept", JSON.stringify(c.slice(-60)));
+      H.ok(/At most 3,000 characters; anything past that is cut off\./.test(A.TOOLS.review.input_schema.properties.notebook.description) && /At most 3,000 characters/.test(A.TOOLS.decide.input_schema.properties.notebook.description) && /At most 3,000 characters/.test(A.TOOLS.plan.input_schema.properties.notebook.description) && /At most 1,200 characters/.test(A.TOOLS.plan.input_schema.properties.playbook.description) && /at most 400 characters/.test(A.TOOLS.review.input_schema.properties.lesson.description), "every model that can write the notebook, the plan or the lesson is told its length limit (it never was)"); }
+    H.ok(/Do NOT close a position that is still working in order to book a trade/.test(A.SYSTEM.decide) && /that is one idea paying its costs several times/.test(A.SYSTEM.decide) && /a reason to find a DIFFERENT setup/.test(A.SYSTEM.decide) && /Count how\s+many separate ideas your trades really were/.test(A.SYSTEM.review) && /If `morning_plan_written` is false, no plan ran this morning/.test(A.SYSTEM.review), "instructions: the pace is for taking setups, not for counting; the review counts ideas, and does not grade a plan that never ran");
+    A.CFG.MODE = "live"; A.CFG.FAST_ENABLED = true;
+    w = world({ planScript: () => null, script: (p) => (p.time_et === "9:40" ? { orders: [O("SPY", "long", 50)], guidance: "hold", reason: "in" } : { orders: [], guidance: "hold", reason: "h" }),
+      fastScript: (p) => (p.time_et === "9:42" ? { orders: [O("SPY", "long", 50)], reason: "guidance says long" } : p.time_et === "9:43" ? { orders: [O("SPY", "long", 50), O("TLT", "short", 20)], reason: "add bonds" } : {}) });
+    await w.run(540, 584.6);
+    H.ok((S(w).fastActs || 0) === 1 && S(w).log.filter(l => /fast:/.test(l)).length === 1 && /^9:43 fast: long SPY \(already long\); short TLT 20%: add bonds$/.test(S(w).log.find(l => /fast:/.test(l))) && S(w).decs.filter(r => r.who === "fast model").length === 1 && w.posts.length === 2, "the fast model asking for a position that is already held changes nothing: no line, no row, not counted (12/11: two such 'actions')", S(w).log.filter(l => /fast:/.test(l)).join(" | "));
+    await w.run(584.6, 962);
+    { const dj2 = A.eodDay(S(w), M(w)), rp2 = w.reviewCalls[0].packet;
+      H.ok(S(w).planDone === true && !S(w).playbook && dj2.plan.written === false && dj2.plan.day_type_called === null && rp2.morning_plan_written === false && rp2.day_type_you_called === null, "a day with no plan says so in the day file and to the review (12/11: the file said 'written' and the review blamed itself)"); }
+    A.CFG.FAST_ENABLED = false; A.CFG.MODE = "shadow";
   } catch (e) { H.ok(false, "agent sleeve test crashed", e.stack.split("\n").slice(0, 5).join(" | ")); }
   H.done();
 })();
