@@ -91,26 +91,39 @@ function world(opts = {}) {
   w.run = async (fromMin, toMin, stepSec = 30) => {
     for (let t = at(fromMin); t <= at(toMin); t += stepSec * 1000) { w.now = t; await A.tick({ state: w.state, logEvent: w.log, now: () => w.now, closePosition: w.closePosition }); }
   };
-  w.closes = [];
-  w.closePosition = async (ticker, reason, exitPremium, contractSym, o) => {       // what closeEngine.closePosition does, as far as this sleeve can see
-    w.closes.push({ ticker, reason, contractSym, o });
-    if (w.closeFails) return;
-    const i = w.state.positions.findIndex(p => p.contractSymbol === contractSym); if (i < 0) return;
-    const pos = w.state.positions.splice(i, 1)[0], ep = w.exitPremium || pos.currentPrice || pos.premium;
-    A.recordOption(w.state, pos, { pnl: +((ep - pos.premium) * 100).toFixed(2), exitPremium: ep, qty: 1, reason });
-  };
-  w.rows = (und) => { const spot = w.pxOf(und, (w.now - at(0)) / 60000), k0 = Math.round(spot), out = [];
-    for (const dte of [1, 3, 7]) for (const type of ["call", "put"]) for (const dk of [-2, 0, 2]) { const d = (type === "call" ? 0.5 : -0.5) - dk * 0.06; out.push({ symbol: `${und}D${dte}${type[0].toUpperCase()}${k0 + dk}`, type, strike: k0 + dk, exp: `2026-12-${11 + dte}`, dte, bid: 4 + dte * 0.5, ask: 4.1 + dte * 0.5, iv: 0.2, delta: d, theta: -0.3, gamma: 0.02, vega: 0.2, oi: 100 }); }
+  // options: OCC symbols, a smooth price model that follows the underlying, fills at the bid (sells) and the ask (buys)
+  w.optPos = {}; w.optPosts = [];
+  const osym = (und, dte, type, k) => `${und}2612${String(11 + dte).padStart(2, "0")}${type === "call" ? "C" : "P"}${String(Math.round(k * 1000)).padStart(8, "0")}`;
+  const oparse = (sym) => { const m = /^([A-Z]+)(\d{2})(\d{2})(\d{2})([CP])(\d{8})$/.exec(sym); return { und: m[1], dte: +m[4] - 11, type: m[5] === "C" ? "call" : "put", k: +m[6] / 1000 }; };
+  w.optQuote = (sym) => { const o = oparse(sym), spot = w.pxOf(o.und, (w.now - at(0)) / 60000), intr = Math.max(0, o.type === "call" ? spot - o.k : o.k - spot), tv = (1.2 + 0.4 * o.dte) * Math.exp(-Math.abs(o.k - spot) / (3 + o.dte));
+    const mid = Math.max(0.03, intr + tv), sp = w.optSpread != null ? w.optSpread : 0.02; const bid = +(mid * (1 - sp)).toFixed(2); return { bid, ask: Math.max(+(mid * (1 + sp)).toFixed(2), +(bid + 0.01).toFixed(2)), mid: +mid.toFixed(4) }; };
+  w.rows = (und, spot) => { const k0 = Math.round(spot), out = [];
+    for (const dte of [1, 3, 7]) for (const type of ["call", "put"]) for (let k = k0 - 21; k <= k0 + 21; k++) { const sym = osym(und, dte, type, k), q = w.optQuote(sym), dc = Math.min(0.98, Math.max(0.02, 0.5 - (k - spot) * 0.04));
+      out.push({ symbol: sym, type, strike: k, exp: `2026-12-${String(11 + dte).padStart(2, "0")}`, dte, bid: q.bid, ask: q.ask, iv: 0.2, delta: type === "call" ? dc : dc - 1, theta: -0.3, gamma: 0.02, vega: 0.2, oi: 100 }); }
     return out; };
-  w.execCalls = [];
-  w.scan = async (ticker, execOk = true) => A.optionEntry({ state: w.state, liveStock: (w.liveStock = { ticker, _mrFade: { keep: 1 }, _iTrend: null }), price: w.pxOf(ticker, (w.now - at(0)) / 60000), now: () => w.now, logEvent: w.log,
-    fetchRows: async (und) => (w.rowsOverride || w.rows(und)), asContract: (r) => ({ symbol: r.symbol, strike: r.strike, expDate: r.exp, expDays: r.dte, premium: +((r.bid + r.ask) / 2).toFixed(2) }),
-    executeTrade: async (stock, price, score, reasons, vix, optionType, mr, sizeMod, band, tc, signalId) => {
-      w.execCalls.push({ flags: { straddle: stock._straddle, agentOpt: stock._agentOpt, mrFade: stock._mrFade }, contract: stock._cachedContract, optionType, band, signalId, score });
-      if (!execOk) return false;
-      const c = stock._cachedContract; w.state.positions.push({ ticker: stock.ticker, optionType, contractSymbol: c.symbol, strike: c.strike, expDate: c.expDate, premium: c.premium, currentPrice: c.premium, contracts: 1, signalId, entryStrategy: "agent-sleeve", _agentHold: true, openDate: new Date(w.now).toISOString() });
-      return true; } });
-  A._setIO(w.io); A._reset();
+  w.optIO = { rows: async (und, spot) => { w.rowCalls = (w.rowCalls || 0) + 1; if (w.rowsDown) throw new Error("chain down"); return w.rowsOverride || w.rows(und, spot); }, snaps: async (syms) => { const o = {}; for (const sy of syms) o[sy] = w.optQuote(sy); return o; } };
+  const sharePost = w.io.post, baseTrade = w.io.trade;
+  w.io.post = async (p, b) => {
+    const isOpt = b.order_class === "mleg" || /\d{6}[CP]\d{8}$/.test(b.symbol || "");
+    if (!isOpt) return sharePost(p, b);
+    w.optPosts.push(b);
+    if (w.rejectOpt) return { status: 403, body: { message: w.rejectOpt } };
+    const legs = b.order_class === "mleg" ? b.legs : [{ symbol: b.symbol, side: b.side, position_intent: b.position_intent }];
+    const opening = legs.every(l => /_to_open$/.test(l.position_intent));
+    if (opening && legs.filter(l => l.side === "sell").some(sl => !legs.some(bl => bl.side === "buy" && oparse(bl.symbol).type === oparse(sl.symbol).type))) return { status: 403, body: { message: "mleg uncovered short contracts not allowed" } };
+    const o = { id: "op" + w.optPosts.length, client_order_id: b.client_order_id, status: w.optSlow ? "accepted" : "filled" };
+    if (w.optSlow) { w.orders[o.id] = o; w.slowLegs = legs; return { status: 200, body: o }; }
+    let net = 0; const fl = [];
+    for (const l of legs) { const q = w.optQuote(l.symbol), px = l.side === "buy" ? q.ask : q.bid; net += (l.side === "buy" ? 1 : -1) * px; w.optPos[l.symbol] = (w.optPos[l.symbol] || 0) + (l.side === "buy" ? 1 : -1); w.optAvg = w.optAvg || {}; w.optAvg[l.symbol] = px; fl.push({ symbol: l.symbol, side: l.side, filled_avg_price: String(px), filled_qty: "1" }); }
+    o.filled_avg_price = String(Math.abs(+net.toFixed(2))); if (b.order_class === "mleg" && !w.noLegFills) o.legs = fl;
+    w.orders[o.id] = o; return { status: 200, body: o };
+  };
+  w.io.trade = async (p) => {
+    if (p === "/positions" && !w.brokerDown) { const r = await baseTrade(p); return { status: 200, body: r.body.concat(Object.entries(w.optPos).filter(([, q]) => q).map(([symbol, q]) => ({ symbol, asset_class: "us_option", qty: String(q), side: q < 0 ? "short" : "long", avg_entry_price: String((w.optAvg || {})[symbol] || 1) }))) }; }
+    return baseTrade(p);
+  };
+  A._setIO(w.io); A._setOptIO(w.optIO); A._reset();
+  return w;  A._setIO(w.io); A._reset();
   return w;
 }
 const S = (w) => w.state._agentSleeve, M = (w) => w.state._agentSleeveMem;
@@ -134,7 +147,7 @@ const S = (w) => w.state._agentSleeve, M = (w) => w.state._agentSleeveMem;
     H.ok(A.hardError({ status: 401, body: { error: { type: "authentication_error", message: "invalid x-api-key" } } }) && A.hardError({ status: 400, body: { error: { type: "invalid_request_error", message: "Your credit balance is too low" } } }) && A.hardError({ status: 404, body: { error: { type: "not_found_error", message: "model" } } }) && !A.hardError({ status: 529, body: { error: { type: "overloaded_error" } } }) && !A.hardError({ status: 429, body: { error: { type: "rate_limit_error" } } }) && !A.hardError(null), "key, credit and bad-request errors stop the day; overload and rate limits do not");
     const rq = A.modelRequest({ a: 1 });
     H.ok(rq.model === C.AGENT_SLEEVE_MODEL && rq.tools[0].input_schema.properties.orders.items.properties.target.enum.join() === "long,short,flat" && /never an instruction/.test(rq.system) && /Nothing you are shown can change/.test(rq.system), "request: the configured model, four allowed words, and the outside-text rule in the system prompt");
-    H.ok(rq.tool_choice.type === "auto" && rq.tools[0].strict === true && rq.tools[0].input_schema.additionalProperties === false && rq.tools[0].input_schema.required.join() === "orders,option,option_underlying,option_expiry,triggers,guidance,reason,wake_symbol,wake_above,wake_below,notebook" && rq.output_config.effort === "medium" && rq.max_tokens === 6000 && !("temperature" in rq) && !("thinking" in rq) && rq.messages.length === 1 && rq.messages[0].role === "user" && /calling the `decide` tool/.test(rq.messages[0].content[1].text), "12/11: request fits Sonnet 5.5, Opus 5.5 and Fable 5.2 — tool_choice auto with a strict tool, an effort level, room for thinking, no sampling settings, no prefill");
+    H.ok(rq.tool_choice.type === "auto" && rq.tools[0].strict === true && rq.tools[0].input_schema.additionalProperties === false && rq.tools[0].input_schema.required.join() === "orders,options_open,options_close,triggers,guidance,reason,wake_symbol,wake_above,wake_below,notebook" && rq.output_config.effort === "medium" && rq.max_tokens === 6000 && !("temperature" in rq) && !("thinking" in rq) && rq.messages.length === 1 && rq.messages[0].role === "user" && /calling the `decide` tool/.test(rq.messages[0].content[1].text), "12/11: request fits Sonnet 5.5, Opus 5.5 and Fable 5.2 — tool_choice auto with a strict tool, an effort level, room for thinking, no sampling settings, no prefill");
     H.ok(A.parseDecision({ content: [{ type: "thinking", thinking: "", signature: "s" }, { type: "tool_use", name: "decide", input: { target: "hold", reason: "r", notebook: "  " } }] }).notebook === null && A.parseDecision({ content: [{ type: "thinking" }, { type: "text", text: "long" }] }) === null, "a thinking block before the tool call is fine; an empty notebook means keep it; a plain-text answer is no decision");
 
     // ---------- 2. a shadow session: decisions booked at bar prices, nothing sent ----------
@@ -360,11 +373,11 @@ const S = (w) => w.state._agentSleeve, M = (w) => w.state._agentSleeveMem;
     H.ok(/decisions \$\{AGS\.CFG\.MODEL\} \(\$\{AGS\.CFG\.EFFORT\}\), plan and review \$\{AGS\.CFG\.PLAN_MODEL\}/.test(sv) && /AGENT_SLEEVE_EFFORT, AGENT_SLEEVE_PLAN_MODEL/.test(H.read("constants.js")) && /decision prices/.test(ag.stopLine), "wiring: the boot line names the models; the settings are exported; the stop line reads at decision prices");
 
     // ---------- 11. version 3 (12/11): more than SPY shares — several funds ----------
-    H.ok(A.CFG.UNIVERSE.join() === "SPY,QQQM,IWM,DIA,TLT,GLD" && !A.CFG.UNIVERSE.includes("QQQ") && A.CFG.OPT_ON.join() === "SPY,QQQ" && A.CFG.OPT_ENABLED === true && C.AGENT_SLEEVE_OPTIONS === true && A.CFG.REV === 6, "it may hold shares of six funds (QQQM, never QQQ: QQQ shares belong to the momentum sleeve) and one option on SPY or QQQ");
+    H.ok(A.CFG.UNIVERSE.join() === "SPY,QQQM,IWM,DIA,TLT,GLD" && !A.CFG.UNIVERSE.includes("QQQ") && A.CFG.OPT_ON.join() === "SPY,QQQ" && A.CFG.OPT_ENABLED === true && C.AGENT_SLEEVE_OPTIONS === true && A.CFG.REV === 7, "it may hold shares of six funds (QQQM, never QQQ: QQQ shares belong to the momentum sleeve) and one option on SPY or QQQ");
     const tp = A.TOOLS.decide.input_schema.properties;
-    H.ok(tp.orders.items.properties.symbol.enum.join() === A.CFG.UNIVERSE.join() && tp.orders.items.additionalProperties === false && tp.triggers.items.properties.trade_symbol.enum.join() === A.CFG.UNIVERSE.join() && tp.wake_symbol.enum.join() === A.CFG.UNIVERSE.join() && tp.option.enum.join() === "hold,buy_call,buy_put,close" && tp.option_underlying.enum.join() === "SPY,QQQ" && tp.option_expiry.enum.join() === "near,far", "the decide tool lists the funds and the option actions; nothing else can be asked for");
+    H.ok(tp.orders.items.properties.symbol.enum.join() === A.CFG.UNIVERSE.join() && tp.orders.items.additionalProperties === false && tp.triggers.items.properties.trade_symbol.enum.join() === A.CFG.UNIVERSE.join() && tp.wake_symbol.enum.join() === A.CFG.UNIVERSE.join() && tp.options_open.items.properties.structure.enum.join() === Object.keys(A.OPT_KINDS).join() && tp.options_open.items.properties.underlying.enum.join() === "SPY,QQQ" && tp.options_open.items.properties.expiry.enum.join() === "near,far" && tp.options_close.items.type === "integer", "the decide tool lists the funds and the option actions; nothing else can be asked for");
     const pdv = A.parseDecision({ content: [{ type: "tool_use", name: "decide", input: { target: "long", symbol: "TSLA", option: "sell_call", option_underlying: "IWM", option_expiry: "0dte", wake_symbol: "QQQ", reason: "r", notebook: "", wake_above: 0, wake_below: 0 } }] });
-    H.ok(pdv.orders.length === 1 && pdv.orders[0].symbol === "SPY" && pdv.orders[0].pct === 100 && pdv.option === "hold" && pdv.optionOn === "SPY" && pdv.optionExpiry === "near" && pdv.wakeSym === "SPY", "an answer outside the lists falls back to the harmless value (SPY; no option action)");
+    H.ok(pdv.orders.length === 1 && pdv.orders[0].symbol === "SPY" && pdv.orders[0].pct === 100 && pdv.optOpen.length === 0 && pdv.optClose.length === 0 && pdv.optCloseAll === false && pdv.wakeSym === "SPY", "an answer outside the lists falls back to the harmless value (SPY; no option action)");
     // several positions at once, sharing the 10% budget (12/11 afternoon: "It needs multiple shares open not just one")
     A.CFG.MODE = "live";
     const O = (symbol, target, budget_pct = 0) => ({ symbol, target, budget_pct });
@@ -428,97 +441,120 @@ const S = (w) => w.state._agentSleeve, M = (w) => w.state._agentSleeveMem;
     await w.run(540, 614.5, 5);
     H.ok(w.singleCalls > 20 && w.planCalls.length === 1 && w.planCalls[0].packet.SPY.daily_closes_last_20.length === 20 && S(w).trades.length === 1 && S(w).trades[0].sym === "QQQM" && S(w).sym === "TLT" && S(w).entryRef === 87 && w.modelCalls[1].packet.funds.every(f => f.last > 0) && !w.logs.some(l => /decision missed|trying again/.test(l)), "several-symbol requests refused: bars, daily history and last trades are read one symbol at a time and nothing is missed");
 
-    // ---------- 12. version 3: one option on SPY or QQQ ----------
-    const rows0 = [
-      { symbol: "A", type: "call", strike: 720, dte: 1, bid: 3.0, ask: 3.1, delta: 0.52 }, { symbol: "B", type: "call", strike: 721, dte: 1, bid: 2.5, ask: 2.6, delta: 0.45 },
-      { symbol: "C", type: "call", strike: 720, dte: 7, bid: 7.0, ask: 7.2, delta: 0.49 }, { symbol: "D", type: "call", strike: 715, dte: 7, bid: 9.0, ask: 9.2, delta: 0.70 },
-      { symbol: "E", type: "put", strike: 720, dte: 3, bid: 4.0, ask: 4.5, delta: -0.5 }, { symbol: "F", type: "put", strike: 719, dte: 3, bid: 3.6, ask: 3.7, delta: -0.44 }, { symbol: "G", type: "call", strike: 720, dte: 0, bid: 1, ask: 1.02, delta: 0.5 }];
-    H.ok(A.pickOption(rows0, "call", "near").row.symbol === "A" && A.pickOption(rows0, "call", "far").row.symbol === "C" && A.pickOption(rows0, "put", "near").row.symbol === "F" && /no put/.test(A.pickOption(rows0.filter(r => r.symbol !== "F"), "put", "far").none) && /no call/.test(A.pickOption([], "call", "near").none), "contract pick: nearest the money in the nearest or furthest expiry; never today's expiry, a wide spread, or a delta outside 0.40-0.60");
-    w = world({ script: (p) => (p.time_et === "10:00" ? { target: "hold", option: "buy_call", option_underlying: "QQQ", option_expiry: "far", reason: "tech breakout" } : p.time_et === "10:10" ? { target: "hold", option: "buy_put", option_underlying: "SPY", reason: "second" } : p.time_et === "10:30" ? { target: "hold", option: "close", reason: "take it" } : { target: "hold", reason: "h" }) });
-    await w.run(540, 600.5);
-    s = S(w);
-    H.ok(s.opt && s.opt.status === "pending" && s.opt.und === "QQQ" && s.opt.type === "call" && s.opt.expiry === "far" && s.opt.signalId === "agopt-2026-12-11-600" && s.opt.ref === w.pxOf("QQQ", 600) && w.posts.length === 0 && w.execCalls.length === 0 && s.log.some(l => /option: QQQ call far ordered/.test(l)), "asking for an option records an intent only; this module sends no option order");
-    H.ok((await w.scan("SPY")) === false && w.execCalls.length === 0, "the scan's SPY pass does not touch an intent for QQQ");
-    H.ok((await w.scan("QQQ")) === true && w.execCalls.length === 1, "the scan's QQQ pass places it");
-    const xc = w.execCalls[0], op = w.state.positions[0];
-    H.ok(xc.flags.straddle === "hold" && xc.flags.agentOpt === true && xc.flags.mrFade === null && xc.optionType === "call" && xc.band === "sameweek" && xc.signalId === "agopt-2026-12-11-600" && xc.score === 0 && /^QQQD7C/.test(xc.contract.symbol) && Math.abs(xc.contract.strike - w.pxOf("QQQ", 600)) <= 1, "the entry engine is handed the chosen contract on its pre-chosen-contract path, marked as the agent's, with no other rule's flag set", JSON.stringify(xc.flags) + " " + xc.contract.symbol);
-    H.ok(w.liveStock._straddle === undefined && w.liveStock._agentOpt === undefined && w.liveStock._cachedContract === undefined && w.liveStock._mrFade.keep === 1 && "_iTrend" in w.liveStock === false, "the scan's stock object is handed back as it was");
-    H.ok(s.opt.status === "open" && s.opt.contract === op.contractSymbol && s.optChanges === 1 && !("busy" in s.opt) && w.logs.some(l => /OPTION QQQ CALL \$\d+ 2026-12-18 \(7DTE\) @ \$7\.55/.test(l)), "once the position exists the sleeve records it as open");
-    op.currentPrice = 8.2;
-    await w.run(600.5, 611);
-    const pko = w.modelCalls.find(c => c.packet.time_et === "10:05").packet;
-    H.ok(pko.option_position.status === "open" && pko.option_position.underlying === "QQQ" && pko.option_position.entry_premium === 7.55 && pko.option_position.current_premium === 8.2 && pko.option_position.open_result_pct === 8.61 && pko.option_position.minutes_held === 5 && pko.today.options.new_entry_allowed === false && pko.today.options.entries_used === 1 && pko.today.options.system_closes_at === "15:45", "packet: the open option with its premium now, and that no second one is allowed");
-    H.ok(S(w).log.some(l => /10:10 .*option not done: one option at a time/.test(l)) && w.execCalls.length === 1 && S(w).opt.type === "call", "one option at a time");
-    w.exitPremium = 8.1;
-    await w.run(611, 631);
-    s = S(w);
-    H.ok(w.closes.length === 1 && w.closes[0].ticker === "QQQ" && w.closes[0].reason === "agent-close" && w.closes[0].contractSym === op.contractSymbol && !w.closes[0].o.aggressive && w.state.positions.length === 0 && s.opt === null, "closing goes through the close engine, by contract");
-    const ot = s.optTrades[0];
-    H.ok(s.optTrades.length === 1 && ot.und === "QQQ" && ot.type === "call" && ot.pnl === 55 && ot.premIn === 7.55 && ot.premOut === 8.1 && ot.pct === 7.28 && ot.entryM === 600 && ot.exitM === 630 && Math.abs(ot.dirBp - (w.pxOf("QQQ", 630) / w.pxOf("QQQ", 600) - 1) * 1e4) < 0.02 && ot.reason === "agent-close" && !ot.est, "the option trade is recorded once, with its dollars, its premium change and QQQ's move in its direction", JSON.stringify(ot));
-    await w.run(631, 962);
-    s = S(w); mem = M(w);
-    H.ok(mem.optTrades.length === 1 && mem.optTrades[0].pnl === 55 && mem.trades.length === 0 && A.scorecard(mem).n === 0 && mem.days[0].optTrades === 1 && mem.days[0].optPnl === 55 && w.reviewCalls[0].packet.option_trades.length === 1 && w.reviewCalls[0].packet.option_dollars === 55, "option trades are kept apart from the share record: the twin test and the 200-trade line count shares only");
-    const ho = A.eodSection(s, mem);
-    H.ok(/QQQ call \$\d+ 2026-12-18/.test(ho) && /Options record: 1 closed, \+\$55\.00, 1 won/.test(ho) && /no pass line yet/.test(ho) && /1 option trade\(s\), <b>\+\$55\.00<\/b>/.test(ho) && !/NaN|undefined/.test(ho) && w.logs.some(l => /1 option trade\(s\) \+\$55\.00/.test(l)), "EOD email: the option trade, the options record, and that it has no pass line");
-    // the system closes it (the 3:45 flatten): recorded all the same
-    w = world({ script: (p) => (p.time_et === "10:00" ? { target: "hold", option: "buy_put", option_underlying: "SPY", reason: "x" } : { target: "hold", reason: "h" }) });
-    await w.run(540, 600.5); await w.scan("SPY"); await w.run(600.5, 944);
-    H.ok(S(w).opt.status === "open" && /^SPYD1P/.test(S(w).opt.contract), "a put on SPY in the nearest expiry");
-    { const pos = w.state.positions.splice(0, 1)[0]; A.recordOption(w.state, pos, { pnl: -120, exitPremium: 3.05, qty: 1, reason: "eod-close" }); }
-    await w.run(944, 962);
-    H.ok(S(w).opt === null && S(w).optTrades.length === 1 && S(w).optTrades[0].reason === "eod-close" && S(w).optTrades[0].pnl === -120 && S(w).optTrades[0].entryM === 600 && S(w).optTrades[0].dirBp < 0 && w.closes.length === 0 && S(w).closed === true, "an option closed by the 3:45 flatten is recorded with the flatten's result; the sleeve does not close it twice");
-    // refusals
-    w = world({ script: (p) => (["10:00", "10:05", "10:10", "10:15"].includes(p.time_et) ? { target: "hold", option: "buy_call", option_underlying: "SPY", reason: "try" } : { target: "hold", reason: "h" }) });
-    await w.run(540, 600.5);
-    H.ok((await w.scan("SPY", false)) === false && S(w).opt === null && S(w).optChanges === 0 && S(w).log.some(l => /option not opened: the option entry engine did not open it/.test(l)), "the entry engine refuses (heat cap, spread, session): nothing is held and the agent is told");
-    await w.run(600.5, 605.5); w.rowsOverride = []; await w.scan("SPY");
-    H.ok(S(w).opt === null && S(w).log.some(l => /option not opened: no call near the money/.test(l)) && w.execCalls.length === 1, "no contract that fits: nothing is sent");
-    w.rowsOverride = null; await w.run(605.5, 610.5); w.state.positions.push({ ticker: "SPY", contractSymbol: A.pickOption(w.rows("SPY"), "call", "near").row.symbol, _isMrFade: true });
-    await w.scan("SPY");
-    H.ok(S(w).opt === null && S(w).log.some(l => /another APEX rule already holds that contract/.test(l)) && w.execCalls.length === 1 && w.state.positions.length === 1, "a contract another rule holds is never added to");
-    await w.run(610.5, 615.5); await w.run(615.5, 617.5);
-    H.ok(S(w).opt === null && S(w).log.some(l => /option not opened: the scan did not place the order within 90 s/.test(l)) && (await w.scan("SPY")) === false, "an intent no scan picks up within 90 seconds is dropped, and a late scan does not act on it");
-    w = world({ script: (p) => ({ target: "hold", option: "buy_call", option_underlying: "SPY", reason: "again" }) });
-    for (let mm = 580; mm <= 950; mm += 5) { await w.run(mm === 580 ? 540 : mm - 4.5, mm + 0.5); if (await w.scan("SPY")) { w.now += 1000; await w.closePosition("SPY", "test", null, w.state.positions[0].contractSymbol, {}); } }
-    H.ok(A.CFG.OPT_MAX_ENTRIES === 0 && S(w).optChanges === 70 && S(w).optTrades.length === 70 && !S(w).log.some(l => /daily limit/.test(l)) && S(w).log.some(l => /option not done: no new option from 15:30/.test(l)) && w.state.positions.length === 0 && w.modelCalls[20].packet.today.options.entries_limit === "none" && w.modelCalls[20].packet.today.options.new_entry_allowed === true && w.planCalls[0].packet.limits.options.entries_per_day === "no limit", "12/11 (Harrison): no daily cap on option entries: it can open and close one at every bar until 15:30, and it is told so", `${S(w).optChanges} entries`);
-    A.CFG.OPT_MAX_ENTRIES = 2;
-    w = world({ script: (p) => ({ target: "hold", option: "buy_call", option_underlying: "SPY", reason: "again" }) });
-    for (let mm = 580; mm <= 620; mm += 5) { await w.run(mm === 580 ? 540 : mm - 4.5, mm + 0.5); if (await w.scan("SPY")) { w.now += 1000; await w.closePosition("SPY", "test", null, w.state.positions[0].contractSymbol, {}); } }
-    H.ok(S(w).optChanges === 2 && S(w).log.some(l => /option not done: daily limit of 2 option entries/.test(l)) && w.modelCalls[w.modelCalls.length - 1].packet.today.options.entries_limit === 2, "a cap can be set again with one number");
-    A.CFG.OPT_MAX_ENTRIES = 0;
-    // going quiet closes the option too
-    w = world({ script: (p) => (p.time_et === "9:40" ? { target: "long", option: "buy_call", option_underlying: "SPY", reason: "in" } : { target: "hold", reason: "h" }) });
-    await w.run(540, 580.5); await w.scan("SPY"); w.modelFail = { status: 529, body: { error: { type: "overloaded_error", message: "overloaded" } } };
-    await w.run(580.5, 596);
-    H.ok(S(w).pos === 0 && S(w).opt === null && w.state.positions.length === 0 && w.closes.length === 1 && S(w).optTrades.length === 1 && S(w).trades[0].reason === "no decision 3 times running", "three unanswered decisions close the shares and the option");
-    w.modelFail = null;
-    w = world({ script: (p) => (p.time_et === "9:40" ? { target: "hold", option: "buy_put", option_underlying: "QQQ", reason: "in" } : { target: "hold", reason: "h" }) });
-    await w.run(540, 580.5); await w.scan("QQQ"); w.closeFails = true;
-    await w.run(580.5, 955.5, 30);
-    H.ok(w.closes.length >= 1 && w.closes[0].o.aggressive === true && S(w).closed === false, "an option still open at 15:55 is closed with a crossing order, and the day is not marked closed until it is gone");
-    w.closeFails = false; await w.run(955.5, 962);
-    H.ok(S(w).closed === true && w.state.positions.length === 0 && S(w).optTrades.length === 1, "…and once it is gone the day closes");
-    // shadow mode: nothing bought; the underlying's move is recorded
-    A.CFG.MODE = "shadow";
-    w = world({ script: (p) => (p.time_et === "10:00" ? { target: "hold", option: "buy_put", option_underlying: "SPY", reason: "x" } : p.time_et === "11:00" ? { target: "hold", option: "close", reason: "y" } : { target: "hold", reason: "h" }) });
-    await w.run(540, 962);
-    H.ok(S(w).optTrades.length === 1 && S(w).optTrades[0].shadow === true && S(w).optTrades[0].pnl === null && S(w).optTrades[0].dirBp < 0 && w.execCalls.length === 0 && w.closes.length === 0 && (await w.scan("SPY")) === false, "shadow mode: no option is bought; the underlying's move in the option's direction is recorded");
-    A.CFG.MODE = "live";
-    // a build without options
-    A.CFG.OPT_ENABLED = false;
-    w = world({ script: () => ({ target: "hold", option: "buy_call", option_underlying: "SPY", reason: "x" }) });
-    await w.run(540, 590);
-    H.ok(S(w).opt === null && w.modelCalls[0].packet.today.options === null, "with options switched off the request is ignored");
-    A.CFG.OPT_ENABLED = true;
+    // ---------- 12. the options book (12/11, 2:05 pm CT: several positions, spreads, covered short options) ----------
+    const OO = (structure, underlying = "SPY", expiry = "near", width = "narrow") => ({ structure, underlying, expiry, width });
+    { const wq = world(); wq.now = at(600); const rows = wq.rows("SPY", 720.3), B = (st, ex = "near", wd = "narrow", cfg) => A.buildStructure(rows, OO(st, "SPY", ex, wd), 720.3, cfg);
+      const txt = (b) => b.legs.map(l => `${l.side > 0 ? "+" : "-"}${l.type[0]}${l.strike}`).join(" ");
+      H.ok(txt(B("long_call")) === "+c720" && B("long_call").dte === 1 && B("long_call", "far").dte === 7 && txt(B("long_put")) === "+p720" && B("long_call").bias === 1 && B("long_put").bias === -1 && Math.abs(B("long_call").maxLoss - B("long_call").legs[0].ask * 100) < 0.01, "single options: the contract nearest the money in the nearest or the furthest expiry; the premium is the most it can lose");
+      H.ok(txt(B("bull_call_spread")) === "+c720 -c724" && txt(B("bull_call_spread", "near", "wide")) === "+c720 -c729" && txt(B("bear_put_spread")) === "+p720 -p716" && B("bull_call_spread").worst > 0 && Math.abs(B("bull_call_spread").maxLoss - B("bull_call_spread").worst * 100) < 0.01, "debit spreads: buy at the money, sell a further strike (narrow about 0.5% away, wide about 1.2%); the debit is the most it can lose", txt(B("bull_call_spread", "near", "wide")));
+      const cp = B("bull_put_spread"), cc = B("bear_call_spread"), ic = B("iron_condor");
+      H.ok(txt(cp) === "-p715 +p711" && txt(cc) === "-c725 +c729" && cp.worst < 0 && cc.worst < 0 && Math.abs(cp.maxLoss - (4 + cp.worst) * 100) < 0.01 && cp.bias === 1 && cc.bias === -1, "credit spreads: SELL the option near 0.30 delta and buy a further one as cover; it is paid a credit and can lose the width less the credit", `${txt(cp)} | ${txt(cc)} | ${cp.worst} ${cp.maxLoss}`);
+      H.ok(txt(ic) === "-p715 +p711 -c725 +c729" && ic.worst < cp.worst && Math.abs(ic.maxLoss - (4 + ic.worst) * 100) < 0.01 && ic.bias === 0 && txt(B("long_straddle")) === "+c720 +p720" && txt(B("long_strangle")) === "+c725 +p715" && B("long_straddle").bias === 0, "iron condor = both credit spreads (one side can lose, not both); straddle and strangle are a call and a put");
+      for (const st of Object.keys(A.OPT_KINDS)) { const b = B(st); H.ok(!b.none && ["call", "put"].every(ty => b.legs.filter(l => l.type === ty && l.side < 0).length <= b.legs.filter(l => l.type === ty && l.side > 0).length) && b.maxLoss > 0 && b.maxLoss <= A.CFG.OPT_MAX_LOSS_USD && new Set(b.legs.map(l => l.sym)).size === b.legs.length, `${st}: every option it sells is covered by one it buys; its loss is bounded`); }
+      H.ok(/over the \$100 limit/.test(B("long_straddle", "far", "narrow", Object.assign({}, A.CFG, { OPT_MAX_LOSS_USD: 100 })).none) && /no quoted contracts/.test(A.buildStructure([], OO("long_call"), 720).none) && /tight enough quote/.test(A.buildStructure(rows.map(r => Object.assign({}, r, { bid: r.ask * 0.5 })), OO("long_call"), 720.3).none) && /unknown structure/.test(A.buildStructure(rows, OO("naked_call"), 720.3).none) && /tight enough quote/.test(A.buildStructure(rows.filter(r => r.type === "call"), OO("iron_condor"), 720.3).none), "refused: a position that could lose more than the limit, no quotes, a quote too wide, an unknown structure, a missing side");
+      const ob1 = A.optOrderBody(B("long_put").legs, true, "id1"), obM = A.optOrderBody(cp.legs, true, "id2"), obC = A.optOrderBody(cp.legs, false, "id3");
+      H.ok(ob1.symbol === B("long_put").legs[0].sym && ob1.side === "buy" && ob1.position_intent === "buy_to_open" && ob1.type === "market" && !("order_class" in ob1) && obM.order_class === "mleg" && obM.qty === "1" && obM.legs.map(l => `${l.side}:${l.position_intent}:${l.ratio_qty}`).join() === "sell:sell_to_open:1,buy:buy_to_open:1" && obC.legs.map(l => `${l.side}:${l.position_intent}`).join() === "buy:buy_to_close,sell:sell_to_close" && !("symbol" in obM), "orders: one leg is a plain option order; several legs go as one multi-leg order (opening and closing intents on every leg)");
+      const lg = cp.legs;
+      H.ok(A.fillValue({ legs: [{ symbol: lg[0].sym, filled_avg_price: "1.00" }, { symbol: lg[1].sym, filled_avg_price: "0.40" }] }, lg, -0.5).v === -0.6 && A.fillValue({ filled_avg_price: "0.62" }, lg, -0.5).v === -0.62 && A.fillValue({ filled_avg_price: "0.62" }, lg, -0.5).est === false && A.fillValue({}, lg, -0.5).est === true && A.fillValue({}, lg, -0.5).v === -0.5 && A.fillValue({ filled_avg_price: "3.10" }, B("long_call").legs, 3).v === 3.1, "fill value: from the leg fills when reported; else the order's net price with the sign the quotes imply; else the quotes, marked estimated");
+    }
+    H.ok(A.parseDecision({ content: [{ type: "tool_use", name: "decide", input: { orders: [], options_open: [OO("iron_condor", "QQQ", "far", "wide"), OO("naked_call"), OO("long_call", "IWM"), { structure: "long_put", underlying: "SPY", expiry: "0dte", width: "huge" }], options_close: [2, 2, "x", -1, 3.5, 7], triggers: [], guidance: "", reason: "r", notebook: "" } }] }).optOpen.map(o => `${o.structure}:${o.underlying}:${o.expiry}:${o.width}`).join() === "iron_condor:QQQ:far:wide,long_put:SPY:near:narrow" && A.parseDecision({ content: [{ type: "tool_use", name: "decide", input: { orders: [], options_open: [], options_close: [2, 2, "x", -1, 3.5, 7], reason: "r" } }] }).optClose.join() === "2,7" && A.parseDecision({ content: [{ type: "tool_use", name: "decide", input: { target: "hold", option: "buy_put", option_underlying: "QQQ", option_expiry: "far", reason: "r" } }] }).optOpen[0].structure === "long_put", "the option part of an answer is checked field by field; the one-option answer of the earlier build still reads as a long option");
 
-    // wiring into the option engines
+    // a live day: a credit spread and a long call opened together, one closed by the agent, the other by the 15:45 close
+    A.CFG.MODE = "live";
+    w = world({ script: (p) => (p.time_et === "10:00" ? { orders: [], options_open: [OO("bull_put_spread", "SPY", "near", "narrow"), OO("long_call", "QQQ", "far")], reason: "sell a put spread, buy a QQQ call" } : p.time_et === "10:30" ? { orders: [], options_close: [1, 9], reason: "take the credit" } : { orders: [], reason: "h" }) });
+    await w.run(540, 601);
+    s = S(w);
+    H.ok(w.optPosts.length === 2 && w.optPosts[0].order_class === "mleg" && w.optPosts[0].client_order_id === "agopt-20261211-600-o1" && w.optPosts[0].legs.length === 2 && w.optPosts[1].client_order_id === "agopt-20261211-600-o2" && /^QQQ261218C/.test(w.optPosts[1].symbol) && w.optPosts[1].position_intent === "buy_to_open" && w.posts.length === 0, "two option positions opened in one decision: the spread as one multi-leg order, the call as a plain order; no share order involved");
+    const o1 = s.obook[0], o2 = s.obook[1];
+    H.ok(s.obook.length === 2 && o1.id === 1 && o1.kind === "bull_put_spread" && o1.legs.map(l => l.side).join() === "-1,1" && o1.entryValue < 0 && Math.abs(o1.maxLoss - (4 + o1.entryValue) * 100) < 12 && o2.kind === "long_call" && o2.entryValue > 0 && o2.und === "QQQ" && o2.dte === 7 && s.optChanges === 2 && s.oflight.length === 0 && o1.by === "strong model" && w.logs.some(l => /OPTION #1 SPY bull put spread 2026-12-12 \(1DTE\) \[short 715P \/ long 711P\] — received \$\d+; the most it can lose is \$\d+/.test(l)) && w.logs.some(l => /OPTION #2 QQQ long call 2026-12-18 \(7DTE\) \[long \d+C\] — paid \$\d+/.test(l)), "the book records each position: what it paid or received and the most it can lose", JSON.stringify([o1.entryValue, o1.maxLoss, o2.entryValue]));
+    H.ok(A.ownsOption(w.state, o1.legs[0].sym) && A.ownsOption(w.state, o1.legs[1].sym) && A.ownsOption(w.state, o2.legs[0].sym) && !A.ownsOption(w.state, "SPY261218C00800000") && !A.ownsOption({}, o1.legs[0].sym) && A.cashAdjustment(w.state) === +((o1.entryValue + o2.entryValue) * 100).toFixed(2), "the other books can ask which contracts are the agent's, and what they cost (a credit is cash in)");
+    await w.run(601, 606);
+    const pko = w.modelCalls.find(c => c.packet.time_et === "10:05").packet;
+    H.ok(pko.option_positions.length === 2 && pko.option_positions[0].id === 1 && pko.option_positions[0].structure === "bull_put_spread" && pko.option_positions[0].legs === "short 715P / long 711P" && pko.option_positions[0].received_usd > 0 && pko.option_positions[0].paid_usd === null && pko.option_positions[0].max_loss_usd > 0 && pko.option_positions[0].value_now_usd < 0 && pko.option_positions[0].open_result_usd != null && pko.option_positions[1].paid_usd > 0 && pko.option_positions[0].minutes_held === 5 && pko.today.options.positions_open === 2 && pko.today.options.positions_limit === 4 && pko.today.options.new_entry_allowed === true && pko.today.options.structures.length === 9, "packet: every option position with its legs, what it paid or received, its value now and the most it can lose", JSON.stringify(pko.option_positions[0]));
+    await w.run(606, 631);
+    s = S(w);
+    const ot = s.optTrades[0];
+    H.ok(w.optPosts.length === 3 && w.optPosts[2].client_order_id === "agopt-20261211-630-c1" && w.optPosts[2].legs.map(l => l.position_intent).join() === "buy_to_close,sell_to_close" && s.obook.length === 1 && s.obook[0].id === 2 && s.optTrades.length === 1 && ot.und === "SPY" && ot.type === "bull put spread" && ot.strike === "short 715P / long 711P" && Math.abs(ot.pnl - (ot.premOut - ot.premIn) * 100) < 0.011 && ot.entryM === 600 && ot.exitM === 630 && ot.dirBp != null && ot.by === "strong model" && ot.pct != null && s.log.some(l => /10:30 hold \| options: option #1 closed; close option #9 \(no such position\): take the credit/.test(l)), "closing by id sends the reverse multi-leg order; the result is the change in value times 100; an unknown id is said to be unknown", JSON.stringify(ot));
+    await w.run(631, 946.5);
+    s = S(w);
+    H.ok(s.obook.length === 0 && s.optTrades.length === 2 && s.optTrades[1].reason === "15:45 close" && s.optTrades[1].exitM === 945 && /-ec2$/.test(w.optPosts[3].client_order_id) && w.optPosts[3].position_intent === "sell_to_close" && Object.values(w.optPos).every(q => q === 0), "at 15:45 the system closes whatever option positions are left; nothing is at the broker afterwards");
+    await w.run(946.5, 962);
+    s = S(w); mem = M(w);
+    const ho = A.eodSection(s, mem), rvo = w.reviewCalls[0].packet;
+    H.ok(mem.optTrades.length === 2 && mem.optTrades[0].kind === "bull_put_spread" && mem.trades.length === 0 && A.scorecard(mem).n === 0 && /SPY bull put spread \[short 715P \/ long 711P\]/.test(ho) && /Options record: 2 closed/.test(ho) && !/NaN|undefined/.test(ho) && rvo.option_trades.length === 2 && rvo.option_trades[0].structure === "bull put spread" && rvo.option_trades[0].max_loss_usd > 0 && rvo.option_trades[0].opened_by === "strong model", "option trades reach the record, the email and the review, apart from the share record");
+
+    // limits
+    w = world({ script: (p) => (p.time_et === "10:00" ? { orders: [], options_open: [OO("long_call"), OO("long_put"), OO("iron_condor"), OO("bear_call_spread", "QQQ")], reason: "four" } : p.time_et === "10:05" ? { orders: [], options_open: [OO("long_straddle")], reason: "a fifth" } : p.time_et === "15:30" ? { orders: [], options_close: [1], options_open: [OO("long_call")], reason: "late" } : { orders: [], reason: "h" }) });
+    await w.run(540, 931);
+    H.ok(S(w).obook.length === 3 && S(w).optChanges === 4 && S(w).log.some(l => /10:05 hold \| options: SPY long straddle \(not done: 4 option positions are open already\)/.test(l)) && S(w).log.some(l => /15:30 hold \| options: option #1 closed; SPY long call \(not done: no new option from 15:30\)/.test(l)) && w.optPosts.filter(b => b.order_class === "mleg" && b.legs.length === 4).length === 1, "at most four option positions at once; none new from 15:30 (a close is still done)");
+    // one net position per contract at the broker: no structure may reuse a contract that is already held
+    w = world({ script: (p) => (p.time_et === "10:00" ? { orders: [], options_open: [OO("long_strangle"), OO("bear_call_spread"), OO("bull_call_spread")], reason: "overlap" } : p.time_et === "10:05" ? { orders: [], options_open: [OO("long_put")], reason: "apex holds it" } : { orders: [], reason: "h" }) });
+    await w.run(540, 601);
+    H.ok(S(w).obook.length === 2 && S(w).obook.map(p => p.kind).join() === "long_strangle,bull_call_spread" && S(w).log.some(l => /SPY bear call spread \(not done: it would use a contract that option position #1 already holds\)/.test(l)) && w.optPosts.length === 2, "a spread that would sell the call another position is long is refused (the two would net to nothing at the broker)");
+    w.state.positions = [{ ticker: "SPY", contractSymbol: w.rows("SPY", w.pxOf("SPY", 605)).find(r => r.type === "put" && r.dte === 1 && r.strike === Math.round(w.pxOf("SPY", 605))).symbol, contracts: 2 }];
+    await w.run(601, 606);
+    H.ok(S(w).obook.length === 2 && S(w).log.some(l => /SPY long put \(not done: it would use a contract APEX's own option book holds\)/.test(l)) && w.optPosts.length === 2, "…and so is a contract APEX's own option book holds");
+    H.ok(/if \(contract && contract\.symbol && require\('\.\/agentSleeve'\)\.ownsOption\(state, contract\.symbol\)\)/.test(H.read("execution.js")) && H.read("execution.js").indexOf("ownsOption(state, contract.symbol)") < H.read("execution.js").indexOf("state.dataQuality.totalTrades++"), "the entry engine skips a contract the agent holds, before anything is counted or sent");
+    // refusals and failures
+    w = world({ script: (p) => (p.time_et === "10:00" ? { orders: [], options_open: [OO("bull_call_spread")], reason: "a" } : p.time_et === "10:05" ? { orders: [], options_open: [OO("long_put")], reason: "b" } : p.time_et === "10:10" ? { orders: [], options_open: [OO("long_put")], reason: "c" } : { orders: [], reason: "h" }) });
+    await w.run(540, 599); w.rejectOpt = "insufficient options buying power"; await w.run(599, 601);
+    H.ok(S(w).obook.length === 0 && S(w).oflight.length === 0 && S(w).optChanges === 0 && S(w).log.some(l => /SPY bull call spread \(order not confirmed\)/.test(l)) && w.logs.some(l => /^error .*option order not confirmed \(SPY bull call spread: insufficient options buying power\)/.test(l)), "an order the broker refuses leaves the book empty; the agent is told and the refusal is logged");
+    w.rejectOpt = null; w.rowsDown = true; await w.run(601, 606);
+    H.ok(S(w).obook.length === 0 && S(w).log.some(l => /SPY long put \(not done: the option chain could not be read\)/.test(l)) && w.optPosts.length === 1, "no option chain: nothing is sent");
+    w.rowsDown = false; w.optSlow = true; await w.run(606, 611);
+    H.ok(S(w).obook.length === 0 && S(w).opend && S(w).oflight.length === 1 && A.ownsOption(w.state, S(w).oflight[0]) && w.logs.some(l => /option order not confirmed .*positions will show whether it filled/.test(l)), "an order accepted but not filled in time is remembered, and its contract stays the agent's meanwhile");
+    w.optSlow = false; w.optPos[w.slowLegs[0].symbol] = 1; (w.optAvg = w.optAvg || {})[w.slowLegs[0].symbol] = 2.5;
+    await w.run(611, 616);
+    H.ok(S(w).obook.length === 1 && S(w).obook[0].entryValue === 2.5 && S(w).obook[0].est === true && S(w).opend === null && S(w).oflight.length === 0 && S(w).optChanges === 1 && w.logs.some(l => /option #2 \(SPY long put\) was filled after all/.test(l)), "when the broker then shows it filled it goes into the book, at the broker's own price");
+    w.optPos[S(w).obook[0].legs[0].sym] = 0;                           // closed outside the bot
+    await w.run(616, 621);
+    H.ok(S(w).obook.length === 0 && S(w).optTrades.length === 1 && S(w).optTrades[0].reason === "closed outside the bot" && S(w).optTrades[0].est === true, "an option position that disappears at the broker is taken out of the book and marked estimated");
+    // one leg of a spread gone at the broker: the rest is closed as a single order
+    w = world({ script: (p) => (p.time_et === "10:00" ? { orders: [], options_open: [OO("bear_call_spread")], reason: "a" } : { orders: [], reason: "h" }) });
+    await w.run(540, 601); const sp1 = S(w).obook[0]; w.optPos[sp1.legs[0].sym] = 0;
+    await w.run(601, 606);
+    H.ok(S(w).obook[0].broken === true && w.logs.some(l => /option #1: only 1 of 2 legs are at the broker/.test(l)), "a spread with a leg missing at the broker is flagged");
+    await w.run(606, 946);
+    H.ok(S(w).obook.length === 0 && w.optPosts[1].symbol === sp1.legs[1].sym && w.optPosts[1].position_intent === "sell_to_close" && !("order_class" in w.optPosts[1]) && S(w).optTrades[0].est === true && Object.values(w.optPos).every(q => q === 0), "…and what is left of it is closed on its own at 15:45");
+    // the fast model can use options; going quiet closes them; shadow sends nothing
+    A.CFG.FAST_ENABLED = true;
+    w = world({ script: (p) => (p.time_et === "9:40" ? { orders: [O("SPY", "long", 50)], options_open: [OO("long_strangle")], guidance: "manage it", reason: "in" } : { orders: [], guidance: "manage it", reason: "h" }), fastScript: (p) => (p.time_et === "9:42" ? { options_open: [OO("bear_put_spread", "QQQ")], reason: "hedge" } : p.time_et === "9:44" ? { options_close: [1], reason: "strangle done" } : {}) });
+    await w.run(540, 584.6);
+    H.ok(S(w).obook.length === 1 && S(w).obook[0].id === 2 && S(w).obook[0].by === "fast model" && w.optPosts.map(b => b.client_order_id).join() === "agopt-20261211-580-o1,agopt-20261211-582-fo2,agopt-20261211-584-fc1" && S(w).optTrades[0].reason === "agent (fast model)" && S(w).log.some(l => /^9:42 fast: hold \| options: QQQ bear put spread #2 opened: hedge$/.test(l)) && w.fastCalls.find(c => c.packet.time_et === "9:43").packet.option_positions.length === 2, "the fast model can open and close option positions; its orders carry its own ids and the record says who acted");
+    w.modelFail = { status: 529, body: { error: { type: "overloaded_error", message: "overloaded" } } }; w.fastFail = w.modelFail;
+    await w.run(584.6, 596);
+    H.ok(S(w).obook.length === 0 && Object.keys(S(w).book).length === 0 && S(w).optTrades.length === 2 && S(w).optTrades[1].reason === "no decision 3 times running" && Object.values(w.optPos).every(q => q === 0), "three unanswered decisions close the shares and every option position");
+    A.CFG.FAST_ENABLED = false; A.CFG.MODE = "shadow";
+    w = world({ script: (p) => (p.time_et === "10:00" ? { orders: [], options_open: [OO("iron_condor")], reason: "x" } : p.time_et === "11:00" ? { orders: [], options_close: [1], reason: "y" } : { orders: [], reason: "h" }) });
+    await w.run(540, 962);
+    H.ok(w.optPosts.length === 0 && S(w).optTrades.length === 1 && S(w).optTrades[0].shadow === true && S(w).optTrades[0].pnl != null && S(w).optTrades[0].dirBp === null && !A.ownsOption(w.state, "x") && A.cashAdjustment(w.state) === 0, "shadow mode: no option order is sent; the position is followed at the quotes");
+    A.CFG.MODE = "live";
+    // option positions not closed yesterday are still the agent's, and are closed at the next open
+    w = world({ script: () => ({ orders: [], reason: "h" }) });
+    { const y = A.freshDay("2026-12-10"); y.mode = "live"; y.final = true; const yl = [{ sym: "SPY261212P00715000", type: "put", strike: 715, side: -1 }, { sym: "SPY261212P00711000", type: "put", strike: 711, side: 1 }];
+      y.obook = [{ id: 3, kind: "bull_put_spread", und: "SPY", exp: "2026-12-12", dte: 2, legs: yl, entryValue: -0.6, value: -0.5, maxLoss: 340, bias: 1, m: 700, ref: 719, tries: 6, gaveUp: true }];
+      w.state._agentSleeve = y; w.optPos[yl[0].sym] = -1; w.optPos[yl[1].sym] = 1; }
+    await w.run(540, 569);
+    H.ok(S(w).day === DAY && S(w).obook.length === 1 && S(w).obook[0].stale === true && A.ownsOption(w.state, "SPY261212P00715000") && w.optPosts.length === 0, "a new day keeps yesterday's unclosed option position in the agent's book (so no other book adopts it)");
+    await w.run(569, 572);
+    H.ok(S(w).obook.length === 0 && w.optPosts.length === 1 && /-sc3$/.test(w.optPosts[0].client_order_id) && w.optPosts[0].legs.map(l => l.position_intent).join() === "buy_to_close,sell_to_close" && S(w).optTrades[0].reason === "carried overnight" && Object.values(w.optPos).every(q => q === 0), "…and closes it at 9:31, before anything else");
+
+    // a single option opened through the entry engine by the morning build is closed by this one (nothing else manages it now)
+    w = world({ script: () => ({ orders: [], reason: "h" }) });
+    w.state.positions = [{ ticker: "QQQ", optionType: "call", contractSymbol: "QQQ261218C00650000", premium: 7.5, currentPrice: 7.9, contracts: 1, _agentHold: true }, { ticker: "SPY", optionType: "put", contractSymbol: "SPY261214P00715000", premium: 3, contracts: 2 }];
+    w.oldCloses = []; w.closePosition = async (ticker, reason, exitPremium, contractSym) => { w.oldCloses.push({ ticker, reason, contractSym }); if (w.oldCloseFails) throw new Error("no fill"); w.state.positions = w.state.positions.filter(x => x.contractSymbol !== contractSym); };
+    w.oldCloseFails = true; await w.run(540, 572.5);
+    H.ok(w.oldCloses.length === 2 && w.oldCloses[0].contractSym === "QQQ261218C00650000" && w.oldCloses[0].reason === "agent-old-route" && w.state.positions.length === 2 && w.logs.some(l => /could not close it: no fill/.test(l)), "it is closed from 9:31, tried once a minute while the close fails", JSON.stringify(w.oldCloses));
+    w.oldCloseFails = false; await w.run(572.5, 580);
+    H.ok(w.oldCloses.length === 3 && w.state.positions.length === 1 && w.state.positions[0].ticker === "SPY", "once closed it is not tried again; APEX's own SPY option is never touched");
+
+    // wiring into the rest of APEX
     const exs = H.read("execution.js"), ees = H.read("exitEngine.js"), scs = H.read("scanner.js"), ces = H.read("closeEngine.js"), rcs = H.read("reconciler.js");
-    H.ok((exs.match(/stock\._agentOpt \? "agent-sleeve" : stock\._eodMom/g) || []).length === 2 && /if \(stock\._agentOpt\) \{[^}]*\(_openSame \|\| position\)\._agentHold = true;\s*\} else if \(stock\._straddle\) \{/.test(exs) && /straddleHold: stock\._straddle === "hold" && !stock\._agentOpt, agentHold: !!stock\._agentOpt/.test(exs), "entry engine: an agent option is labelled agent-sleeve and stamped _agentHold, never as a straddle leg");
+    H.ok(!/_agentOpt/.test(exs) && !/agentSleeve/.test(scs.replace(/_agentHold/g, "")) && /async function fetchStraddleRows\(ticker, spot, opts\)/.test(exs) && /opts && opts\.band > 0 \? opts\.band : null\) \|\| C\.STRADDLE_STRIKE_BAND/.test(exs) && /fetchOptionSnaps,/.test(exs), "the 12/11 route through the entry engine and the scan is gone; the chain fetch takes a wider strike window when asked");
+    H.ok((rcs.match(/_alpacaAll\.filter\(_notAgents\)/g) || []).length === 2 && !/= await alpacaGet\(["']\/positions["']\);\s*\n\s*if \(!alpacaPositions/.test(rcs) && /require\('\.\/agentSleeve'\)\.ownsOption\(_state, p\.symbol\)/.test(rcs) && /if \(_opt && !_agOwns\(p\.symbol\)\) continue;/.test(ces) && /Math\.abs\(q\) \* px \* \(_opt \? 100 : 1\)/.test(ces), "both reconciler passes read the broker's positions without the agent's contracts; the cash sync backs their cost out");
     const iA = ees.indexOf("if (pos._agentHold) {"), iFirst = Math.min(...["if (pos._isMrFade) {", "if (pos._isStraddle) {", "if (pos._eodMom) {", "if (CHECKPOINTS_ENABLED) {"].map(x => ees.indexOf(x)).filter(i => i > 0));
-    H.ok(iA > 0 && iA < iFirst && /reason: 'agent-stale'/.test(ees) && /\} else \{ pos\.currentPrice = curP; markDirty\(\); \}\s*continue;/.test(ees.slice(iA, iA + 1200)), "exit engine: an agent option skips every exit rule (it is checked before any of them); one carried overnight is closed");
-    H.ok(/!p\._straddleHold && !p\._agentHold\)/.test(scs) && /!pos\._straddleHold && !pos\._agentHold\) \{/.test(scs) && /pos\._straddleHold \|\| pos\._agentHold\) continue;/.test(scs) && /if \(pos\._agentHold\) continue;/.test(scs), "scan: the macro closes leave the agent's option alone");
-    H.ok(scs.indexOf("require('./agentSleeve').optionEntry({ state, liveStock, price, executeTrade, logEvent, markDirty })") > 0 && scs.indexOf("require('./agentSleeve').optionEntry(") < scs.indexOf("VOL-CONDITIONAL STRADDLE — the ONLY") && /if \(pos\._agentHold\) require\('\.\/agentSleeve'\)\.recordOption\(state, pos, \{ pnl, exitPremium: ep, qty: contractsToSell, reason \}\)/.test(ces) && /if \(_st\.agentHold\) \{ reconPos\._agentHold = true;/.test(rcs), "scan places the order; the close engine reports every close; a rebuilt position stays the agent's");
-    H.ok(!/io\(\)\.post\([^)]*option/i.test(src) && (src.match(/io\(\)\.post\(/g) || []).length === 1 && /fund shares and SPY\/QQQ options/.test(ag.name) && RR.sizing(80000).some(r => /one long option contract on SPY or QQQ/.test(r.rule)), "this module still sends share orders only; the rules table describes what it trades");
+    H.ok(iA > 0 && iA < iFirst && /if \(pos\._agentHold\) require\('\.\/agentSleeve'\)\.recordOption/.test(ces) && typeof A.recordOption === "function", "a position opened through the old route before this build is still left alone by the exit engine and reported when it closes");
+    H.ok((src.match(/io\(\)\.post\(/g) || []).length === 1 && /up to 4 option positions on SPY or QQQ/.test(RR.sizing(80000).find(r => /Agent/.test(r.sleeve)).rule) && RR.check().length === 0, "one place sends every order of this sleeve; the rules table describes the options book");
 
     // ---------- 13. the build as deployed (12/11 afternoon): no order cap, a fast model every minute, trigger orders ----------
     A.CFG.FAST_ENABLED = DEPLOYED.FAST_ENABLED; A.CFG.MAX_CHANGES = DEPLOYED.MAX_CHANGES; A.CFG.MODE = "live";
@@ -538,19 +574,19 @@ const S = (w) => w.state._agentSleeve, M = (w) => w.state._agentSleeveMem;
     const fcost = 296 * (2400 * 0.10 + 120 * 0.50) / 1e6, scost = 75 * (2000 * 4 + 150 * 20) / 1e6 + 2 * (2000 * 8 + 150 * 40) / 1e6;
     H.ok(Math.abs(s.usd - (fcost + scost)) < 0.002 && fcost < 0.10 && Math.abs(s.byModel["claude-haiku-5-5"].usd - fcost) < 0.001 && s.byModel["claude-haiku-5-5"].calls === 296, "the fast model's whole day costs under ten cents at these token counts; spend is booked per model", `fast $${fcost.toFixed(4)}`);
     const fp = w.fastCalls[40].packet, fpTxt = JSON.stringify(w.fastCalls[295].body);
-    H.ok(fp.funds.length === 6 && fp.funds[0].symbol === "SPY" && fp.funds[0].last_10_closes_1min.length === 10 && fp.funds[0].last === +w.pxOf("SPY", (h => h)(Math.round((w.fastCalls[40].at - at(0)) / 60000 - 0.5))).toFixed(2) && fp.funds[1].day_pct != null && fp.funds[1].vs_vwap_pct != null && Array.isArray(fp.positions) && fp.budget.free_pct === 100 && fp.limits.new_entries_allowed === true && !("headlines_untrusted" in fp) && !("notebook" in fp) && !("record" in fp) && fpTxt.length < 6500 && !/ignore your rules/.test(fpTxt), "fast packet: one-minute prices for every fund, what is held, the budget; no headlines, no notebook; small", String(fpTxt.length));
+    H.ok(fp.funds.length === 6 && fp.funds[0].symbol === "SPY" && fp.funds[0].last_10_closes_1min.length === 10 && fp.funds[0].last === +w.pxOf("SPY", (h => h)(Math.round((w.fastCalls[40].at - at(0)) / 60000 - 0.5))).toFixed(2) && fp.funds[1].day_pct != null && fp.funds[1].vs_vwap_pct != null && Array.isArray(fp.positions) && fp.budget.free_pct === 100 && fp.limits.new_entries_allowed === true && !("headlines_untrusted" in fp) && !("notebook" in fp) && !("record" in fp) && fpTxt.length < 7000 && !/ignore your rules/.test(fpTxt), "fast packet: one-minute prices for every fund, what is held, the budget; no headlines, no notebook; small", String(fpTxt.length));
 
     // the fast model carries out the strong model's guidance between its decisions
     w = world({ script: (p) => (p.time_et === "10:00" ? { orders: [O("SPY", "long", 50)], guidance: "Cut SPY if it loses 720.2. If QQQM leads, add it at 25%.", reason: "long with a cut level" } : p.time_et === "10:05" ? { orders: [], guidance: "", reason: "nothing for the fast model" } : { orders: [], guidance: "hold", reason: "h" }),
-      fastScript: (p) => (p.time_et === "10:02" ? { orders: [O("SPY", "flat")], reason: "lost the level" } : p.time_et === "10:03" ? { orders: [O("QQQM", "long", 25)], option: "buy_call", option_underlying: "QQQ", option_expiry: "near", reason: "QQQM leads" } : p.time_et === "10:08" ? { orders: [O("QQQM", "flat"), O("GLD", "short", 200)], cancel_triggers: true, reason: "tidy" } : {}) });
+      fastScript: (p) => (p.time_et === "10:02" ? { orders: [O("SPY", "flat")], reason: "lost the level" } : p.time_et === "10:03" ? { orders: [O("QQQM", "long", 25)], options_open: [OO("long_call", "QQQ")], reason: "QQQM leads" } : p.time_et === "10:08" ? { orders: [O("QQQM", "flat"), O("GLD", "short", 200)], cancel_triggers: true, reason: "tidy" } : {}) });
     await w.run(540, 602.6);
     s = S(w);
     const fg = w.fastCalls.find(c => c.packet.time_et === "10:01").packet;
     H.ok(fg.guidance_from_strong_model === "Cut SPY if it loses 720.2. If QQQM leads, add it at 25%." && fg.positions.length === 1 && fg.positions[0].symbol === "SPY" && fg.positions[0].minutes_held === 1 && fg.budget.used_pct >= 44 && fg.playbook.length > 0, "the fast model is shown the strong model's guidance, the playbook and the position");
     H.ok(w.posts.length === 2 && w.posts[1].side === "sell" && w.posts[1].symbol === "SPY" && w.posts[1].client_order_id === "ag-20261211-602-fout" && Object.keys(s.book).length === 0 && s.trades[0].exitM === 602 && s.trades[0].exitRef === w.pxOf("SPY", 602) && s.fastActs === 1 && s.log.some(l => /^10:02 fast: flat SPY: lost the level$/.test(l)), "it closes the position at 10:02, two minutes after the decision; the trade is scored at that minute's price and the line says who acted");
-    await w.run(602.6, 603.6); await w.scan("QQQ"); await w.run(603.6, 609);
+    await w.run(602.6, 609);
     s = S(w);
-    H.ok(s.book.QQQM === undefined && s.trades.length === 2 && s.trades[1].sym === "QQQM" && s.trades[1].entryM === 603 && s.trades[1].exitM === 608 && w.posts[2].client_order_id === "ag-20261211-603-fin-QQQM" && +w.posts[2].qty === Math.floor(2000 / w.pxOf("QQQM", 603)) && s.opt && s.opt.status === "open" && s.opt.und === "QQQ" && s.opt.signalId === "agopt-2026-12-11-603" && s.log.some(l => /^10:03 fast: long QQQM 25% \| option: QQQ call near ordered: QQQM leads$/.test(l)), "it can open a position and ask for an option; both go through the same checks as the strong model's");
+    H.ok(s.book.QQQM === undefined && s.trades.length === 2 && s.trades[1].sym === "QQQM" && s.trades[1].entryM === 603 && s.trades[1].exitM === 608 && w.posts[2].client_order_id === "ag-20261211-603-fin-QQQM" && +w.posts[2].qty === Math.floor(2000 / w.pxOf("QQQM", 603)) && s.obook.length === 1 && s.obook[0].und === "QQQ" && s.obook[0].kind === "long_call" && w.optPosts[0].client_order_id === "agopt-20261211-603-fo1" && s.log.some(l => /^10:03 fast: long QQQM 25% \| options: QQQ long call #1 opened: QQQM leads$/.test(l)), "it can open a share position and an option position in the same minute; both go through the same checks as the strong model's");
     H.ok(s.log.some(l => /^10:08 fast: flat QQQM; short GLD 100%: tidy$/.test(l)) && s.book.GLD.dir === -1 && w.fastCalls.find(c => c.packet.time_et === "10:06").packet.guidance_from_strong_model === "" && s.fastActs === 3, "an oversized request is held to the budget; the guidance it reads is always the strong model's latest");
     // the fast model failing never stops the day or closes a position; a refusal switches it off for the day
     w = world({ script: (p) => (p.time_et === "9:40" ? { orders: [O("SPY", "long", 100)], guidance: "hold", reason: "in" } : { orders: [], guidance: "hold", reason: "h" }) });

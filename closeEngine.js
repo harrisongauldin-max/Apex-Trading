@@ -198,11 +198,16 @@ async function syncCashFromAlpaca() {
       const ps = await alpacaGet("/positions");
       if (!Array.isArray(ps)) return null;
       let a = 0;
+      // 12/11: the agent sleeve's own option positions (agentSleeve.ownsOption) are not in this book either, so their cost is
+      // backed out like the share sleeves': a long option spent cash, a short one received it. One contract is 100 shares.
+      const _agOwns = (sym) => { try { return require('./agentSleeve').ownsOption(state, sym); } catch (_) { return false; } };
       for (const p of ps) {
-        if (!p || /\d{6}[CP]\d{8}$/.test(String(p.symbol || ""))) continue;      // an option: the options book's own
+        if (!p) continue;
+        const _opt = /\d{6}[CP]\d{8}$/.test(String(p.symbol || ""));
+        if (_opt && !_agOwns(p.symbol)) continue;                                  // an option: the options book's own
         const q = parseFloat(p.qty), px = parseFloat(p.avg_entry_price);
         if (!isFinite(q) || !isFinite(px) || !q) continue;
-        a += (q < 0 || p.side === "short" ? -1 : 1) * Math.abs(q) * px;
+        a += (q < 0 || p.side === "short" ? -1 : 1) * Math.abs(q) * px * (_opt ? 100 : 1);
       }
       return +a.toFixed(2);
     };

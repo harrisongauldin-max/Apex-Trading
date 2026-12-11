@@ -51,6 +51,23 @@ const fs = require("fs");
   await REC.runReconciliation();
   H.ok(st.positions.length === 1 && st.positions[0].contractSymbol === "SPY261106C00690000" && !LOG.some(l => /AAA.*(orphan|reconstruct)/i.test(l)), "reconciler ignores the AAA share position");
 
+  // 12/11: the agent sleeve keeps its own option positions. The reconciler must not adopt them and the cash sync backs their cost out.
+  const SHORT = { symbol: "SPY261218P00715000", qty: "-1", avg_entry_price: "2.40", side: "short" }, LONG = { symbol: "SPY261218P00711000", qty: "1", avg_entry_price: "1.60", side: "long" };
+  st._agentSleeve = { day: "2026-12-11", mode: "live", obook: [{ id: 1, kind: "bull_put_spread", legs: [{ sym: SHORT.symbol, side: -1 }, { sym: LONG.symbol, side: 1 }], entryValue: -0.8 }], oflight: [] };
+  positions = [{ symbol: "SPY261106C00690000", qty: "1", market_value: "510", avg_entry_price: "5.00" }, SHORT, LONG]; LOG.length = 0;
+  await REC.runReconciliation();
+  H.ok(st.positions.length === 1 && !LOG.some(l => /SPY261218P/.test(l)), "reconciler leaves the agent's option legs alone (not adopted, not reported)", LOG.join(" | ").slice(0, 300));
+  acct = { ...acct, cash: "80080" }; st.cash = 80000; LOG.length = 0;     // the $80 credit the spread brought in is the agent's, not the options book's
+  await CE.syncCashFromAlpaca();
+  H.ok(Math.abs(st.cash - 80000) < 0.01 && Math.abs(st._sipCashAdj - (-80)) < 0.01 && !LOG.some(l => /CASH SYNC/.test(l)), "cash sync backs out the agent's option positions (x100, a short leg negative): the $80 credit does not reach the options book", `cash ${st.cash}, adj ${st._sipCashAdj}`);
+  st._agentSleeve.oflight = ["SPY261218C00730000"]; positions = positions.concat([{ symbol: "SPY261218C00730000", qty: "1", avg_entry_price: "1.00", side: "long", market_value: "100" }]); LOG.length = 0;
+  await REC.runReconciliation();
+  H.ok(st.positions.length === 1, "a contract whose order the agent has just sent is the agent's too (never adopted in the gap before it is booked)");
+  st._agentSleeve = null; LOG.length = 0;
+  await REC.runReconciliation();
+  H.ok(st.positions.length > 1, "without that ownership the same contracts WOULD be adopted (the check above is doing the work)", String(st.positions.length));
+  st.positions.length = 1; positions = []; acct = { ...acct, cash: "80000" };
+
   // startup + manual cancel-all skip the sleeve's orders (source check: both filters present)
   const src = fs.readFileSync(H.R("server.js"), "utf8");
   H.ok((src.match(/isSipOrder\(o\)/g) || []).length >= 2, "server.js: startup cancel and /api/cancel-pending-orders both skip sip- orders");

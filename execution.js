@@ -546,6 +546,15 @@ async function executeTrade(stock, price, score, scoreReasons, vix, optionType =
   }
   delete stock._cachedContract;
 
+  // 12/11: the agent sleeve keeps its own option positions, and the broker holds ONE net position per contract.
+  // A contract the agent holds (or has an order out for) is not opened here as well: the two books could not be told apart.
+  try {
+    if (contract && contract.symbol && require('./agentSleeve').ownsOption(state, contract.symbol)) {
+      logEvent("skip", `${stock.ticker} - ${contract.symbol} is held by the agent sleeve - entry skipped (one net position per contract at the broker)`);
+      return false;
+    }
+  } catch (_) {}
+
   if (!contract) {
     // ── 7/30: THE BLACK-SCHOLES ESTIMATE FALLBACK THAT LIVED HERE IS REMOVED. DO NOT RESTORE. ──
     // It fabricated a contract with symbol:null when findContract came back empty. Because the
@@ -732,9 +741,9 @@ async function executeTrade(stock, price, score, scoreReasons, vix, optionType =
       for (const [_k, _v] of Object.entries(state._entryInFlight)) { const _t = typeof _v === "number" ? _v : (_v && _v.at) || 0; if (Date.now() - _t > 86400000) delete state._entryInFlight[_k]; }   // 10/28: prune (>1 day)
       // 10/28: carry the strategy so a reconcile that does rebuild this contract (after the 120s skip) restores its label
       state._entryInFlight[contract.symbol] = { at: Date.now(),
-        strategy: stock._agentOpt ? "agent-sleeve" : stock._eodMom ? "eod-momentum" : stock._straddle ? "vol-straddle" : stock._iTrend ? "intraday-trend" : stock._isTrend ? "trend-swing" : stock._structBreak ? "struct-break" : (stock._mrFade ? "mr-fade-lit" : (_mrScalp ? "mr-scalp" : (stock._mrStrong ? "mr" : "breakout-or-context"))),
-        iTrend: !!stock._iTrend, eodMom: !!stock._eodMom, isTrend: !!stock._isTrend, mrFade: !!stock._mrFade, straddle: !!stock._straddle && !stock._agentOpt, structBreak: !!stock._structBreak,
-        straddleHold: stock._straddle === "hold" && !stock._agentOpt, agentHold: !!stock._agentOpt, signalId: signalId || null,   // 11/08: a rebuilt straddle leg keeps its pair id
+        strategy: stock._eodMom ? "eod-momentum" : stock._straddle ? "vol-straddle" : stock._iTrend ? "intraday-trend" : stock._isTrend ? "trend-swing" : stock._structBreak ? "struct-break" : (stock._mrFade ? "mr-fade-lit" : (_mrScalp ? "mr-scalp" : (stock._mrStrong ? "mr" : "breakout-or-context"))),
+        iTrend: !!stock._iTrend, eodMom: !!stock._eodMom, isTrend: !!stock._isTrend, mrFade: !!stock._mrFade, straddle: !!stock._straddle, structBreak: !!stock._structBreak,
+        straddleHold: stock._straddle === "hold", signalId: signalId || null,   // 11/08: a rebuilt straddle leg keeps its pair id
         mrInv: stock._mrFade && typeof stock._mrFade.invalidationPx === "number" ? stock._mrFade.invalidationPx : null };
       const _MX = require('./midExec');
       const _steps = _MX.entrySteps(contract.bid, contract.ask);
@@ -926,7 +935,7 @@ async function executeTrade(stock, price, score, scoreReasons, vix, optionType =
     fastStopPct:    exitParams.fastStopPct,
     dteLabel:       exitParams.label,
     isMeanReversion: isMeanReversion,
-    entryStrategy:  stock._agentOpt ? "agent-sleeve" : stock._eodMom ? "eod-momentum" : stock._straddle ? "vol-straddle" : stock._iTrend ? "intraday-trend" : stock._isTrend ? "trend-swing" : stock._structBreak ? "struct-break" : (stock._mrFade ? "mr-fade-lit" : (_mrScalp ? "mr-scalp" : (stock._mrStrong ? "mr" : "breakout-or-context"))),   // 8/28: +intraday-trend
+    entryStrategy:  stock._eodMom ? "eod-momentum" : stock._straddle ? "vol-straddle" : stock._iTrend ? "intraday-trend" : stock._isTrend ? "trend-swing" : stock._structBreak ? "struct-break" : (stock._mrFade ? "mr-fade-lit" : (_mrScalp ? "mr-scalp" : (stock._mrStrong ? "mr" : "breakout-or-context"))),   // 8/28: +intraday-trend
     _mrScalp:       _mrScalp,                                              // 8/09: routes the fast scalp exits in exitEngine
     _mrEntryVWAP:   _mrScalp ? (stock._mrEntryVWAP || price || null) : null,   // reversion target = reclaim of entry VWAP
     dteBand:        dteBand || (_sameWeekLeg ? "sameweek" : "standard"),   // 6/30: A/B leg tag for twin-entry comparison
@@ -1080,11 +1089,7 @@ async function executeTrade(stock, price, score, scoreReasons, vix, optionType =
     (_openSame || position)._isMrFade = true;
     (_openSame || position)._mrInvalidation = (typeof stock._mrFade.invalidationPx === "number") ? stock._mrFade.invalidationPx : null;
   }
-  if (stock._agentOpt) {
-    // 12/11 (Harrison): an option bought for the agent sleeve (agentSleeve.optionEntry). It arrives on the pre-chosen-contract path
-    // (_straddle "hold": that contract, one contract) but is NOT a straddle leg: the agent closes it; the exit engine leaves it alone.
-    (_openSame || position)._agentHold = true;
-  } else if (stock._straddle) {
+  if (stock._straddle) {
     (_openSame || position)._isStraddle = true;
     if (stock._straddle === "hold") {   // 11/08
       const _sp = _openSame || position;
@@ -1559,9 +1564,10 @@ async function _fetchGexChainV1(ticker, spot) {
 
 // 11/08: the straddle chain — both types, strikes within STRADDLE_STRIKE_BAND of spot, every 1-7 DTE expiry, with quotes,
 // greeks and feed IV. Returns rows for straddleStrategy.pickPair (which picks the expiry and strike).
-async function fetchStraddleRows(ticker, spot) {
+// opts.band (12/11): a wider strike window for the agent sleeve's spreads; the straddle's own callers pass nothing and get what they always got
+async function fetchStraddleRows(ticker, spot, opts) {
   const C = require('./constants');
-  const band = C.STRADDLE_STRIKE_BAND || 0.01, dMin = Math.max(1, C.STRADDLE_DTE_MIN || 1), dMax = C.STRADDLE_DTE_MAX || 7;
+  const band = (opts && opts.band > 0 ? opts.band : null) || C.STRADDLE_STRIKE_BAND || 0.01, dMin = Math.max(1, C.STRADDLE_DTE_MIN || 1), dMax = C.STRADDLE_DTE_MAX || 7;
   const etToday = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
   const d0 = (k) => new Date(Date.parse(etToday + "T12:00:00Z") + k * 86400000).toISOString().slice(0, 10);
   const dte = (exp) => Math.round((Date.parse(exp + "T12:00:00Z") - Date.parse(etToday + "T12:00:00Z")) / 86400000);
@@ -1593,8 +1599,21 @@ async function fetchStraddleRows(ticker, spot) {
   return rows;
 }
 
+// 12/11: the latest quote of each option contract -> { SYM: { bid, ask, mid } } (the agent sleeve marks its own option positions with this)
+async function fetchOptionSnaps(symbols) {
+  const out = {};
+  for (let i = 0; i < (symbols || []).length; i += 25) {
+    const r = await alpacaGet(`/options/snapshots?symbols=${symbols.slice(i, i + 25).join(",")}&feed=${OPTION_FEED}`, ALPACA_OPT_SNAP).catch(() => null);
+    for (const [sym, sn] of Object.entries((r && r.snapshots) || {})) {
+      const q = (sn && sn.latestQuote) || {}, b = parseFloat(q.bp || 0), a = parseFloat(q.ap || 0);
+      out[sym] = { bid: b, ask: a, mid: b > 0 && a > 0 ? +((a + b) / 2).toFixed(4) : 0 };
+    }
+  }
+  return out;
+}
+
 module.exports = {
-  executeTrade, fetchStraddleRows,
+  executeTrade, fetchStraddleRows, fetchOptionSnaps,
   fetchGexChain,
   executeCreditSpread,
   findContract, bsStrikeForDelta, getOptionsPrice,

@@ -3343,13 +3343,6 @@ async function runScan() {
       } catch (_mrErr) { liveStock._mrFade = null; logEvent("filter", `[MR-FADE] ${liveStock.ticker} error: ${_mrErr && _mrErr.message}`); }
     }
 
-    // 12/11 (Harrison): the agent sleeve's option orders are placed here, inside the scan, so they go through the same entry engine
-    // as every other option trade, one at a time. The agent only records an intent (agentSleeve.handleOption); this picks it up.
-    if (liveStock && price > 0 && state._agentSleeve && state._agentSleeve.opt && state._agentSleeve.opt.status === "pending") {
-      try { await require('./agentSleeve').optionEntry({ state, liveStock, price, executeTrade, logEvent, markDirty }); }
-      catch (_agErr) { logEvent("warn", `[AGENT-SLEEVE] option entry: ${_agErr && _agErr.message}`); }
-    }
-
     // 9/14 (Harrison): VOL-CONDITIONAL STRADDLE — the ONLY negative-gamma edge this tape confirms.
     // Non-directional (ATM call + ATM put); fires only when neg gamma AND trailing 30-min range > 0.50%
     // (corr 0.87 with a straddle-payable forward move; 89% hit in the active bucket, 0% when dead).

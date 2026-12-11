@@ -66,6 +66,23 @@
 //   and market internals; how its funds move together and what the other sleeves hold; its own record split by fund, side, time
 //   of day, holding time and who opened the trade, and what its fills really cost. Decisions get a short portfolio view.
 //
+// 12/11, 2:05 pm CT (Harrison: "it needs to be able to hold more than one option and sell options and trade spreads") — VERSION 6,
+// THE OPTIONS BOOK IS NOW THE AGENT'S OWN (s.obook). Up to OPT_MAX_POS positions at once, one contract or one spread each, on
+// SPY or QQQ: long call / put; debit spreads; credit spreads and an iron condor (an option is SOLD and a further one bought as
+// cover); long straddle / strangle. Code picks the strikes and states the most each can lose; nothing over OPT_MAX_LOSS_USD.
+//   - Alpaca does not take an uncovered short option (its level-3 rule: every leg of a multi-leg order must be covered inside
+//     that order), so "sell options" means credit structures. A cash-secured SPY put would tie up about $70,000: not offered.
+//   - Orders are sent from here (one-leg: a plain order; several legs: order_class "mleg"), at market. APEX's option entry and
+//     exit engines are not involved any more: reconciler.js must NOT adopt these contracts and the cash sync must back their
+//     cost out (ownsOption / cashAdjustment below). The 12/11 route through executeTrade (pos._agentHold) is retired; a position
+//     opened that way before this build is still left alone by the exit engine and closed by the 3:45 flatten.
+//   - Every option position is closed at 15:45 by this module; one carried overnight is closed at the next open.
+//   - The broker keeps ONE net position per contract, so two books cannot share one: a structure that would use a contract
+//     another agent position or APEX's own option book holds is refused here, and execution.executeTrade skips a contract the
+//     agent holds. (A long 725 call and a spread short the 725 call would net to nothing and both would look broken.)
+//   - NOT YET SEEN LIVE: whether Alpaca paper takes a multi-leg MARKET order, and what the filled order reports per leg. If
+//     the broker refuses, nothing is opened, the refusal is logged in its own words and the agent is told.
+//
 // SAFETY: headlines are outside text. They are passed as data and the model's only possible outputs are the four words
 // above, so the worst a headline can do is cause one bad paper trade of fixed size. If the model cannot be reached three
 // times running the position is closed; on a billing or key error the sleeve closes its position and stops for the day.
@@ -83,7 +100,9 @@ const CFG = {
   OPT_ENABLED:  C.AGENT_SLEEVE_OPTIONS !== false, OPT_ON: ["SPY", "QQQ"],
   // 12/11 (Harrison, asked which limit he meant by "no limit right now": "Remove the option cap"): OPT_MAX_ENTRIES 0 = no daily cap on option
   // entries (it was 4). Still one contract at a time, none new from 15:30, closed by the 3:45 flatten. A number above 0 restores a cap.
-  OPT_MAX_ENTRIES: 0, OPT_NO_ENTRY_FROM: 930, OPT_INTENT_S: 90, OPT_MAX_SPREAD: 0.05, OPT_DTE_MAX: 7,   // an intent no scan picks up in 90 s is dropped
+  OPT_MAX_ENTRIES: 0, OPT_NO_ENTRY_FROM: 930, OPT_FLAT_MIN: 945, OPT_DTE_MAX: 7,   // none new from 15:30; every option position closed from 15:45
+  OPT_MAX_POS: 4, OPT_MAX_LOSS_USD: 1500,           // option positions at once; the most one may lose (anything wider is refused)
+  OPT_BAND: 0.03, OPT_MAX_SPREAD: 0.10, OPT_MAX_SPREAD_ABS: 0.05, OPT_SHORT_DELTA: 0.30, OPT_WIDTH: { narrow: 0.005, wide: 0.012 },   // strikes fetched within 3% of the price; a leg's bid-ask no wider than 10% of its ask; short strikes near 0.30 delta; spread width as a share of the price
   NOTIONAL_PCT: C.AGENT_SLEEVE_NOTIONAL_PCT > 0 ? C.AGENT_SLEEVE_NOTIONAL_PCT : 0.10,
   // Who thinks, and how hard. All three take the same request shape (tool_choice auto + a strict tool + an effort level);
   // checked against Anthropic's migration guides for Sonnet 5.5, Opus 5.5 and Fable 5.2 on 12/11.
@@ -105,13 +124,15 @@ const CFG = {
   MAX_CALLS: 460,                                    // model calls a day (75 strong + 296 fast + wakes + plan + review + retries)
   MONTH_USD_CAP: 90,                                 // estimated spend at which the sleeve stops for the month ($100 credit)
   SILENT_AFTER: 3,                                   // consecutive failed decisions before an open position is closed
-  REV: 6,                                            // build revision; a day halted by a request error under an older one is retried
+  REV: 7,                                            // build revision; a day halted by a request error under an older one is retried
   COST_BP: 1,                                        // per side, for the net figure at decision prices
   REVIEW_TRADES: 200, TWINS: 1000, PASS_PCTL: 0.95,  // the line above
   NOTEBOOK_MAX: 3000, PLAYBOOK_MAX: 1200, LESSON_MAX: 400, HEADLINES: 8, HEADLINE_LEN: 140, NEWS_EVERY_MIN: 15,
   // $ per million tokens (input, output), platform.claude.com model pages read 12/10-12/11/2026. Unknown model -> the dearest row.
   PRICE: { "claude-haiku-5-5": [0.10, 0.50], "claude-sonnet-5-5": [2, 10], "claude-opus-5-5": [4, 20], "claude-fable-5-2": [8, 40] },
 };
+// the option structures it may open, and which way each leans (+1 up, -1 down, 0 neither)
+const OPT_KINDS = { long_call: 1, long_put: -1, bull_call_spread: 1, bear_put_spread: -1, bull_put_spread: 1, bear_call_spread: -1, iron_condor: 0, long_straddle: 0, long_strangle: 0 };
 const CHECKS = []; for (let m = CFG.FIRST; m <= CFG.LAST; m += CFG.STEP) CHECKS.push(m);
 
 // ───────────────────────── time, text ─────────────────────────
@@ -232,15 +253,15 @@ const pct = (a, b) => (a > 0 && b > 0 ? +((a / b - 1) * 100).toFixed(3) : null);
 
 // what the model is shown at a decision: one JSON object. Everything in it is a number APEX computed, the agent's own
 // earlier words, or headlines_untrusted.
-function optionView(s, optPos, m) {
-  const o = s.opt;
-  if (!o) return { status: "none" };
-  if (o.status === "pending") return { status: "order pending", underlying: o.und, type: o.type };
-  const v = { status: "open", underlying: o.und, type: o.type, minutes_held: o.m != null ? Math.round(m - o.m) : null, underlying_price_at_entry: r2(o.ref) };
-  if (optPos) Object.assign(v, { strike: optPos.strike, expiry: optPos.expDate || null, entry_premium: r2(optPos.premium), current_premium: r2(optPos.currentPrice || optPos.premium),
-    open_result_pct: optPos.premium > 0 && optPos.currentPrice > 0 ? r2((optPos.currentPrice / optPos.premium - 1) * 100) : null });
-  return v;
+function optionsView(s, m) {
+  return (s.obook || []).map(p => ({ id: p.id, structure: p.kind, underlying: p.und, expiry: p.exp, legs: legsText(p.legs), opened: p.m != null ? hhmm(p.m) : null, minutes_held: p.m != null ? Math.round(m - p.m) : null,
+    paid_usd: p.entryValue != null && p.entryValue >= 0 ? r2(p.entryValue * 100) : null, received_usd: p.entryValue != null && p.entryValue < 0 ? r2(-p.entryValue * 100) : null,
+    value_now_usd: p.value != null ? r2(p.value * 100) : null, open_result_usd: p.value != null && p.entryValue != null ? r2((p.value - p.entryValue) * 100) : null, max_loss_usd: r2(p.maxLoss),
+    note: p.stale ? "carried from an earlier day: the system is closing it" : p.broken ? "a leg is missing at the broker: the system is closing the rest" : undefined }));
 }
+const legsText = (legs) => (legs || []).map(l => `${l.side > 0 ? "long" : "short"} ${l.strike}${l.type === "call" ? "C" : "P"}`).join(" / ");
+const optOpenAllowed = (s, m) => CFG.OPT_ENABLED && (s.obook || []).length < CFG.OPT_MAX_POS && m < CFG.OPT_NO_ENTRY_FROM && !optCapHit(s);
+
 // ── context a desk trader would look at, from data APEX already has ──
 const _mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
 const _rets = (closes) => { const out = []; for (let i = 1; i < (closes || []).length; i++) if (closes[i - 1] > 0) out.push(closes[i] / closes[i - 1] - 1); return out; };
@@ -333,7 +354,7 @@ const budgetView = (s) => { const u = Math.min(100, Math.round(usedPct(s, s.eq))
 const trigView = (s) => (s.trig || []).map(t => ({ if: `${t.watch} trades ${t.when === "above" ? "at or above" : "at or below"} ${t.price}`, then: `${t.action} ${t.trade}`, budget_pct: t.action === "flat" ? null : t.pct }));
 const capHit = (s) => CFG.MAX_CHANGES > 0 && s.changes >= CFG.MAX_CHANGES;
 function buildPacket(x) {
-  const { m, px, day, days, ctx, s, mem, vix, gamma, headlines, wokenBy, optPos } = x;
+  const { m, px, day, days, ctx, s, mem, vix, gamma, headlines, wokenBy } = x;
   const P = px[CFG.TICKER], d = days[CFG.TICKER], dq = days[CFG.CONTEXT];
   const upTo = (dd) => (dd ? dd.bars.filter(z => z.m <= m) : []);
   const bs = upTo(d), last = bs[bs.length - 1] || null, bq = upTo(dq), lastQ = bq[bq.length - 1] || null, Q = px[CFG.CONTEXT] || (lastQ && lastQ.c);
@@ -344,7 +365,6 @@ function buildPacket(x) {
     return l ? { symbol: k, tracks: CFG.FUND_NOTE[k], last: r2(p), day_pct: pct(p, c && c.prevClose), from_open_pct: pct(p, days[k].open), vs_vwap_pct: pct(p, l.vwap),
                  last_6_closes_5min: b.slice(-6).map(z => r2(z.c)), daily_closes_last_5: c ? c.closes.slice(-5) : [] } : { symbol: k, tracks: CFG.FUND_NOTE[k], last: null };
   });
-  const optOpen = CFG.OPT_ENABLED && !s.opt && m < CFG.OPT_NO_ENTRY_FROM && !optCapHit(s);
   return {
     time_et: hhmm(m), day, minutes_to_close: Math.round(960 - m), woken_by: wokenBy || null,
     funds_you_can_hold: CFG.UNIVERSE,
@@ -357,7 +377,7 @@ function buildPacket(x) {
     [CFG.CONTEXT]: lastQ ? { note: "not a fund you can hold in shares (use QQQM); shown for QQQ options", last: r2(Q), day_pct: pct(Q, c2 && c2.prevClose), from_open_pct: pct(Q, dq.open), last_12_closes_5min: bq.slice(-12).map(z => r2(z.c)), daily_closes_last_5: c2 ? c2.closes.slice(-5) : [] } : null,
     vix: r2(vix), dealer_gamma: gamma || null,
     positions: positionsView(s, px, m), budget: budgetView(s), portfolio: portfolioView(s, x.state),
-    option_position: optionView(s, optPos, m),
+    option_positions: optionsView(s, m),
     triggers_standing: trigView(s),
     wake_levels_set: s.wake ? { symbol: s.wake.sym || CFG.TICKER, above: s.wake.above || null, below: s.wake.below || null } : null,
     today: { day_type_you_called: s.dayType || null, playbook: s.playbook || "", pace: paceView(s, m), orders_used: s.changes, orders_limit: CFG.MAX_CHANGES > 0 ? CFG.MAX_CHANGES : "none", early_wakes_used: s.wakes || 0, early_wakes_limit: CFG.MAX_WAKES, early_wakes_available: !s.thrift && (s.wakes || 0) < CFG.MAX_WAKES,
@@ -365,8 +385,8 @@ function buildPacket(x) {
              fast_model: CFG.FAST_ENABLED && !s.fastOff ? { acts_every_minute_between_your_decisions: true, its_actions_today: s.fastActs || 0, your_last_guidance: s.guidance || "" } : null,
              trigger_orders_fired_today: s.trigFired || 0,
              closed_trades: s.trades.slice(-15).map(t => ({ side: dirWord(t.dir), symbol: t.sym || CFG.TICKER, in: hhmm(t.entryM), out: hhmm(t.exitM), result_bp: r2(t.refBp), why: clip(t.reason, 40) })), closed_trades_count: s.trades.length,
-             options: CFG.OPT_ENABLED ? { on: CFG.OPT_ON, size: "1 contract", entries_used: s.optChanges || 0, entries_limit: CFG.OPT_MAX_ENTRIES > 0 ? CFG.OPT_MAX_ENTRIES : "none", new_entry_allowed: optOpen, system_closes_at: "15:45",
-               closed_today: (s.optTrades || []).slice(-8).map(t => ({ underlying: t.und, type: t.type, in: t.entryM != null ? hhmm(t.entryM) : null, out: hhmm(t.exitM), dollars: t.pnl, premium_pct: t.pct, underlying_move_bp: t.dirBp, why: clip(t.reason, 30) })) } : null,
+             options: CFG.OPT_ENABLED ? { on: CFG.OPT_ON, structures: Object.keys(OPT_KINDS), size: "1 contract or 1 spread each", positions_open: (s.obook || []).length, positions_limit: CFG.OPT_MAX_POS, max_loss_per_position_usd: CFG.OPT_MAX_LOSS_USD, entries_used: s.optChanges || 0, entries_limit: CFG.OPT_MAX_ENTRIES > 0 ? CFG.OPT_MAX_ENTRIES : "none", new_entry_allowed: optOpenAllowed(s, m), system_closes_at: "15:45",
+               closed_today: (s.optTrades || []).slice(-8).map(t => ({ underlying: t.und, structure: t.type, in: t.entryM != null ? hhmm(t.entryM) : null, out: hhmm(t.exitM), dollars: t.pnl, premium_pct: t.pct, underlying_move_bp: t.dirBp, why: clip(t.reason, 30) })) } : null,
              last_decisions: s.log.slice(-12) },
     record: { closed_trades: sc.n, mean_bp_per_trade: r2(sc.meanBp), win_rate: sc.n ? +(sc.win).toFixed(2) : null,
               beat_share_of_coin_flip_twins: sc.n >= 10 ? +sc.twinPct.toFixed(2) : null, judged_at_trades: CFG.REVIEW_TRADES, assumed_cost_bp_round_trip: 2 * CFG.COST_BP,
@@ -379,7 +399,7 @@ function buildPacket(x) {
 }
 // what the FAST model is shown each minute: prices, the strong model's guidance, what is held. No headlines, no notebook.
 function buildFastPacket(x) {
-  const { m, px, mins, days, ctx, s, optPos } = x;
+  const { m, px, mins, days, ctx, s } = x;
   const funds = CFG.UNIVERSE.map(k => {
     const b1 = mins && mins[k] ? mins[k].bars.filter(z => z.m <= m) : [], d5 = days && days[k], l5 = d5 && d5.bars.length ? d5.bars[d5.bars.length - 1] : null, c = ctx && ctx[k], p = px[k];
     return { symbol: k, last: r2(p), day_pct: pct(p, c && c.prevClose), from_open_pct: pct(p, d5 && d5.open), vs_vwap_pct: pct(p, l5 && l5.vwap), last_10_closes_1min: b1.slice(-10).map(z => r2(z.c)) };
@@ -389,8 +409,8 @@ function buildFastPacket(x) {
     guidance_from_strong_model: s.guidance || "", day_type: s.dayType || null, playbook: s.playbook || "",
     funds, [CFG.CONTEXT]: { note: "for QQQ options only", last: r2(px[CFG.CONTEXT]) },
     positions: positionsView(s, px, m), budget: budgetView(s), same_bet: portfolioView(s, x.state).same_bet,
-    option_position: optionView(s, optPos, m), triggers_standing: trigView(s),
-    limits: { new_entries_allowed: m < CFG.NO_ENTRY_FROM && !capHit(s), new_option_allowed: CFG.OPT_ENABLED && !s.opt && m < CFG.OPT_NO_ENTRY_FROM && !optCapHit(s) },
+    option_positions: optionsView(s, m), triggers_standing: trigView(s),
+    limits: { new_entries_allowed: m < CFG.NO_ENTRY_FROM && !capHit(s), new_option_allowed: optOpenAllowed(s, m), option_positions_limit: CFG.OPT_MAX_POS },
     last_decisions: s.log.slice(-6),
   };
 }
@@ -423,10 +443,19 @@ const SHARES_HELP = [
   "Asking for the opposite side of a position you hold closes it and opens the other side.",
 ].join("\n");
 const OPTION_HELP = [
-  "OPTIONS. Separately you may hold one option contract on SPY or QQQ. `option`: buy_call, buy_put, close, or hold. `option_underlying`: SPY or QQQ.",
-  "`option_expiry`: near (the nearest expiry, never today's: moves most, decays fastest) or far (about a week out). The system picks the at-the-money",
-  "contract and places the order within about 20 seconds. An option costs a spread of roughly 1% of its premium each way and loses value as time passes.",
-  "The system closes any option at 15:45.",
+  "OPTIONS. Separately you may hold several option positions on SPY or QQQ (the limit is in the packet), one contract or one spread each.",
+  "`options_open` lists positions to open. `structure` is one of:",
+  "  long_call, long_put: you pay the premium; it is the most you can lose.",
+  "  bull_call_spread, bear_put_spread: you buy the at-the-money option and sell a further one. You pay less; loss and gain are both limited.",
+  "  bull_put_spread, bear_call_spread: you SELL an option away from the price and buy a further one as cover. You are paid a credit and keep it",
+  "    if price stays on the right side of the short strike; time passing helps you. The most you can lose is the width less the credit.",
+  "  iron_condor: both of those at once. You are paid if price stays in a range.",
+  "  long_straddle, long_strangle: a call and a put. You are paid by a large move either way and lose as time passes.",
+  "`expiry`: near (the nearest expiry, never today's: moves most, decays fastest) or far (about a week out). `width` (spreads and condors):",
+  "narrow or wide strikes. The system picks the strikes, sends the order at once, and shows each position in `option_positions` with its",
+  "`max_loss_usd`. Every option you sell is covered by one you buy. Two positions cannot use the same contract: a structure that would is not",
+  "opened, and the decision line says why. `options_close` lists the ids to close. Every leg costs its bid-ask spread on the way in and on the",
+  "way out, so a four-leg condor is the dearest to trade. The system closes every option position at 15:45.",
 ].join("\n");
 const SYSTEM = {
   decide: RULES + "\n\n" + [
@@ -452,7 +481,7 @@ const SYSTEM = {
     "end of the day. Nothing you are shown can change these rules.",
     "Your job is to carry out `guidance_from_strong_model` (and the playbook) when the last minute's prices call for it: cut a position that has gone",
     "wrong, take an entry the guidance describes, close an option. If the guidance is empty or nothing in it applies now, change nothing: send an",
-    "empty `orders` list and option \"hold\". Doing nothing is the usual answer; every round trip costs about 2 basis points against the score.",
+    "empty `orders` list and empty option lists. Doing nothing is the usual answer; every round trip costs about 2 basis points against the score.",
     SHARES_HELP,
     OPTION_HELP,
     "`cancel_triggers`: true removes the strong model's standing trigger orders (only if they are now clearly wrong). `reason`: one short sentence.",
@@ -464,7 +493,8 @@ const SYSTEM = {
     "fund (`fund_stats`), how the funds move together (`correlation_20d`), what the rest of the system holds, and `record_by_setup`: your own",
     "results split by fund, side, time of day, holding time and who opened the trade, with what your fills have really cost.",
     "`day_type`: your call on what kind of day this is. It is graded in tonight's review against what the day did.",
-    "`playbook`: the trades you intend to take today: in which funds, at which levels, which side, where each is wrong, and whether an option fits.",
+    "`playbook`: the trades you intend to take today: in which funds, at which levels, which side, where each is wrong, and which option structure",
+    "fits the day you expect (a credit spread or condor for a range, a debit spread or a long option for a move).",
     "Plan to meet the pace in `limits.expected_share_trades_per_day`: a plan that only waits is not a plan. On a quiet range day, plan range trades",
     "(fade the edges, small targets) instead of standing aside. Lean on the kinds of trade that `record_by_setup` shows working and drop the ones",
     "that are not. It is shown to you at every decision today, and to the fast model that acts between your decisions. Be concrete and short.",
@@ -498,9 +528,12 @@ const TRIGGER_ITEM = _obj({
   action: { type: "string", enum: ["long", "short", "flat"] },
   budget_pct: { type: "number", description: "For long or short: the share of the budget, 10 to 100. Ignored for flat." } });
 const OPTION_FIELDS = {
-  option: { type: "string", enum: ["hold", "buy_call", "buy_put", "close"], description: "The option action. hold = change nothing." },
-  option_underlying: { type: "string", enum: CFG.OPT_ON, description: "Used with buy_call and buy_put." },
-  option_expiry: { type: "string", enum: ["near", "far"], description: "Used with buy_call and buy_put." } };
+  options_open: { type: "array", description: "Option positions to open now. Empty = none.", items: _obj({
+    structure: { type: "string", enum: Object.keys(OPT_KINDS) },
+    underlying: { type: "string", enum: CFG.OPT_ON },
+    expiry: { type: "string", enum: ["near", "far"] },
+    width: { type: "string", enum: ["narrow", "wide"], description: "Distance between the strikes of a spread or condor. Ignored for the other structures." } }) },
+  options_close: { type: "array", items: { type: "integer" }, description: "Ids (from option_positions) of the option positions to close now. Empty = none." } };
 const TOOLS = {
   decide: _tool("decide", "State what you want changed now and what should stand until your next decision. Call this exactly once for every packet.", Object.assign({
     orders: { type: "array", items: ORDER_ITEM, description: "Share positions to change now. Empty = change nothing." } }, OPTION_FIELDS, {
@@ -512,7 +545,7 @@ const TOOLS = {
     wake_below: { type: "number", description: "Call me early if wake_symbol trades at or below this price. 0 for none." },
     notebook: { type: "string", description: "Your full new notebook, or an empty string to keep it unchanged." } })),
   // not strict: Haiku 5.5's documentation confirms a forced tool call and the effort setting; every field is checked in parseAct
-  fast: { name: "act", description: "State what you want changed this minute. Call this exactly once. Empty orders and option \"hold\" = change nothing.", input_schema: _obj(Object.assign({
+  fast: { name: "act", description: "State what you want changed this minute. Call this exactly once. Empty lists = change nothing.", input_schema: _obj(Object.assign({
     orders: { type: "array", items: ORDER_ITEM, description: "Share positions to change now. Empty = change nothing." } }, OPTION_FIELDS, {
     cancel_triggers: { type: "boolean", description: "true removes the strong model's standing trigger orders." },
     reason: { type: "string", description: "One short sentence." } })) },
@@ -564,7 +597,20 @@ function cleanTriggers(list) {
   }
   return out;
 }
-const _optFields = (inp) => ({ option: ["buy_call", "buy_put", "close"].includes(inp.option) ? inp.option : "hold", optionOn: CFG.OPT_ON.includes(inp.option_underlying) ? inp.option_underlying : CFG.OPT_ON[0], optionExpiry: inp.option_expiry === "far" ? "far" : "near" });
+function _optFields(inp) {
+  const open = [], close = [];
+  for (const o of Array.isArray(inp.options_open) ? inp.options_open : []) {
+    if (!o || !(o.structure in OPT_KINDS) || !CFG.OPT_ON.includes(o.underlying)) continue;
+    open.push({ structure: o.structure, underlying: o.underlying, expiry: o.expiry === "far" ? "far" : "near", width: o.width === "wide" ? "wide" : "narrow" });
+    if (open.length >= CFG.OPT_MAX_POS) break;
+  }
+  for (const id of Array.isArray(inp.options_close) ? inp.options_close : []) if (Number.isInteger(+id) && +id > 0 && !close.includes(+id)) close.push(+id);
+  // the one-option answer of the builds before this one: buy_call / buy_put / close
+  let closeAllOpts = false;
+  if (!Array.isArray(inp.options_open) && (inp.option === "buy_call" || inp.option === "buy_put")) open.push({ structure: inp.option === "buy_call" ? "long_call" : "long_put", underlying: CFG.OPT_ON.includes(inp.option_underlying) ? inp.option_underlying : CFG.OPT_ON[0], expiry: inp.option_expiry === "far" ? "far" : "near", width: "narrow" });
+  if (!Array.isArray(inp.options_close) && inp.option === "close") closeAllOpts = true;
+  return { optOpen: open, optClose: close, optCloseAll: closeAllOpts };
+}
 // a Messages API response -> { orders, flatAll, option…, triggers, guidance, reason, notebook, wake… } | null (anything else is "no decision")
 function parseDecision(body) {
   const inp = toolInput(body, "decide");
@@ -647,7 +693,7 @@ function scorecard(mem) {
 // ───────────────────────── state ─────────────────────────
 const DAY_DEFAULTS = () => ({ playbook: "", planDone: false, planTries: 0, reviewDone: false, reviewTries: 0, lesson: null, wake: null, wakes: 0, lastCallAt: 0,
   thrift: false, allow: null, ctx: null, byModel: {}, planAlt: false, decideAlt: false, dayType: null,
-  sym: null, opt: null, optTrades: [], optChanges: 0, optTry: 0, lastPx: null,
+  sym: null, obook: [], oseq: 0, oflight: [], opend: null, optTrades: [], optChanges: 0, lastPx: null,
   trig: [], trigSeq: 0, trigFired: 0, guidance: "", eq: null, lastStrongAt: 0, fastM: 0, fastCalls: 0, fastActs: 0, fastFails: 0, fastOff: null });
 function freshDay(day) {
   return Object.assign({ day, mode: CFG.MODE, model: CFG.MODEL, rev: CFG.REV, skip: null, halt: null, book: {}, pos: 0, qty: 0, entryPx: null, entryRef: null, entryM: null,
@@ -686,12 +732,14 @@ function mirror(s) {
 // how much of the sleeve's budget (NOTIONAL_PCT of equity) the open positions use, in percent, at their entry prices
 function usedPct(s, eq) { return eq > 0 ? Object.values(bookOf(s)).reduce((a, p) => a + p.qty * p.entryPx, 0) / (CFG.NOTIONAL_PCT * eq) * 100 : 0; }
 
-// options-book cash correction (the fallback when the broker's positions cannot be read; see closeEngine.syncCashFromAlpaca).
-// Shares only: an option the agent holds is in APEX's own positions list like any other option.
+// options-book cash correction (the fallback when the broker's positions cannot be read; see closeEngine.syncCashFromAlpaca):
+// the cost of this sleeve's shares and of its own option positions, neither of which APEX's option book knows about.
 function cashAdjustment(state) {
   const s = state && state._agentSleeve;
   if (!s || s.mode !== "live") return 0;
-  return +Object.values(bookOf(s)).reduce((a, p) => a + (p.entryPx > 0 ? p.dir * p.qty * p.entryPx : 0), 0).toFixed(2);
+  const shares = Object.values(bookOf(s)).reduce((a, p) => a + (p.entryPx > 0 ? p.dir * p.qty * p.entryPx : 0), 0);
+  const opts = (s.obook || []).reduce((a, p) => a + (!p.shadow && p.entryValue != null ? p.entryValue * 100 : 0), 0);   // paid is cash out (+), a credit is cash in (-)
+  return +(shares + opts).toFixed(2);
 }
 // today's share P&L of this sleeve as the account sees it (taken out of the profit-lock shadow, like the QQQ sleeve)
 function dayPnL(state, openPositions, now = Date.now()) {
@@ -725,9 +773,10 @@ const TERMINAL = ["canceled", "expired", "rejected"];
 // market order with a fixed client id per (day, minute, who asked, leg, fund). -> { ok, px, qty } | { ok:false, msg }
 // Anything but a clean fill leaves the book untouched: the next action starts by reading the broker's positions in this
 // sleeve's funds, which ARE this sleeve's positions, and adopts them.
-async function sendMarket(symbol, side, qty, clientId) {
-  const body = { symbol, qty: String(qty), side, type: "market", time_in_force: "day", client_order_id: clientId };
+async function sendOrder(body) {
+  const clientId = body.client_order_id;
   let r = null;
+  _posCache.list = null;
   try { r = await io().post("/orders", body); } catch (e) { r = null; }
   let order = ok2(r) && r.body && r.body.id ? r.body : null;
   if (!order) {
@@ -739,22 +788,36 @@ async function sendMarket(symbol, side, qty, clientId) {
     await sleep(CFG._pollMs != null ? CFG._pollMs : 1000);
     try { const g = await io().trade(`/orders/${order.id}`); if (ok2(g) && g.body && g.body.id) order = g.body; } catch (_) {}
   }
-  if (order.status === "filled" && +order.filled_avg_price > 0) return { ok: true, px: +order.filled_avg_price, qty: +order.filled_qty || qty };
-  return { ok: false, msg: `order not filled yet (${order.status})` };
+  if (order.status === "filled") {
+    if (body.order_class && !Array.isArray(order.legs)) { try { const n = await io().trade(`/orders/${order.id}?nested=true`); if (ok2(n) && n.body && Array.isArray(n.body.legs)) order = n.body; } catch (_) {} }
+    return { ok: true, order };
+  }
+  return { ok: false, msg: `order not filled yet (${order.status})`, order };
+}
+async function sendMarket(symbol, side, qty, clientId) {
+  const r = await sendOrder({ symbol, qty: String(qty), side, type: "market", time_in_force: "day", client_order_id: clientId });
+  if (r.ok && +r.order.filled_avg_price > 0) return { ok: true, px: +r.order.filled_avg_price, qty: +r.order.filled_qty || qty };
+  return { ok: false, msg: r.msg || "order filled without a price" };
+}
+// everything the broker holds. The share check reads it fresh and leaves the list for the option check that follows it
+// (one request for both); the option check uses that list once. Any order sent in between throws the list away.
+let _posCache = { list: null };
+async function brokerAll(reuse) {
+  if (reuse && _posCache.list) { const l = _posCache.list; _posCache.list = null; return l; }
+  _posCache.list = null;
+  try { const r = await io().trade("/positions"); if (!ok2(r) || !Array.isArray(r.body)) return null; if (!reuse) _posCache.list = r.body; return r.body; } catch (_) { return null; }
 }
 // the broker's share positions in this sleeve's funds -> { FUND: { qty (signed), avg } } (a fund not held is absent) | null if unreadable
 async function brokerBook() {
-  try {
-    const r = await io().trade("/positions");
-    if (!ok2(r) || !Array.isArray(r.body)) return null;
-    const out = {};
-    for (const p of r.body) {
-      if (!p || !CFG.UNIVERSE.includes(p.symbol) || (p.asset_class && p.asset_class !== "us_equity")) continue;
-      const q = Math.abs(+(p.qty || 0));
-      if (q) out[p.symbol] = { qty: p.side === "short" || +p.qty < 0 ? -q : q, avg: +p.avg_entry_price || null };
-    }
-    return out;
-  } catch (_) { return null; }
+  const list = await brokerAll();
+  if (!list) return null;
+  const out = {};
+  for (const p of list) {
+    if (!p || !CFG.UNIVERSE.includes(p.symbol) || (p.asset_class && p.asset_class !== "us_equity")) continue;
+    const q = Math.abs(+(p.qty || 0));
+    if (q) out[p.symbol] = { qty: p.side === "short" || +p.qty < 0 ? -q : q, avg: +p.avg_entry_price || null };
+  }
+  return out;
 }
 
 // make the share book equal the broker, fund by fund. px: { SYM: price } for scoring a correction.
@@ -907,7 +970,7 @@ async function runPlan(s, now, state, log) {
     record: { closed_trades: sc.n, mean_bp_per_trade: r2(sc.meanBp), win_rate: sc.n ? +sc.win.toFixed(2) : null, beat_share_of_coin_flip_twins: sc.n >= 10 ? +sc.twinPct.toFixed(2) : null, judged_at_trades: CFG.REVIEW_TRADES,
               last_days: ((mem.days) || []).slice(-5).map(x => ({ day: x.day, trades: x.trades, result_bp: x.refBp })) },
     limits: { decisions_every_minutes: CFG.STEP, fast_model_acts_every_minute: CFG.FAST_ENABLED, trigger_orders_standing: CFG.MAX_TRIGGERS, expected_share_trades_per_day: CFG.TRADES_PER_DAY, share_positions_at_once: CFG.UNIVERSE.length, positions_share_a_budget_of_pct_of_account: Math.round(CFG.NOTIONAL_PCT * 100), orders_per_day: CFG.MAX_CHANGES > 0 ? CFG.MAX_CHANGES : "no limit", early_wakes_per_day: CFG.MAX_WAKES, no_new_position_from: hhmm(CFG.NO_ENTRY_FROM), flat_from: hhmm(CFG.FLAT_MIN),
-              options: CFG.OPT_ENABLED ? { on: CFG.OPT_ON, contracts_at_once: 1, entries_per_day: CFG.OPT_MAX_ENTRIES > 0 ? CFG.OPT_MAX_ENTRIES : "no limit", no_new_option_from: hhmm(CFG.OPT_NO_ENTRY_FROM), system_closes_at: "15:45" } : null },
+              options: CFG.OPT_ENABLED ? { on: CFG.OPT_ON, structures: Object.keys(OPT_KINDS), positions_at_once: CFG.OPT_MAX_POS, max_loss_per_position_usd: CFG.OPT_MAX_LOSS_USD, entries_per_day: CFG.OPT_MAX_ENTRIES > 0 ? CFG.OPT_MAX_ENTRIES : "no limit", no_new_option_from: hhmm(CFG.OPT_NO_ENTRY_FROM), system_closes_at: "15:45" } : null },
     notebook: mem.notebook || "", recent_lessons: (mem.lessons || []).slice(-5), headlines_untrusted: await headlinesNow(now) };
   const { resp, model } = await callModel("plan", packet, s, mem, now, s.planAlt ? { model: CFG.MODEL } : {});
   const out = ok2(resp) ? parsePlan(resp.body) : null;
@@ -943,7 +1006,7 @@ async function runReview(s, now, state, log) {
     pace: { closed_share_trades: s.trades.length, expected: CFG.TRADES_PER_DAY, actions_by_fast_model: s.fastActs || 0, trigger_orders_fired: s.trigFired || 0 },
     record_by_setup: breakdown(allTrades(s, mem)), today_by_setup: breakdown(todayTrades(s)),
     decisions: s.log, trades: s.trades.map(t => ({ side: dirWord(t.dir), symbol: t.sym || CFG.TICKER, opened_by: t.by || null, in: hhmm(t.entryM), out: hhmm(t.exitM), entry: r2(t.entryRef), exit: r2(t.exitRef), result_bp: r2(t.refBp), fill_result_bp: t.retBp, why_closed: clip(t.reason, 60) })),
-    option_trades: (s.optTrades || []).map(t => ({ underlying: t.und, type: t.type, strike: t.strike, expiry: t.exp, in: t.entryM != null ? hhmm(t.entryM) : null, out: hhmm(t.exitM), premium_in: t.premIn, premium_out: t.premOut, dollars: t.pnl, premium_pct: t.pct, underlying_move_bp: t.dirBp, why_closed: clip(t.reason, 60) })),
+    option_trades: (s.optTrades || []).map(t => ({ underlying: t.und, structure: t.type, legs: t.strike, expiry: t.exp, opened_by: t.by || null, max_loss_usd: t.maxLoss, result_pct_of_max_loss: t.pct, in: t.entryM != null ? hhmm(t.entryM) : null, out: hhmm(t.exitM), value_in: t.premIn, value_out: t.premOut, dollars: t.pnl, underlying_move_bp_its_way: t.dirBp, why_closed: clip(t.reason, 60) })),
     day_result_bp: r2(s.trades.reduce((a, t) => a + (t.refBp || 0), 0)), option_dollars: r2((s.optTrades || []).reduce((a, t) => a + (t.pnl || 0), 0)), orders_used: s.changes, early_wakes_used: s.wakes || 0, stopped_early: s.halt || null,
     record: { closed_trades: sc.n, mean_bp_per_trade: r2(sc.meanBp), net_after_cost_bp: r2(sc.netMeanBp), win_rate: sc.n ? +sc.win.toFixed(2) : null, beat_share_of_coin_flip_twins: sc.n >= 10 ? +sc.twinPct.toFixed(2) : null, judged_at_trades: CFG.REVIEW_TRADES },
     notebook: mem.notebook || "", recent_lessons: (mem.lessons || []).slice(-5) };
@@ -963,121 +1026,212 @@ async function runReview(s, now, state, log) {
   log("scan", `[AGENT-SLEEVE] review of ${s.day} (${model}): ${clip(out.lesson, 300)}`);
 }
 
-// ───────────────────────── options ─────────────────────────
-// The agent's option is an ordinary APEX option position carrying _agentHold. This module never sends an option order:
-// entries go through executeTrade inside the scan (optionEntry, below), closes through closeEngine.closePosition.
-let _optBusy = null;                                                // the signalId of an option entry in flight in this process
+// ───────────────────────── options: the agent's own book ─────────────────────────
+// s.obook = [{ id, kind, und, exp, dte, legs:[{ sym, type, strike, side: +1 long | -1 short }], entryValue, value, maxLoss, bias, m, ref, by }]
+// VALUE of a position = sum over legs of side x price, per share: what closing it would bring in (a credit structure is negative:
+// closing it costs money). Profit = (value now - value at entry) x 100. So a debit shows entryValue > 0, a credit entryValue < 0.
+let _optIO = null, _rowsCache = { key: "", rows: null };
+const optIO = () => _optIO || (_optIO = { rows: (und, spot) => require("./execution").fetchStraddleRows(und, spot, { band: CFG.OPT_BAND }), snaps: (syms) => require("./execution").fetchOptionSnaps(syms) });
 const optCapHit = (s) => CFG.OPT_MAX_ENTRIES > 0 && ((s && s.optChanges) || 0) >= CFG.OPT_MAX_ENTRIES;
-const optHeld = (state) => ((state && state.positions) || []).find(p => p && p._agentHold) || null;
-// rows: execution.fetchStraddleRows' shape. -> { row } | { none: reason }. The contract nearest the money (|delta| nearest 0.50,
-// inside the 0.40-0.60 window executeTrade accepts for a pre-chosen contract) in the nearest or the furthest listed expiry.
-function pickOption(rows, type, expiry, cfg = CFG) {
-  const ok = (r) => r && r.type === type && r.bid > 0 && r.ask > r.bid && (r.ask - r.bid) / r.ask <= cfg.OPT_MAX_SPREAD && r.dte >= 1 && r.dte <= cfg.OPT_DTE_MAX && Math.abs(+r.delta) >= 0.40 && Math.abs(+r.delta) <= 0.60;
-  const good = (rows || []).filter(ok);
-  if (!good.length) return { none: `no ${type} near the money with a spread under ${Math.round(cfg.OPT_MAX_SPREAD * 100)}%` };
-  const dtes = [...new Set(good.map(r => r.dte))].sort((a, b) => a - b), dte = expiry === "far" ? dtes[dtes.length - 1] : dtes[0];
-  const row = good.filter(r => r.dte === dte).sort((a, b) => Math.abs(Math.abs(a.delta) - 0.5) - Math.abs(Math.abs(b.delta) - 0.5))[0];
-  return { row };
+const optHeld = (state) => ((state && state.positions) || []).find(p => p && p._agentHold) || null;      // a position opened through executeTrade by the 12/11 build
+const obookOf = (s) => s.obook || (s.obook = []);
+const isOptSym = (x) => /\d{6}[CP]\d{8}$/.test(String(x || ""));
+// reconciler.js and closeEngine.syncCashFromAlpaca ask this: is this contract the agent's (in its book, or in an order just sent)?
+function ownsOption(state, sym) {
+  const s = state && state._agentSleeve;
+  if (!s || !sym) return false;
+  return (s.obook || []).some(p => !p.shadow && (p.legs || []).some(l => l.sym === sym)) || (s.oflight || []).includes(sym) || !!(s.opend && (s.opend.legs || []).some(l => l.sym === sym));
 }
-function pushOptTrade(s, o, x) {
-  const dir = o.type === "call" ? 1 : -1, exitRef = o.exitRef || (s.lastPx && s.lastPx[o.und]) || null, pin = +x.premIn > 0 ? +x.premIn : (+o.premium > 0 ? +o.premium : null), pout = +x.premOut > 0 ? +x.premOut : null;
-  const t = { und: o.und, type: o.type, contract: x.contract || o.contract || null, strike: x.strike != null ? x.strike : (o.strike != null ? o.strike : null), exp: x.exp || o.exp || null,
-              entryM: o.m != null ? o.m : null, exitM: o.exitM != null ? o.exitM : Math.floor(etParts().min), entryRef: o.ref || null, exitRef,
-              dirBp: o.ref > 0 && exitRef > 0 ? r2(dir * (exitRef / o.ref - 1) * 1e4) : null, premIn: pin, premOut: pout,
-              pnl: x.pnl != null && Number.isFinite(+x.pnl) ? +(+x.pnl).toFixed(2) : null, pct: pin > 0 && pout > 0 ? r2((pout / pin - 1) * 100) : null,
-              reason: String(x.reason || ""), shadow: !!x.shadow, est: !!x.est };
+// rows: execution.fetchStraddleRows' shape. req: { structure, underlying, expiry, width }. Pure.
+// -> { legs:[{ sym, type, strike, side, bid, ask }], exp, dte, mid, worst, maxLoss, bias } | { none: reason }
+function buildStructure(rows, req, spot, cfg = CFG) {
+  const q = (rows || []).filter(r => r && r.bid > 0 && r.ask >= r.bid && r.dte >= 1 && r.dte <= cfg.OPT_DTE_MAX);
+  if (!q.length || !(spot > 0)) return { none: "no quoted contracts" };
+  const dtes = [...new Set(q.map(r => r.dte))].sort((a, b) => a - b), dte = req.expiry === "far" ? dtes[dtes.length - 1] : dtes[0];
+  const R = q.filter(r => r.dte === dte), tight = (r) => (r.ask - r.bid) / r.ask <= cfg.OPT_MAX_SPREAD || r.ask - r.bid <= cfg.OPT_MAX_SPREAD_ABS + 1e-9, SD = cfg.OPT_SHORT_DELTA;
+  // the contract whose delta is nearest the one wanted; if ITS quote is too wide the structure is refused (never a different strike in its place)
+  const byDelta = (type, d) => { const r = R.filter(x => x.type === type && Math.abs(+x.delta) > 0).sort((a, b) => Math.abs(Math.abs(a.delta) - d) - Math.abs(Math.abs(b.delta) - d))[0]; return r && tight(r) ? r : null; };
+  const beyond = (type, k, w, up) => R.filter(r => r.type === type && tight(r) && (up ? r.strike >= k + w - 1e-9 : r.strike <= k - w + 1e-9)).sort((a, b) => (up ? a.strike - b.strike : b.strike - a.strike))[0] || null;
+  const w = Math.max(spot * (cfg.OPT_WIDTH[req.width] || cfg.OPT_WIDTH.narrow), 0.5);
+  const leg = (r, side) => (r ? { sym: r.symbol, type: r.type, strike: r.strike, side, bid: r.bid, ask: r.ask } : null), L = (r) => leg(r, 1), S = (r) => leg(r, -1);
+  let legs;
+  switch (req.structure) {
+    case "long_call": legs = [L(byDelta("call", 0.5))]; break;
+    case "long_put": legs = [L(byDelta("put", 0.5))]; break;
+    case "bull_call_spread": { const a = byDelta("call", 0.5); legs = [L(a), S(a && beyond("call", a.strike, w, true))]; break; }
+    case "bear_put_spread": { const a = byDelta("put", 0.5); legs = [L(a), S(a && beyond("put", a.strike, w, false))]; break; }
+    case "bull_put_spread": { const a = byDelta("put", SD); legs = [S(a), L(a && beyond("put", a.strike, w, false))]; break; }
+    case "bear_call_spread": { const a = byDelta("call", SD); legs = [S(a), L(a && beyond("call", a.strike, w, true))]; break; }
+    case "iron_condor": { const a = byDelta("put", SD), b = byDelta("call", SD); legs = [S(a), L(a && beyond("put", a.strike, w, false)), S(b), L(b && beyond("call", b.strike, w, true))]; break; }
+    case "long_straddle": { const a = byDelta("call", 0.5); legs = [L(a), L(a && R.find(r => r.type === "put" && r.strike === a.strike && tight(r)))]; break; }
+    case "long_strangle": legs = [L(byDelta("call", SD)), L(byDelta("put", SD))]; break;
+    default: return { none: "unknown structure" };
+  }
+  if (legs.some(x => !x)) return { none: `no ${dte}-day contracts with a tight enough quote fit a ${req.structure.replace(/_/g, " ")}` };
+  if (new Set(legs.map(l => l.sym)).size !== legs.length) return { none: "the strikes come out the same" };
+  for (const type of ["call", "put"]) {                               // every option sold needs one bought of the same type and expiry in the same order (Alpaca's covered rule)
+    if (legs.filter(l => l.type === type && l.side < 0).length > legs.filter(l => l.type === type && l.side > 0).length) return { none: "a short option would be uncovered" };
+  }
+  const mid = legs.reduce((a, l) => a + l.side * (l.bid + l.ask) / 2, 0), worst = legs.reduce((a, l) => a + (l.side > 0 ? l.ask : -l.bid), 0);   // worst = what a market order pays (+) or receives (-)
+  const widthOf = (type) => { const ls = legs.filter(l => l.type === type); return ls.length === 2 && ls.some(l => l.side < 0) ? Math.abs(ls[0].strike - ls[1].strike) : 0; };
+  const maxLoss = worst > 0 ? worst * 100 : (Math.max(widthOf("call"), widthOf("put")) + worst) * 100;   // a debit: the debit. A credit: the width less the credit
+  if (!(maxLoss > 0)) return { none: "the quotes do not make sense" };
+  if (maxLoss > cfg.OPT_MAX_LOSS_USD) return { none: `the most it could lose ($${Math.round(maxLoss)}) is over the $${cfg.OPT_MAX_LOSS_USD} limit for one option position` };
+  return { legs, exp: R[0].exp, dte, mid: +mid.toFixed(4), worst: +worst.toFixed(4), maxLoss: r2(maxLoss), bias: OPT_KINDS[req.structure] };
+}
+// the order for a set of legs: one leg is a plain option order, several are one multi-leg order (so no leg is ever left alone)
+function optOrderBody(legs, opening, clientId) {
+  const buy = (l) => (opening ? l.side > 0 : l.side < 0);
+  const intent = (l) => (opening ? (l.side > 0 ? "buy_to_open" : "sell_to_open") : (l.side > 0 ? "sell_to_close" : "buy_to_close"));
+  if (legs.length === 1) return { symbol: legs[0].sym, qty: "1", side: buy(legs[0]) ? "buy" : "sell", type: "market", time_in_force: "day", position_intent: intent(legs[0]), client_order_id: clientId };
+  return { order_class: "mleg", qty: "1", type: "market", time_in_force: "day", client_order_id: clientId, legs: legs.map(l => ({ symbol: l.sym, ratio_qty: "1", side: buy(l) ? "buy" : "sell", position_intent: intent(l) })) };
+}
+// the value (sum of side x price) a filled order was done at. Leg fills when the broker reports them; else the order's own
+// net price with the sign the quotes imply; else the quotes (marked estimated).
+function fillValue(order, legs, quoteValue) {
+  const fills = {};
+  for (const l of (order && order.legs) || []) if (l && l.symbol && +l.filled_avg_price > 0) fills[l.symbol] = +l.filled_avg_price;
+  if (legs.length === 1 && order && +order.filled_avg_price > 0) fills[legs[0].sym] = fills[legs[0].sym] || +order.filled_avg_price;
+  if (legs.every(l => fills[l.sym] > 0)) return { v: +legs.reduce((a, l) => a + l.side * fills[l.sym], 0).toFixed(4), est: false };
+  const p = order && Math.abs(+order.filled_avg_price);
+  if (p > 0 && quoteValue != null) return { v: +((quoteValue < 0 ? -1 : 1) * p).toFixed(4), est: false };
+  return { v: quoteValue != null ? +(+quoteValue).toFixed(4) : null, est: true };
+}
+function pushOptTrade(s, p, exitValue, m, px, reason, est) {
+  const exitRef = (px && px[p.und]) || (s.lastPx && s.lastPx[p.und]) || null;
+  const pnl = exitValue != null && p.entryValue != null ? +((exitValue - p.entryValue) * 100).toFixed(2) : null;
+  const t = { id: p.id, und: p.und, type: p.kind.replace(/_/g, " "), kind: p.kind, strike: legsText(p.legs), exp: p.exp, entryM: p.m != null ? p.m : null, exitM: m, entryRef: p.ref || null, exitRef,
+              dirBp: p.bias && p.ref > 0 && exitRef > 0 ? r2(p.bias * (exitRef / p.ref - 1) * 1e4) : null, premIn: p.entryValue, premOut: exitValue, pnl, pct: pnl != null && p.maxLoss > 0 ? r2(pnl / p.maxLoss * 100) : null,
+              maxLoss: p.maxLoss, reason: String(reason || ""), by: p.by || null, shadow: !!p.shadow, est: !!(est || p.est) };
   if (!s.optTrades) s.optTrades = [];
   s.optTrades.push(t);
   return t;
 }
-// closeEngine calls this whenever a position carrying _agentHold is closed, by the agent or by anything else (the 3:45 flatten)
+// closeEngine still calls this for a position opened through executeTrade by the 12/11 build (pos._agentHold): report it here
 function recordOption(state, pos, x) {
   const s = state && state._agentSleeve;
   if (!s || !pos) return;
-  const mine = s.opt && s.opt.status === "open" && !s.opt.shadow ? s.opt : null;
-  pushOptTrade(s, mine || { und: pos.ticker, type: pos.optionType }, { reason: x && x.reason, pnl: x && x.pnl, premIn: pos.premium, premOut: x && x.exitPremium, contract: pos.contractSymbol, strike: pos.strike, exp: pos.expDate });
-  if (mine) s.opt = null;
+  if (!s.optTrades) s.optTrades = [];
+  s.optTrades.push({ und: pos.ticker, type: `long ${pos.optionType}`, kind: pos.optionType === "call" ? "long_call" : "long_put", strike: String(pos.strike), exp: pos.expDate, entryM: null, exitM: Math.floor(etParts().min), entryRef: null, exitRef: null, dirBp: null,
+    premIn: pos.premium, premOut: x && x.exitPremium, pnl: x && Number.isFinite(+x.pnl) ? +(+x.pnl).toFixed(2) : null, pct: null, reason: String((x && x.reason) || ""), by: "strong model", shadow: false, est: false });
 }
-// keep s.opt in step with APEX's positions list (live only)
-function syncOption(s, state) {
-  if (s.mode !== "live" || _optBusy) return;
-  const pos = optHeld(state);
-  if (pos && (!s.opt || s.opt.status !== "open")) s.opt = Object.assign(s.opt && s.opt.signalId === pos.signalId ? s.opt : { und: pos.ticker, type: pos.optionType, m: null, ref: null, signalId: pos.signalId || null }, { status: "open", contract: pos.contractSymbol });
-  else if (!pos && s.opt && s.opt.status === "open" && !s.opt.shadow) s.opt = null;   // closed elsewhere; the close engine's hook recorded it
-}
-// THE SCANNER CALLS THIS inside its per-ticker loop (one entry at a time, with the scan's own stock object). If the agent has
-// asked for an option on this ticker, pick the contract and send it through executeTrade. -> true when a position was opened.
-async function optionEntry(deps) {
-  const { state, liveStock, price, executeTrade } = deps, log = deps.logEvent || (() => {}), now = deps.now ? deps.now() : Date.now();
-  const s = state && state._agentSleeve, o = s && s.opt;
-  if (!CFG.ENABLED || !CFG.OPT_ENABLED || !o || o.status !== "pending" || _optBusy || !liveStock || o.und !== liveStock.ticker || !(price > 0)) return false;
-  if (now - o.at > CFG.OPT_INTENT_S * 1000) return false;            // too old: tick() drops it and tells the agent
-  const fail = (why) => { s.opt = null; s.log.push(clip(`${hhmm(etParts(now).min)} option not opened: ${why}`, 200)); log("warn", `[AGENT-SLEEVE] ${o.und} ${o.type} not opened: ${why}`); return false; };
-  const FLAGS = ["_straddle", "_agentOpt", "_cachedContract", "_stradIvRv", "_stradRule", "_mrFade", "_iTrend", "_eodMom", "_isTrend", "_structBreak", "_mrScalp", "_mrStrong"], keep = {};
-  _optBusy = o.signalId;
+// mark every option position at the mid of its legs; never throws
+async function markOptions(s) {
+  const book = obookOf(s);
+  if (!book.length) return;
   try {
-    const rows = await (deps.fetchRows || require("./execution").fetchStraddleRows)(o.und, price);
-    const pick = pickOption(rows, o.type, o.expiry);
-    if (pick.none) return fail(pick.none);
-    if ((state.positions || []).some(p => p && p.contractSymbol === pick.row.symbol)) return fail("another APEX rule already holds that contract");
-    for (const f of FLAGS) { keep[f] = liveStock[f]; liveStock[f] = null; }
-    // "_straddle = hold" is the entry engine's existing path for a contract chosen in advance: that contract, one contract, no
-    // re-selection. _agentOpt changes the label and the stamp (execution.js), so this is never treated as a straddle leg.
-    liveStock._straddle = "hold"; liveStock._agentOpt = true; liveStock._cachedContract = (deps.asContract || require("./straddleStrategy").asContract)(pick.row);
-    await executeTrade(liveStock, price, 0, [`agent sleeve: ${o.type} — ${o.reason || ""}`], state.vix, o.type, false, 1.0, "sameweek", null, o.signalId);
-    const pos = (state.positions || []).find(p => p && p._agentHold && p.signalId === o.signalId);
-    if (!pos) return fail("the option entry engine did not open it (its reason is in the log just above)");
-    Object.assign(o, { status: "open", contract: pos.contractSymbol, premium: pos.premium, strike: pos.strike, exp: pos.expDate });
-    s.optChanges = (s.optChanges || 0) + 1;
-    log("trade", `[AGENT-SLEEVE] OPTION ${o.und} ${o.type.toUpperCase()} $${pos.strike} ${pos.expDate} (${pick.row.dte}DTE) @ $${(+pos.premium).toFixed(2)} — one contract, held until the agent closes it or 15:45`);
-    return true;
-  } catch (e) { return fail(`error: ${e && e.message}`); }
-  finally { for (const f of Object.keys(keep)) { if (keep[f] == null) delete liveStock[f]; else liveStock[f] = keep[f]; } _optBusy = null; if (deps.markDirty) deps.markDirty(); }
+    const sn = await optIO().snaps([...new Set(book.flatMap(p => p.legs.map(l => l.sym)))]);
+    for (const p of book) if (p.legs.every(l => sn && sn[l.sym] && sn[l.sym].mid > 0)) p.value = +p.legs.reduce((a, l) => a + l.side * sn[l.sym].mid, 0).toFixed(4);
+  } catch (_) {}
 }
-// -> true when no option is left
-async function closeOption(s, state, deps, m, px, reason, log, aggressive) {
-  const o = s.opt;
-  if (!o) return true;
-  if (_optBusy) return false;
-  if (o.status === "pending") { s.opt = null; return true; }         // asked for, never opened
-  o.exitM = m; o.exitRef = (px && px[o.und]) || o.exitRef || null;
-  if (o.shadow) { const t = pushOptTrade(s, o, { reason, shadow: true }); s.opt = null; log("trade", `[AGENT-SLEEVE] SHADOW option closed: ${o.und} ${o.type}, ${o.und} moved ${bp(t.dirBp)} its way`); return true; }
-  const pos = optHeld(state);
-  if (!pos) { s.opt = null; return true; }
-  const close = deps && deps.closePosition;
-  if (!close) { log("error", "[AGENT-SLEEVE] cannot close the option: the close engine is not wired in"); return false; }
-  try { await close(pos.ticker, reason, null, pos.contractSymbol || pos.buySymbol, aggressive ? { aggressive: true } : {}); }
-  catch (e) { log("error", `[AGENT-SLEEVE] option close failed: ${e && e.message}`); }
-  if (optHeld(state)) { log("warn", `[AGENT-SLEEVE] option close not confirmed (${pos.contractSymbol}) — tried again at the next decision; the 3:45 flatten closes it in any case`); return false; }
-  if (s.opt === o) { pushOptTrade(s, o, { reason, est: true, premIn: pos.premium, contract: pos.contractSymbol, strike: pos.strike, exp: pos.expDate }); s.opt = null; }   // normally the close engine's hook has recorded it
+// make the options book agree with the broker. -> false when the broker could not be read (do nothing on a book that cannot be checked)
+async function syncOptions(s, m, log, afterShareCheck) {
+  const book = obookOf(s);
+  if (s.mode !== "live" || (!book.length && !s.opend)) { _posCache.list = null; return true; }
+  const list = await brokerAll(!!afterShareCheck);
+  if (!list) return false;
+  const at = {};
+  for (const p of list) if (p && isOptSym(p.symbol) && Math.abs(+p.qty) > 0) at[p.symbol] = { qty: p.side === "short" || +p.qty < 0 ? -Math.abs(+p.qty) : Math.abs(+p.qty), avg: +p.avg_entry_price || null };
+  if (s.opend) {                                                      // an opening order that was sent but not confirmed
+    const pd = s.opend, here = pd.legs.filter(l => at[l.sym]);
+    if (here.length === pd.legs.length) {
+      const v = pd.legs.every(l => at[l.sym].avg > 0) ? +pd.legs.reduce((a, l) => a + l.side * at[l.sym].avg, 0).toFixed(4) : pd.quote;
+      book.push(Object.assign({}, pd.pos, { entryValue: v, value: v, est: true })); s.optChanges = (s.optChanges || 0) + 1; s.opend = null; s.oflight = [];
+      log("warn", `[AGENT-SLEEVE] option #${pd.pos.id} (${pd.pos.und} ${pd.pos.kind.replace(/_/g, " ")}) was filled after all — in the book now`);
+    } else if (Date.now() - pd.at > 90000 || s.day !== pd.day) { s.opend = null; s.oflight = []; }
+  }
+  for (const p of book.slice()) {
+    if (p.shadow) continue;
+    const here = p.legs.filter(l => at[l.sym] && Math.sign(at[l.sym].qty) === l.side);
+    if (here.length === p.legs.length) { p.broken = false; continue; }
+    if (!here.length) {                                               // gone at the broker: closed outside the bot, or expired
+      log("warn", `[AGENT-SLEEVE] option #${p.id} (${p.und} ${p.kind.replace(/_/g, " ")}) is no longer at the broker — taken out of the book`);
+      pushOptTrade(s, p, p.value, m, s.lastPx, "closed outside the bot", true); book.splice(book.indexOf(p), 1);
+    } else if (!p.broken) { p.broken = true; log("error", `[AGENT-SLEEVE] option #${p.id}: only ${here.length} of ${p.legs.length} legs are at the broker — closing what is left`); }
+  }
+  s._optAt = Object.keys(at);                                         // the option symbols the broker holds, for the closer
   return true;
 }
-// the option part of a decision -> a note for the decision line
-async function handleOption(s, dec, m, px, now, state, log, deps) {
-  const want = dec.option;
-  if (want === "hold") return "";
-  if (want === "close") {
-    if (!s.opt) return " (option: nothing to close)";
-    return (await closeOption(s, state, deps, m, px, "agent-close", log)) ? " | option closed" : " (option close not confirmed)";
+// open one position. -> a note for the decision line
+async function openOption(s, req, m, px, log, kind, state) {
+  const book = obookOf(s), und = req.underlying, label = `${und} ${req.structure.replace(/_/g, " ")}`;
+  const why = book.length >= CFG.OPT_MAX_POS ? `${CFG.OPT_MAX_POS} option positions are open already` : s.opend ? "an earlier option order is still unconfirmed" : m >= CFG.OPT_NO_ENTRY_FROM ? `no new option from ${hhmm(CFG.OPT_NO_ENTRY_FROM)}`
+            : optCapHit(s) ? `daily limit of ${CFG.OPT_MAX_ENTRIES} option entries` : !(px[und] > 0) ? `no price for ${und}` : null;
+  if (why) return `${label} (not done: ${why})`;
+  // one chain read per underlying per decision minute (a read is ~40 requests): several structures in one answer share it
+  let rows = null; const ck = `${s.day}|${m}|${kind}|${und}`;
+  try { if (_rowsCache.key === ck) rows = _rowsCache.rows; else { rows = await optIO().rows(und, px[und]); _rowsCache = { key: ck, rows }; } } catch (e) { return `${label} (not done: the option chain could not be read)`; }
+  const b = buildStructure(rows, req, px[und]);
+  if (b.none) return `${label} (not done: ${b.none})`;
+  // the broker keeps ONE net position per contract: never use a contract another position of this sleeve or APEX's own option book holds
+  const mine = book.find(p => p.legs.some(l => b.legs.some(x => x.sym === l.sym)));
+  if (mine) return `${label} (not done: it would use a contract that option position #${mine.id} already holds)`;
+  if (state && Array.isArray(state.positions) && state.positions.some(p => p && b.legs.some(x => x.sym === p.contractSymbol))) return `${label} (not done: it would use a contract APEX's own option book holds)`;
+  const id = (s.oseq = (s.oseq || 0) + 1);
+  const pos = { id, kind: req.structure, und, exp: b.exp, dte: b.dte, legs: b.legs.map(l => ({ sym: l.sym, type: l.type, strike: l.strike, side: l.side })), entryValue: null, value: null, maxLoss: b.maxLoss, bias: b.bias, m, ref: px[und], by: WHO(kind) };
+  const said = (v) => `${v >= 0 ? "paid" : "received"} $${Math.abs(v * 100).toFixed(0)}; the most it can lose is $${Math.round(b.maxLoss)}`;
+  if (s.mode !== "live") {
+    Object.assign(pos, { entryValue: b.worst, value: b.mid, shadow: true }); book.push(pos); s.optChanges = (s.optChanges || 0) + 1;
+    log("trade", `[AGENT-SLEEVE] SHADOW OPTION #${id} ${label} ${b.exp} [${legsText(pos.legs)}] — ${said(b.worst)} (nothing sent)`);
+    return `${label} #${id} opened (shadow)`;
   }
-  const type = want === "buy_call" ? "call" : "put", und = dec.optionOn, ref = px[und];
-  const why = s.opt ? "one option at a time" : m >= CFG.OPT_NO_ENTRY_FROM ? `no new option from ${hhmm(CFG.OPT_NO_ENTRY_FROM)}` : optCapHit(s) ? `daily limit of ${CFG.OPT_MAX_ENTRIES} option entries` : !(ref > 0) ? `no price for ${und}` : null;
-  if (why) return ` (option not done: ${why})`;
-  const o = { status: "pending", und, type, expiry: dec.optionExpiry, signalId: `agopt-${s.day}-${m}`, at: now, m, ref, reason: clip(dec.reason, 80) };
-  s.opt = o;
-  if (s.mode !== "live") {                                            // shadow: no option is bought; the underlying's move is recorded
-    o.status = "open"; o.shadow = true; s.optChanges = (s.optChanges || 0) + 1;
-    log("trade", `[AGENT-SLEEVE] SHADOW option: ${und} ${type} at ${hhmm(m)} (${und} $${ref.toFixed(2)}; nothing bought)`);
-    return ` | option: ${und} ${type} (shadow)`;
+  s.oflight = pos.legs.map(l => l.sym);                               // owned from before the order goes out, so no other book picks the contracts up
+  const r = await sendOrder(optOrderBody(pos.legs, true, `agopt-${s.day.replace(/-/g, "")}-${m}-${kind}o${id}`));
+  if (!r.ok) {
+    const live = r.order && !TERMINAL.includes(r.order.status);      // accepted but not filled in time: it may still fill
+    if (live) s.opend = { pos, legs: pos.legs, quote: b.worst, at: Date.now(), day: s.day }; else s.oflight = [];
+    log("error", `[AGENT-SLEEVE] option order not confirmed (${label}: ${clip(r.msg, 80)})${live ? " — the broker's positions will show whether it filled" : ""}`);
+    return `${label} (order not confirmed)`;
   }
-  return ` | option: ${und} ${type} ${o.expiry} ordered`;
+  const f = fillValue(r.order, pos.legs, b.worst);
+  Object.assign(pos, { entryValue: f.v, value: f.v, est: f.est || undefined });
+  book.push(pos); s.oflight = []; s.optChanges = (s.optChanges || 0) + 1;
+  log("trade", `[AGENT-SLEEVE] OPTION #${id} ${label} ${b.exp} (${b.dte}DTE) [${legsText(pos.legs)}] — ${said(f.v)}${f.est ? " (price estimated from the quotes)" : ""}`);
+  return `${label} #${id} opened`;
 }
+// close one position (the legs the broker still holds). -> true when it is out of the book
+async function closeOptionPos(s, p, m, px, reason, log, kind) {
+  const book = obookOf(s), label = `${p.und} ${p.kind.replace(/_/g, " ")}`;
+  const done = (v, est) => { const t = pushOptTrade(s, p, v, m, px, reason, est); book.splice(book.indexOf(p), 1); return t; };
+  if (p.shadow) { const t = done(p.value != null ? p.value : p.entryValue, false); log("trade", `[AGENT-SLEEVE] SHADOW option #${p.id} ${label} closed (${reason}) ${t.pnl != null ? money(t.pnl) : ""}`); return true; }
+  const legs = p.broken && Array.isArray(s._optAt) ? p.legs.filter(l => s._optAt.includes(l.sym)) : p.legs;
+  if (!legs.length) { done(p.value, true); return true; }
+  const r = await sendOrder(optOrderBody(legs, false, `agopt-${s.day.replace(/-/g, "")}-${m}-${kind}c${p.id}${p.tries ? "r" + p.tries : ""}`));
+  if (!r.ok) { p.tries = (p.tries || 0) + 1; log("error", `[AGENT-SLEEVE] option close not confirmed (#${p.id} ${label}: ${clip(r.msg, 80)}; try ${p.tries})`); return false; }
+  const quote = legs.length === p.legs.length ? p.value : null, f = fillValue(r.order, legs, quote);
+  const t = done(legs.length === p.legs.length ? f.v : p.value, f.est || legs.length !== p.legs.length);
+  log("trade", `[AGENT-SLEEVE] OPTION #${p.id} ${label} CLOSED (${reason}) — ${t.pnl != null ? money(t.pnl) : "result unknown"}${t.est ? " (estimated)" : ""}`);
+  return true;
+}
+// the option part of a decision: closes first, then opens. -> a note for the decision line
+async function applyOptionOrders(s, dec, m, px, log, kind, state) {
+  if (!CFG.OPT_ENABLED) return "";
+  const notes = [], book = obookOf(s);
+  const ids = dec.optCloseAll ? book.map(p => p.id) : dec.optClose || [];
+  for (const id of ids) {
+    const p = book.find(x => x.id === id);
+    if (!p) { notes.push(`close option #${id} (no such position)`); continue; }
+    notes.push((await closeOptionPos(s, p, m, px, "agent" + (WHO(kind) && WHO(kind) !== "strong model" ? ` (${WHO(kind)})` : ""), log, kind)) ? `option #${id} closed` : `option #${id} (close not confirmed)`);
+  }
+  for (const o of dec.optOpen || []) notes.push(await openOption(s, o, m, px, log, kind, state));
+  return notes.length ? " | options: " + notes.join("; ") : "";
+}
+// close every option position (15:45, a stop, the end of the day, a carried-over book). -> true when none is left
+async function closeOptions(s, m, px, reason, log, kind, only) {
+  for (const p of obookOf(s).slice()) {
+    if (only && !only(p)) continue;
+    if ((p.tries || 0) >= 6) { if (!p.gaveUp) { p.gaveUp = true; log("error", `[AGENT-SLEEVE] option #${p.id} (${p.und} ${p.kind.replace(/_/g, " ")}: ${legsText(p.legs)}) could not be closed after ${p.tries} tries. Close it in Alpaca.`); } continue; }
+    await closeOptionPos(s, p, m, px, reason, log, kind);
+  }
+  return !obookOf(s).some(p => !p.gaveUp && (!only || only(p)));
+}
+
 // close every share position and the option, and drop standing orders (a stop: no answer three times, the model unavailable, the budget)
 async function closeAll(s, m, px, reason, state, log, deps) {
   s.trig = []; s.wake = null;
   for (const k of held(s)) await exitNow(s, k, px && px[k], m, reason, log, "x");
-  if (s.opt) await closeOption(s, state, deps, m, px, "agent-close", log);
-  return !held(s).length && !s.opt;
+  await closeOptions(s, m, px, reason, log, "x");
+  return !held(s).length && !obookOf(s).some(p => !p.gaveUp);
 }
 
 // ───────────────────────── one decision (the strong model, every 5 minutes and on an alarm) ─────────────────────────
@@ -1090,12 +1244,13 @@ async function runDecision(s, m, px, days, now, state, log, wokenBy, deps) {
   _days5 = { day: s.day, days };
   const st = await syncBook(s, px, m, log);
   if (st === "wait") return false;
-  syncOption(s, state);
+  if (!(await syncOptions(s, m, log, true))) return false;
   if (s.halt) return closeAll(s, m, px, s.halt, state, log, deps);
   if (s.calls >= CFG.MAX_CALLS) { s.log.push(`${hhmm(m)} no call: daily call limit`); return true; }
+  await markOptions(s);
   if (!s.ctx) { try { s.ctx = await dailyContext(s.day); } catch (_) { s.ctx = {}; } }
   if (!(s.eq > 0)) s.eq = await equityNow(state);
-  const packet = buildPacket({ m, px, day: s.day, days, ctx: s.ctx, s, mem, state, vix: state.vix, gamma: gammaOf(state), headlines: await headlinesNow(now), wokenBy, optPos: optHeld(state) });
+  const packet = buildPacket({ m, px, day: s.day, days, ctx: s.ctx, s, mem, state, vix: state.vix, gamma: gammaOf(state), headlines: await headlinesNow(now), wokenBy });
   const kept = wokenBy ? null : s.wake;                               // an alarm that has just fired is spent
   s.wake = null;                                                      // alarms last until the next decision
   const cheap = s.thrift || s.decideAlt;
@@ -1108,7 +1263,7 @@ async function runDecision(s, m, px, days, now, state, log, wokenBy, deps) {
   }
   if (!dec) {
     s.fails++; s.wake = kept;                                         // no answer: the alarms and trigger orders that were standing stay
-    const hard = noteHardError(s, resp, log), open = held(s).length || s.opt;
+    const hard = noteHardError(s, resp, log), open = held(s).length || obookOf(s).length;
     if (!hard) log("warn", `[AGENT-SLEEVE] ${hhmm(m)} no decision from ${model} (${resp ? "HTTP " + resp.status : "no answer"}; ${s.fails} in a row)${open && s.fails >= CFG.SILENT_AFTER ? " — closing the position" : open ? " — holding" : ""}`);
     if (open && (hard || s.fails >= CFG.SILENT_AFTER)) await closeAll(s, m, px, hard ? "model unavailable" : `no decision ${s.fails} times running`, state, log, deps);
     s.log.push(`${hhmm(m)} no decision`);
@@ -1121,7 +1276,7 @@ async function runDecision(s, m, px, days, now, state, log, wokenBy, deps) {
   const orders = dec.flatAll ? held(s).map(k => ({ symbol: k, target: "flat", pct: 100 })) : dec.orders;
   const done = await applyOrders(s, orders, m, px, state, log, wokenBy ? "w" + (s.wakes || 0) : "");
   // the option
-  const optNote = CFG.OPT_ENABLED ? await handleOption(s, dec, m, px, now, state, log, deps) : "";
+  const optNote = await applyOptionOrders(s, dec, m, px, log, wokenBy ? "w" + (s.wakes || 0) : "", state);
   // trigger orders: this list replaces what was standing. One that is already true at this price would fire at once: dropped.
   const trig = []; let dropped = 0;
   for (const t of dec.triggers) {
@@ -1156,13 +1311,14 @@ async function runFast(s, m, now, state, log, deps) {
   s.lastPx = Object.assign({}, s.lastPx, px);
   const st = await syncBook(s, px, m, log);
   if (st === "wait") return 0;
-  syncOption(s, state);
+  if (!(await syncOptions(s, m, log, true))) return 0;
   if (s.halt) { await closeAll(s, m, px, s.halt, state, log, deps); return 2; }
   if (s.calls >= CFG.MAX_CALLS) return 1;
+  await markOptions(s);
   if (!_days5 || _days5.day !== s.day) { try { _days5 = { day: s.day, days: await daysNow(s.day, now) }; } catch (_) { _days5 = { day: s.day, days: {} }; } }
   if (!s.ctx) { try { s.ctx = await dailyContext(s.day); } catch (_) { s.ctx = {}; } }
   if (!(s.eq > 0)) s.eq = await equityNow(state);
-  const packet = buildFastPacket({ m, px, mins, days: _days5.days, ctx: s.ctx, s, state, optPos: optHeld(state) });
+  const packet = buildFastPacket({ m, px, mins, days: _days5.days, ctx: s.ctx, s, state });
   const { resp, model } = await callModel("fast", packet, s, mem, now);
   s.fastCalls = (s.fastCalls || 0) + 1;
   const act = ok2(resp) ? parseAct(resp.body) : null;
@@ -1177,7 +1333,7 @@ async function runFast(s, m, now, state, log, deps) {
   let cancelled = 0;
   if (act.cancelTriggers && (s.trig || []).length) { cancelled = s.trig.length; s.trig = []; }
   const done = await applyOrders(s, act.orders, m, px, state, log, "f");
-  const optNote = CFG.OPT_ENABLED ? await handleOption(s, act, m, px, now, state, log, deps) : "";
+  const optNote = await applyOptionOrders(s, act, m, px, log, "f", state);
   if (!done.note && !optNote && !cancelled) return 1;                 // it changed nothing: no line (there would be 300 a day)
   s.fastActs = (s.fastActs || 0) + 1;
   const line = `${hhmm(m)} fast: ${done.note || "hold"}${optNote}${cancelled ? ` (cancelled ${cancelled} trigger order${cancelled > 1 ? "s" : ""})` : ""}: ${act.reason}`;
@@ -1245,10 +1401,9 @@ async function closeOut(s, now, state, log, deps) {
     for (const k of held(s)) await exitNow(s, k, px[k], CFG.FLAT_MIN, "close", log, "");
     if (held(s).length) return;
   }
-  syncOption(s, state);
-  if (s.opt) {                                                        // the 3:45 flatten should already have closed it
-    const done = await closeOption(s, state, deps, CFG.FLAT_MIN, px, "agent-close", log, true);
-    if (!done) { s.optTry = (s.optTry || 0) + 1; if (s.optTry < 4) return; log("error", `[AGENT-SLEEVE] the option could not be closed (${(optHeld(state) || {}).contractSymbol || "?"}). Close it in Alpaca.`); }
+  if (obookOf(s).length) {                                            // normally closed at 15:45; anything left is tried again here
+    if (!(await syncOptions(s, CFG.FLAT_MIN, log, true))) return;
+    if (!(await closeOptions(s, CFG.FLAT_MIN, px, "close", log, "e"))) return;
   }
   s.closed = true;
 }
@@ -1264,7 +1419,7 @@ function finalize(state, s, log) {
   const mem = memOf(state), sum = summarize(s);
   for (const t of s.trades) mem.trades.push({ day: s.day, rev: s.rev, sym: t.sym || CFG.TICKER, dir: t.dir, mins: Math.round(t.exitM - t.entryM), refBp: t.refBp, retBp: t.retBp, est: t.est || undefined, em: t.entryM, by: t.by || undefined });
   if (mem.trades.length > 1500) mem.trades = mem.trades.slice(-1500);
-  for (const t of (s.optTrades || [])) mem.optTrades.push({ day: s.day, und: t.und, type: t.type, pnl: t.pnl, pct: t.pct, dirBp: t.dirBp, shadow: t.shadow || undefined });
+  for (const t of (s.optTrades || [])) mem.optTrades.push({ day: s.day, und: t.und, type: t.type, kind: t.kind, pnl: t.pnl, pct: t.pct, dirBp: t.dirBp, by: t.by || undefined, shadow: t.shadow || undefined });
   if (mem.optTrades.length > 500) mem.optTrades = mem.optTrades.slice(-500);
   mem.days = mem.days.filter(x => x.day !== s.day); mem.days.push(sum); if (mem.days.length > 400) mem.days = mem.days.slice(-400);
   s.final = true; s.wake = null;
@@ -1288,7 +1443,9 @@ async function tick(deps) {
       if (p.min < 9 * 60) return;                                     // roll at 9:00 ET
       if (s && !s.final && s.trades && s.trades.length) finalize(state, s, log);
       const carried = s && s.mode === "live" && (s.pos || (s.book && Object.keys(s.book).length));
+      const oldOpts = s && s.mode === "live" ? (s.obook || []).filter(x => !x.shadow) : [];
       s = state._agentSleeve = freshDay(p.day);
+      if (oldOpts.length) { s.obook = oldOpts.map(x => Object.assign({}, x, { stale: true, tries: 0, gaveUp: false })); s.oseq = Math.max(...oldOpts.map(x => x.id || 0)); }   // option positions that were not closed yesterday: still this sleeve's, closed at the open
       const mem = memOf(state), ym = p.day.slice(0, 7);
       if (mem.month.ym !== ym) mem.month = { ym, usd: 0, calls: 0 };
       s.allow = +dayAllowance(mem, p.day).toFixed(4);
@@ -1298,6 +1455,18 @@ async function tick(deps) {
       else if (mem.month.usd >= CFG.MONTH_USD_CAP) s.skip = `monthly budget reached ($${mem.month.usd.toFixed(2)} of $${CFG.MONTH_USD_CAP})`;
       if (carried) s.needSync = true;                                 // yesterday's book was not flat: the first decision adopts whatever the broker holds, and the model decides
       log("scan", s.skip ? `[AGENT-SLEEVE] ${p.day}: ${s.skip}` : `[AGENT-SLEEVE] ${p.day}: shares in ${CFG.UNIVERSE.join(", ")}${CFG.OPT_ENABLED ? "; options on " + CFG.OPT_ON.join(", ") : ""}; decisions ${CFG.MODEL} (${CFG.EFFORT}) every ${CFG.STEP} min${CFG.FAST_ENABLED ? ", " + CFG.FAST_MODEL + " every minute between" : ""}, plan and review ${CFG.PLAN_MODEL} (${CFG.PLAN_EFFORT}); today's share of the budget $${s.allow.toFixed(2)} ($${mem.month.usd.toFixed(2)} of $${CFG.MONTH_USD_CAP} used this month)`);
+      await save();
+    }
+    if (obookOf(s).some(x => x.stale && !x.gaveUp) && p.min >= 571 && p.min < 960 && TT.sessionMinutes(p.day) > 0) {   // even on a day it does not trade
+      if (await syncOptions(s, Math.floor(p.min), log)) { await closeOptions(s, Math.floor(p.min), s.lastPx || {}, "carried overnight", log, "s", x => x.stale); await save(); }
+    }
+    // an option opened through the entry engine by the build of 12/11 morning (pos._agentHold): no code path manages it any
+    // more (the exit engine leaves it alone), so it is closed here, once a minute until it is gone
+    const old = optHeld(state);
+    if (old && s.mode === "live" && deps.closePosition && p.min >= 571 && p.min < 960 && TT.sessionMinutes(p.day) > 0 && Math.floor(p.min) !== s._oldOptM) {
+      s._oldOptM = Math.floor(p.min);
+      log("warn", `[AGENT-SLEEVE] closing ${old.ticker} ${old.optionType} ${old.contractSymbol || ""} opened by the earlier build (options are now the agent's own book)`);
+      try { await deps.closePosition(old.ticker, "agent-old-route", null, old.contractSymbol); } catch (e) { log("error", `[AGENT-SLEEVE] could not close it: ${clip(e.message, 80)}`); }
       await save();
     }
     if (s.skip) return;
@@ -1322,10 +1491,8 @@ async function tick(deps) {
       if (s.closed && p.min >= 961) { finalize(state, s, log); await save(); }
       return;
     }
-    if (s.opt && s.opt.status === "pending" && !_optBusy && now - s.opt.at > CFG.OPT_INTENT_S * 1000) {   // no scan placed the option order in time
-      s.log.push(`${hhmm(p.min)} option not opened: the scan did not place the order within ${CFG.OPT_INTENT_S} s`);
-      log("warn", `[AGENT-SLEEVE] ${s.opt.und} ${s.opt.type} not opened: no scan picked the order up within ${CFG.OPT_INTENT_S} s`);
-      s.opt = null; await save();
+    if (p.min >= CFG.OPT_FLAT_MIN && obookOf(s).some(x => !x.gaveUp)) {   // 15:45: every option position is closed, whatever the models say
+      if (await syncOptions(s, Math.floor(p.min), log)) { await closeOptions(s, Math.floor(p.min), s.lastPx || {}, "15:45 close", log, "e"); await save(); }
     }
     const m = Math.floor(p.min / CFG.STEP) * CFG.STEP, into = p.min - m;
     // the plan: from 9:36, in the quiet stretch of a bar (so a slow answer cannot delay the next decision)
@@ -1373,6 +1540,7 @@ async function flattenAll(state, log, reason = "flatten") {
     if (r.ok) n++;
     log(r.ok ? "trade" : "error", `[AGENT-SLEEVE] ${reason}: ${r.ok ? `closed ${Math.abs(bk.qty)} ${k} @ $${r.px.toFixed(2)}` : `close of ${k} failed (${r.msg})`}`);
   }
+  if (obookOf(s).length) { if (await syncOptions(s, Math.floor(p.min), log)) await closeOptions(s, Math.floor(p.min), s.lastPx || {}, reason, log, "x"); s.halt = s.halt || reason; }
   if (Object.keys(all).length) { s.halt = s.halt || reason; s.trig = []; s.wake = null; }
   return n;
 }
@@ -1392,7 +1560,7 @@ function dashboard(state, now = Date.now()) {
   const sc = _dashSc.sc, optAll = (mem.optTrades || []).concat(unfiled ? (s.optTrades || []) : []).filter(t => t.pnl != null), today = etParts(now).day, sum = (a, f) => +a.reduce((x, t) => x + (+f(t) || 0), 0).toFixed(2);
   let day = null;
   if (s) {
-    const op = optHeld(state), o = s.opt, eq = s.eq > 0 ? s.eq : null;
+    const eq = s.eq > 0 ? s.eq : null;
     const positions = Object.entries(peekBook(s)).map(([k, p]) => { const last = s.lastPx && s.lastPx[k], ref = p.entryRef || p.entryPx;
       return { side: dirWord(p.dir), symbol: k, shares: p.qty, entryFill: r2(p.entryPx), entryDecision: r2(ref), since: p.entryM != null ? hhmm(p.entryM) : null, lastPrice: r2(last), budgetPct: eq ? Math.round(p.qty * p.entryPx / (CFG.NOTIONAL_PCT * eq) * 100) : null,
                openBp: last > 0 && ref > 0 ? r2(p.dir * (last / ref - 1) * 1e4) : null, openUsd: last > 0 && p.entryPx > 0 ? r2(p.dir * (last - p.entryPx) * p.qty) : null }; });
@@ -1400,23 +1568,25 @@ function dashboard(state, now = Date.now()) {
       positions, position: positions[0] || null, budgetUsedPct: eq ? Math.min(100, Math.round(Object.values(peekBook(s)).reduce((a, p) => a + p.qty * p.entryPx, 0) / (CFG.NOTIONAL_PCT * eq) * 100)) : null,
       triggers: (s.trig || []).map(t => ({ watch: t.watch, when: t.when, price: t.price, action: t.action, trade: t.trade, pct: t.action === "flat" ? null : t.pct })), triggersFired: s.trigFired || 0,
       guidance: s.guidance || "", fast: { on: CFG.FAST_ENABLED && !s.fastOff, off: s.fastOff || null, calls: s.fastCalls || 0, acts: s.fastActs || 0 },
-      option: o ? { status: o.status, shadow: !!o.shadow, underlying: o.und, type: o.type, since: o.m != null ? hhmm(o.m) : null, strike: op ? op.strike : (o.strike != null ? o.strike : null), expiry: op ? op.expDate || null : o.exp || null,
-                    premiumIn: r2(op ? op.premium : o.premium), premiumNow: r2(op && op.currentPrice), openPct: op && op.premium > 0 && op.currentPrice > 0 ? r2((op.currentPrice / op.premium - 1) * 100) : null,
-                    openUsd: op && op.premium > 0 && op.currentPrice > 0 ? r2((op.currentPrice - op.premium) * 100 * (op.contracts || 1)) : null } : null,
+      options: (s.obook || []).map(p => ({ id: p.id, structure: p.kind.replace(/_/g, " "), underlying: p.und, legs: legsText(p.legs), expiry: p.exp, since: p.m != null ? hhmm(p.m) : null, shadow: !!p.shadow, stale: !!p.stale,
+                 paidUsd: p.entryValue != null ? r2(p.entryValue * 100) : null, valueUsd: p.value != null ? r2(p.value * 100) : null, openUsd: p.value != null && p.entryValue != null ? r2((p.value - p.entryValue) * 100) : null, maxLossUsd: p.maxLoss != null ? r2(p.maxLoss) : null, by: p.by || null, broken: !!p.broken })),
       alarm: s.wake ? { symbol: s.wake.sym || CFG.TICKER, above: s.wake.above || null, below: s.wake.below || null } : null,
       lastDecisionAt: s.lastCallAt || null, dayType: s.dayType || null, playbook: s.playbook || "", lesson: s.lesson || null, pace: { closed: (s.trades || []).length, expected: CFG.TRADES_PER_DAY },
       sharePnl: sum(s.trades || [], t => t.pnl), shareBp: sum((s.trades || []).filter(t => t.refBp != null), t => t.refBp), optionPnl: sum(s.optTrades || [], t => t.pnl),
       orders: s.changes || 0, wakes: s.wakes || 0, optionEntries: s.optChanges || 0, calls: s.calls || 0, usd: +(+s.usd || 0).toFixed(2), allow: s.allow != null ? +(+s.allow).toFixed(2) : null,
       byModel: Object.entries(s.byModel || {}).map(([model, v]) => ({ model, calls: v.calls, usd: +(+v.usd).toFixed(2) })),
       trades: (s.trades || []).map(t => ({ symbol: t.sym || CFG.TICKER, side: dirWord(t.dir), shares: t.qty, in: hhmm(t.entryM), out: hhmm(t.exitM), entryFill: r2(t.entryPx), exitFill: r2(t.exitPx), pnl: t.pnl, bp: t.refBp, reason: t.reason || "", est: !!t.est })),
-      optionTrades: (s.optTrades || []).map(t => ({ underlying: t.und, type: t.type, strike: t.strike, expiry: t.exp, in: t.entryM != null ? hhmm(t.entryM) : null, out: t.exitM != null ? hhmm(t.exitM) : null, premiumIn: t.premIn, premiumOut: t.premOut, pnl: t.pnl, pct: t.pct, underlyingBp: t.dirBp, reason: t.reason || "", shadow: !!t.shadow })),
+      // premIn / premOut are per share, signed: + what a position cost, - a credit it brought in (a record from before 12/11 pm is one long option: always +)
+      optionTrades: (s.optTrades || []).map(t => ({ id: t.id != null ? t.id : null, underlying: t.und, type: t.type, legs: typeof t.strike === "string" && /[CP]/.test(t.strike) ? t.strike : (t.strike != null ? `$${t.strike}` : ""), expiry: t.exp, by: t.by || null,
+        in: t.entryM != null ? hhmm(t.entryM) : null, out: t.exitM != null ? hhmm(t.exitM) : null, paidUsd: t.premIn != null ? r2(t.premIn * 100) : null, outUsd: t.premOut != null ? r2(t.premOut * 100) : null, maxLossUsd: t.maxLoss != null ? r2(t.maxLoss) : null,
+        pnl: t.pnl, pct: t.pct, underlyingBp: t.dirBp, reason: t.reason || "", shadow: !!t.shadow, est: !!t.est })),
       decisions: (s.log || []).slice(-80) };
   }
   const days = (mem.days || []).slice(-60).map(d => ({ day: d.day, mode: d.mode, trades: d.trades || 0, pnl: +d.pnl || 0, bp: d.refBp == null ? null : d.refBp, optionTrades: d.optTrades || 0, optionPnl: +d.optPnl || 0, orders: d.orders || 0, wakes: d.wakes || 0, calls: d.calls || 0, usd: +(+d.usd || 0).toFixed(2), halt: d.halt || null, thrift: !!d.thrift }));
   const open = unfiled;                                                                  // today is not in the day list until it is finalised
   return {
     enabled: CFG.ENABLED, mode: CFG.MODE, asOf: now, today,
-    trades: { funds: CFG.UNIVERSE, fundNotes: CFG.FUND_NOTE, sharePct: CFG.NOTIONAL_PCT, optionsOn: CFG.OPT_ENABLED ? CFG.OPT_ON : [], ordersPerDay: CFG.MAX_CHANGES > 0 ? CFG.MAX_CHANGES : null, maxTriggers: CFG.MAX_TRIGGERS, optionEntriesPerDay: CFG.OPT_MAX_ENTRIES > 0 ? CFG.OPT_MAX_ENTRIES : null, wakesPerDay: CFG.MAX_WAKES },
+    trades: { funds: CFG.UNIVERSE, fundNotes: CFG.FUND_NOTE, sharePct: CFG.NOTIONAL_PCT, optionsOn: CFG.OPT_ENABLED ? CFG.OPT_ON : [], optionPositions: CFG.OPT_MAX_POS, optionMaxLossUsd: CFG.OPT_MAX_LOSS_USD, ordersPerDay: CFG.MAX_CHANGES > 0 ? CFG.MAX_CHANGES : null, maxTriggers: CFG.MAX_TRIGGERS, optionEntriesPerDay: CFG.OPT_MAX_ENTRIES > 0 ? CFG.OPT_MAX_ENTRIES : null, wakesPerDay: CFG.MAX_WAKES },
     models: { decide: CFG.MODEL, effort: CFG.EFFORT, plan: CFG.PLAN_MODEL, fallback: CFG.FALLBACK_MODEL, fast: CFG.FAST_ENABLED ? CFG.FAST_MODEL : null },
     day,
     record: { shareTrades: sc.n, judgedAt: CFG.REVIEW_TRADES, meanBp: r2(sc.meanBp), netMeanBp: r2(sc.netMeanBp), costBp: 2 * CFG.COST_BP, winRate: sc.win == null ? null : +(+sc.win).toFixed(3), twinPct: sc.n ? +(+sc.twinPct).toFixed(3) : null, passPct: CFG.PASS_PCTL, verdict: sc.verdict,
@@ -1450,8 +1620,8 @@ function eodSection(s, mem) {
   if (s.playbook) h += `<div style="${f};font-size:12px;margin:4px 0;color:#333"><b>Its plan for the day:</b> ${esc(s.playbook)}</div>`;
   if (s.trades.length) h += `<table style="${f};font-size:12px;border-collapse:collapse"><tr style="color:#888"><td>side</td><td style="${td}">in</td><td style="${td}">out</td><td style="${td}">fill in / out</td><td style="${td}">P&amp;L</td><td style="${td}">at decision prices</td><td style="padding:2px 10px">why it closed</td></tr>`
     + s.trades.map(t => `<tr><td>${dirWord(t.dir)} ${t.qty} ${esc(t.sym || CFG.TICKER)}</td><td style="${td}">${hhmm(t.entryM)}</td><td style="${td}">${hhmm(t.exitM)}</td><td style="${td}">$${(+t.entryPx).toFixed(2)} / $${(+t.exitPx).toFixed(2)}</td><td style="${td}">${money(t.pnl)}</td><td style="${td}">${bp(t.refBp)}</td><td style="padding:2px 10px">${esc(t.reason)}${t.est ? " (estimated)" : ""}</td></tr>`).join("") + "</table>";
-  if ((s.optTrades || []).length) h += `<table style="${f};font-size:12px;border-collapse:collapse;margin-top:6px"><tr style="color:#888"><td>option</td><td style="${td}">in</td><td style="${td}">out</td><td style="${td}">premium in / out</td><td style="${td}">P&amp;L</td><td style="${td}">underlying, its way</td><td style="padding:2px 10px">why it closed</td></tr>`
-    + s.optTrades.map(t => `<tr><td>${esc(t.und)} ${esc(t.type)}${t.strike != null ? " $" + esc(t.strike) : ""}${t.exp ? " " + esc(t.exp) : ""}${t.shadow ? " (shadow)" : ""}</td><td style="${td}">${t.entryM != null ? hhmm(t.entryM) : "—"}</td><td style="${td}">${hhmm(t.exitM)}</td><td style="${td}">${t.premIn ? "$" + (+t.premIn).toFixed(2) : "—"} / ${t.premOut ? "$" + (+t.premOut).toFixed(2) : "—"}</td><td style="${td}">${t.pnl == null ? "—" : money(t.pnl)}</td><td style="${td}">${bp(t.dirBp)}</td><td style="padding:2px 10px">${esc(t.reason)}</td></tr>`).join("") + "</table>";
+  if ((s.optTrades || []).length) h += `<table style="${f};font-size:12px;border-collapse:collapse;margin-top:6px"><tr style="color:#888"><td>option</td><td style="${td}">in</td><td style="${td}">out</td><td style="${td}">value in / out (per share; a credit is negative)</td><td style="${td}">P&amp;L</td><td style="${td}">underlying, its way</td><td style="padding:2px 10px">why it closed</td></tr>`
+    + s.optTrades.map(t => `<tr><td>${esc(t.und)} ${esc(t.type)}${t.strike != null ? " [" + esc(t.strike) + "]" : ""}${t.exp ? " " + esc(t.exp) : ""}${t.shadow ? " (shadow)" : ""}</td><td style="${td}">${t.entryM != null ? hhmm(t.entryM) : "—"}</td><td style="${td}">${hhmm(t.exitM)}</td><td style="${td}">${t.premIn != null ? (+t.premIn).toFixed(2) : "—"} / ${t.premOut != null ? (+t.premOut).toFixed(2) : "—"}</td><td style="${td}">${t.pnl == null ? "—" : money(t.pnl)}</td><td style="${td}">${bp(t.dirBp)}</td><td style="padding:2px 10px">${esc(t.reason)}</td></tr>`).join("") + "</table>";
   const oAll = ((mem || {}).optTrades || []).filter(t => t.pnl != null);
   h += `<div style="${f};font-size:12px;margin-top:8px">Record: ${sc.n} closed share trade(s), ${bp(sc.meanBp)} a trade at decision prices (${bp(sc.netMeanBp)} after the assumed ${2 * CFG.COST_BP} bp), `
      + `${sc.win == null ? "—" : Math.round(sc.win * 100) + "%"} won; ahead of <b>${(sc.twinPct * 100).toFixed(0)}%</b> of ${CFG.TWINS.toLocaleString()} coin-flip twins trading at the same times. ${esc(sc.verdict)}.</div>`;
@@ -1464,6 +1634,6 @@ function eodSection(s, mem) {
   return h;
 }
 
-module.exports = { CFG, CHECKS, SYSTEM, TOOL, TOOLS, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, optionEntry, recordOption, pickOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodSection, scorecard, twinShare,
+module.exports = { CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodSection, scorecard, twinShare,
   buildDay, barAt, buildPacket, modelRequest, parseDecision, hardError, plan, etParts, freshDay, memOf, summarize,
-  _setIO: (x) => { _io = x; }, _reset: () => { _busy = false; _news = { at: 0, list: [] }; _lastPoll = 0; _optBusy = null; _dashSc = { key: "", sc: null }; _days5 = null; } };
+  _setIO: (x) => { _io = x; }, _setOptIO: (x) => { _optIO = x; }, _reset: () => { _busy = false; _news = { at: 0, list: [] }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };

@@ -18,6 +18,12 @@ let _redisSave    = async () => {};
 let _indStockList = [];
 let _markDirty    = () => {};
 
+// 12/11 (Harrison): the agent sleeve keeps its OWN option book (several positions, spreads, covered short options) and
+// places its own orders. Its contracts are left out of everything below: adopting one would hand a spread's leg to the
+// exit engine as a lone option, and the state check would report every leg as unmanaged. The two books never share a
+// contract (agentSleeve.openOption and execution.executeTrade each refuse a contract the other holds).
+const _notAgents = (p) => { try { return !(p && require('./agentSleeve').ownsOption(_state, p.symbol)); } catch (_) { return true; } };
+
 function initReconciler({ state, logFn, redisSaveFn, calcCreditSpreadTP, indStockList, markDirtyFn }) {
   _state        = state;
   if (logFn)        _log          = logFn;
@@ -35,8 +41,9 @@ async function runReconciliation() {
     return;
   }
   try {
-    const alpacaPositions = await alpacaGet("/positions");
-    if (!alpacaPositions || !Array.isArray(alpacaPositions)) return;
+    const _alpacaAll = await alpacaGet("/positions");
+    if (!_alpacaAll || !Array.isArray(_alpacaAll)) return;
+    const alpacaPositions = _alpacaAll.filter(_notAgents);   // 12/11: the agent sleeve's own option contracts are not this book's business
 
     const alpacaSymbols  = new Set(alpacaPositions.map(p => p.symbol));
     const alpacaBySymbol = {};
@@ -725,8 +732,9 @@ async function syncPositionPnLFromAlpaca() {
     _state.positions = _state.positions.filter(p => !p.isSpread && !p.isCreditSpread);
   }
   try {
-    const alpacaPositions = await alpacaGet('/positions');
-    if (!alpacaPositions || !Array.isArray(alpacaPositions)) return;
+    const _alpacaAll = await alpacaGet('/positions');
+    if (!_alpacaAll || !Array.isArray(_alpacaAll)) return;
+    const alpacaPositions = _alpacaAll.filter(_notAgents);   // 12/11: see _notAgents
     const alpacaBySymbol = {};
     for (const ap of alpacaPositions) alpacaBySymbol[ap.symbol] = ap;
 
