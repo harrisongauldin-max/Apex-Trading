@@ -2723,11 +2723,12 @@ initState().then(async () => {
   } catch (e) { logEvent("error", `[QMOM] could not start: ${e.message}`); }
 
   // 12/10 (Harrison): the agent sleeve (agentSleeve.js). Own 5 s clock; a model decision on every 5-minute bar 9:40-15:50 ET.
+  // 12/11: it is handed closePosition so it can close its own option; its option ENTRIES are made by the scan (scanner.js).
   try {
     const AGS = require('./agentSleeve');
     if (AGS.CFG.ENABLED) {
-      setInterval(() => { if (isShuttingDown || HANDOFF.isHeld()) return; AGS.tick({ state, logEvent, markDirty, saveNow: saveStateNow }).catch(e => logEvent("error", `[AGENT-SLEEVE] ${e.message}`)); }, 5000);
-      logEvent("scan", `[AGENT-SLEEVE] ON — mode ${AGS.CFG.MODE.toUpperCase()}, ${AGS.CFG.TICKER} shares, ${Math.round(AGS.CFG.NOTIONAL_PCT * 100)}% of equity per position, model ${AGS.CFG.MODEL}`);
+      setInterval(() => { if (isShuttingDown || HANDOFF.isHeld()) return; AGS.tick({ state, logEvent, markDirty, saveNow: saveStateNow, closePosition }).catch(e => logEvent("error", `[AGENT-SLEEVE] ${e.message}`)); }, 5000);
+      logEvent("scan", `[AGENT-SLEEVE] ON — mode ${AGS.CFG.MODE.toUpperCase()}, shares in ${AGS.CFG.UNIVERSE.join("/")}${AGS.CFG.OPT_ENABLED ? " + one " + AGS.CFG.OPT_ON.join("/") + " option" : ""}, ${Math.round(AGS.CFG.NOTIONAL_PCT * 100)}% of equity per position, decisions ${AGS.CFG.MODEL} (${AGS.CFG.EFFORT}), plan and review ${AGS.CFG.PLAN_MODEL}`);
     }
   } catch (e) { logEvent("error", `[AGENT-SLEEVE] could not start: ${e.message}`); }
 

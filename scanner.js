@@ -726,7 +726,7 @@ async function runScan() {
     const agentFresh       = _agentFreshForDefensive;
     const defensiveSuppressed = agentFresh && !agentIsBearish;
     // 11/09: the hold-to-close straddle's legs are exempt from the discretionary macro closes (non-directional; own 3:58 exit)
-    const openCallPositions = (state.positions || []).filter(p => p.optionType === "call" && !p._straddleHold);
+    const openCallPositions = (state.positions || []).filter(p => p.optionType === "call" && !p._straddleHold && !p._agentHold);   // 12/11: the agent sleeve closes its own option
     if (macro.mode === "defensive" && state.circuitOpen && !defensiveSuppressed) {
       if (openCallPositions.length === 0) {
         logEvent("macro", `[DEFENSIVE] No open calls - nothing to close (macro: ${macro.signal})`);
@@ -734,7 +734,7 @@ async function runScan() {
         const defTriggers = (macro.triggers || []).slice(0,3).join(", ") || "strongly bearish signal";
         logEvent("macro", `DEFENSIVE MODE - closing calls: ${defTriggers}`);
         for (const pos of [...state.positions]) {
-          if (pos.optionType === "call" && !pos._straddleHold) {
+          if (pos.optionType === "call" && !pos._straddleHold && !pos._agentHold) {
             if (!state._macroDefensiveCooldown) state._macroDefensiveCooldown = {};
             state._macroDefensiveCooldown[pos.ticker] = Date.now();
             await closePosition(pos.ticker, "macro-defensive", null, pos.contractSymbol || pos.buySymbol);   // 11/09: this contract, not the ticker's first
@@ -762,7 +762,7 @@ async function runScan() {
     if (macro.mode === "aggressive" && !dryRunMode && bullishCloseAllowed) {
       logEvent("macro", `BULLISH MACRO - closing losing puts`);
       for (const pos of [...state.positions]) {
-        if (pos.optionType !== "put" || pos._straddleHold) continue;   // 11/09: straddle legs exempt
+        if (pos.optionType !== "put" || pos._straddleHold || pos._agentHold) continue;   // 11/09: straddle legs exempt
         const curP = pos.currentPrice || pos.premium;
         const chg  = pos.premium > 0 ? (curP - pos.premium) / pos.premium : 0;
         if (chg < -0.05) await closePosition(pos.ticker, "macro-bullish", null, pos.contractSymbol || pos.buySymbol);
@@ -1257,6 +1257,7 @@ async function runScan() {
         if (pos.optionType !== "put") continue;
         // 11/09: a hold-to-close straddle's put is half of a non-directional pair — a rally is not its exit. On 11/09 this
         // close took the QQQ put at -40% at 15:31 and left the call to be closed as an orphan (pair -$54).
+        if (pos._agentHold) continue;   // 12/11: the agent sleeve closes its own option
         if (pos._straddleHold) { if (!state._macroRevStradLogged) { state._macroRevStradLogged = true; logEvent("scan", `[MACRO-REVERSAL] ${pos.ticker} straddle put EXEMPT — the pair closes at 3:58`); } continue; }
         const snap = posSnapshots[pos.contractSymbol];
         const quote  = snap ? (snap.latestQuote || {}) : {};
@@ -3340,6 +3341,13 @@ async function runScan() {
         }
         }   // end EOD-cutoff else
       } catch (_mrErr) { liveStock._mrFade = null; logEvent("filter", `[MR-FADE] ${liveStock.ticker} error: ${_mrErr && _mrErr.message}`); }
+    }
+
+    // 12/11 (Harrison): the agent sleeve's option orders are placed here, inside the scan, so they go through the same entry engine
+    // as every other option trade, one at a time. The agent only records an intent (agentSleeve.handleOption); this picks it up.
+    if (liveStock && price > 0 && state._agentSleeve && state._agentSleeve.opt && state._agentSleeve.opt.status === "pending") {
+      try { await require('./agentSleeve').optionEntry({ state, liveStock, price, executeTrade, logEvent, markDirty }); }
+      catch (_agErr) { logEvent("warn", `[AGENT-SLEEVE] option entry: ${_agErr && _agErr.message}`); }
     }
 
     // 9/14 (Harrison): VOL-CONDITIONAL STRADDLE — the ONLY negative-gamma edge this tape confirms.

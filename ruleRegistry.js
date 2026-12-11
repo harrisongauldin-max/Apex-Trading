@@ -81,9 +81,9 @@ function sleeves(over = {}) {
     { key: 'trendSwing', name: 'Trend-swing (options, multi-week)', mode: c.trendSwingMode,
       harness: HARNESS.UNTESTED, ref: 'shadow since 10/14',
       size: 'trendSwing' },
-    { key: 'agentSleeve', name: 'Agent sleeve (SPY shares, decided by a model)', mode: c.agentSleeveMode,
+    { key: 'agentSleeve', name: 'Agent sleeve (fund shares and SPY/QQQ options, decided by a model)', mode: c.agentSleeveMode,
       harness: HARNESS.UNTESTED, ref: 'a model\'s judgment cannot be replayed on history; it is scored forward against 1,000 coin-flip twins trading at the same times',
-      exception: 'Trial-and-error experiment on paper by decision 12/10.', stopLine: 'at 200 closed trades: ahead of 95% of the coin-flip twins and above 2 bp a round trip at bar prices, or shadow (set 12/10, before the first trade)',
+      exception: 'Trial-and-error experiment on paper by decision 12/10.', stopLine: 'at 200 closed trades: ahead of 95% of the coin-flip twins and above 2 bp a round trip at decision prices, or shadow (set 12/10, before the first trade)',
       // No gamma rule: the model is shown the gamma reading and decides for itself.
       size: 'agent' },
   ];
@@ -126,8 +126,8 @@ function sizing(equity) {
       rule: `${Math.round(qPct * 100)}% of account equity in one position${eq ? ' (' + usd(eq * qPct) + ')' : ''}, flat every night`,
       cap: 'outside the option heat cap (reported beside it, not counted in it)' },
     { sleeve: 'Agent sleeve',
-      rule: `${Math.round((C.AGENT_SLEEVE_NOTIONAL_PCT > 0 ? C.AGENT_SLEEVE_NOTIONAL_PCT : 0.1) * 100)}% of account equity in one SPY position${eq ? ' (' + usd(eq * (C.AGENT_SLEEVE_NOTIONAL_PCT > 0 ? C.AGENT_SLEEVE_NOTIONAL_PCT : 0.1)) + ')' : ''}, long, short or flat, flat every night`,
-      cap: 'at most 20 orders a day; outside the option heat cap; model spend stops at about $60 a month' },
+      rule: `${Math.round((C.AGENT_SLEEVE_NOTIONAL_PCT > 0 ? C.AGENT_SLEEVE_NOTIONAL_PCT : 0.1) * 100)}% of account equity in one share position (SPY, QQQM, IWM, DIA, TLT or GLD)${eq ? ' (' + usd(eq * (C.AGENT_SLEEVE_NOTIONAL_PCT > 0 ? C.AGENT_SLEEVE_NOTIONAL_PCT : 0.1)) + ')' : ''}, long, short or flat, flat every night; plus one long option contract on SPY or QQQ, closed by 3:45`,
+      cap: 'at most 20 share orders a day; no daily cap on option entries (one contract at a time; Harrison 12/11); the shares are outside the option heat cap, the option is inside it; model spend stops at about $90 a month' },
     { sleeve: 'Trend-swing (shadow)',
       rule: 'one contract',
       cap: `skipped if the loss at its stop would pass ${Math.round(tsPct * 100)}% of the account${eq ? ' (' + usd(eq * tsPct) + ')' : ''}` },

@@ -732,9 +732,9 @@ async function executeTrade(stock, price, score, scoreReasons, vix, optionType =
       for (const [_k, _v] of Object.entries(state._entryInFlight)) { const _t = typeof _v === "number" ? _v : (_v && _v.at) || 0; if (Date.now() - _t > 86400000) delete state._entryInFlight[_k]; }   // 10/28: prune (>1 day)
       // 10/28: carry the strategy so a reconcile that does rebuild this contract (after the 120s skip) restores its label
       state._entryInFlight[contract.symbol] = { at: Date.now(),
-        strategy: stock._eodMom ? "eod-momentum" : stock._straddle ? "vol-straddle" : stock._iTrend ? "intraday-trend" : stock._isTrend ? "trend-swing" : stock._structBreak ? "struct-break" : (stock._mrFade ? "mr-fade-lit" : (_mrScalp ? "mr-scalp" : (stock._mrStrong ? "mr" : "breakout-or-context"))),
-        iTrend: !!stock._iTrend, eodMom: !!stock._eodMom, isTrend: !!stock._isTrend, mrFade: !!stock._mrFade, straddle: !!stock._straddle, structBreak: !!stock._structBreak,
-        straddleHold: stock._straddle === "hold", signalId: signalId || null,   // 11/08: a rebuilt straddle leg keeps its pair id
+        strategy: stock._agentOpt ? "agent-sleeve" : stock._eodMom ? "eod-momentum" : stock._straddle ? "vol-straddle" : stock._iTrend ? "intraday-trend" : stock._isTrend ? "trend-swing" : stock._structBreak ? "struct-break" : (stock._mrFade ? "mr-fade-lit" : (_mrScalp ? "mr-scalp" : (stock._mrStrong ? "mr" : "breakout-or-context"))),
+        iTrend: !!stock._iTrend, eodMom: !!stock._eodMom, isTrend: !!stock._isTrend, mrFade: !!stock._mrFade, straddle: !!stock._straddle && !stock._agentOpt, structBreak: !!stock._structBreak,
+        straddleHold: stock._straddle === "hold" && !stock._agentOpt, agentHold: !!stock._agentOpt, signalId: signalId || null,   // 11/08: a rebuilt straddle leg keeps its pair id
         mrInv: stock._mrFade && typeof stock._mrFade.invalidationPx === "number" ? stock._mrFade.invalidationPx : null };
       const _MX = require('./midExec');
       const _steps = _MX.entrySteps(contract.bid, contract.ask);
@@ -926,7 +926,7 @@ async function executeTrade(stock, price, score, scoreReasons, vix, optionType =
     fastStopPct:    exitParams.fastStopPct,
     dteLabel:       exitParams.label,
     isMeanReversion: isMeanReversion,
-    entryStrategy:  stock._eodMom ? "eod-momentum" : stock._straddle ? "vol-straddle" : stock._iTrend ? "intraday-trend" : stock._isTrend ? "trend-swing" : stock._structBreak ? "struct-break" : (stock._mrFade ? "mr-fade-lit" : (_mrScalp ? "mr-scalp" : (stock._mrStrong ? "mr" : "breakout-or-context"))),   // 8/28: +intraday-trend
+    entryStrategy:  stock._agentOpt ? "agent-sleeve" : stock._eodMom ? "eod-momentum" : stock._straddle ? "vol-straddle" : stock._iTrend ? "intraday-trend" : stock._isTrend ? "trend-swing" : stock._structBreak ? "struct-break" : (stock._mrFade ? "mr-fade-lit" : (_mrScalp ? "mr-scalp" : (stock._mrStrong ? "mr" : "breakout-or-context"))),   // 8/28: +intraday-trend
     _mrScalp:       _mrScalp,                                              // 8/09: routes the fast scalp exits in exitEngine
     _mrEntryVWAP:   _mrScalp ? (stock._mrEntryVWAP || price || null) : null,   // reversion target = reclaim of entry VWAP
     dteBand:        dteBand || (_sameWeekLeg ? "sameweek" : "standard"),   // 6/30: A/B leg tag for twin-entry comparison
@@ -1080,7 +1080,11 @@ async function executeTrade(stock, price, score, scoreReasons, vix, optionType =
     (_openSame || position)._isMrFade = true;
     (_openSame || position)._mrInvalidation = (typeof stock._mrFade.invalidationPx === "number") ? stock._mrFade.invalidationPx : null;
   }
-  if (stock._straddle) {
+  if (stock._agentOpt) {
+    // 12/11 (Harrison): an option bought for the agent sleeve (agentSleeve.optionEntry). It arrives on the pre-chosen-contract path
+    // (_straddle "hold": that contract, one contract) but is NOT a straddle leg: the agent closes it; the exit engine leaves it alone.
+    (_openSame || position)._agentHold = true;
+  } else if (stock._straddle) {
     (_openSame || position)._isStraddle = true;
     if (stock._straddle === "hold") {   // 11/08
       const _sp = _openSame || position;
