@@ -498,6 +498,7 @@ async function runReconciliation() {
               if (_st.eodMom) reconPos._eodMom = true;
               if (_st.isTrend) reconPos._isTrend = true;
               if (_st.mrFade) { reconPos._isMrFade = true; reconPos._mrInvalidation = _st.mrInv != null ? _st.mrInv : null; }
+              if (_st.agentHold) { reconPos._agentHold = true; if (_st.signalId) reconPos.signalId = _st.signalId; }   // 12/11: a rebuilt agent-sleeve option stays the agent's
               if (_st.straddle) {
                 reconPos._isStraddle = true;
                 if (_st.straddleHold) reconPos._straddleHold = true;   // 11/08: hold-to-close straddle keeps its own exit

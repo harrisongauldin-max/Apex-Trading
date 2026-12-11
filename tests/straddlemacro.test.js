@@ -6,7 +6,7 @@ const sc = H.read("scanner.js");
 const rev = sc.slice(sc.indexOf("if (spyDayMove > _macroRevThreshold) {"), sc.indexOf('closePosition(pos.ticker, "macro-reversal"'));
 H.ok(/if \(pos\._straddleHold\) \{/.test(rev) && /continue; \}/.test(rev), "macro-reversal: straddle puts are skipped (logged once)");
 const bul = sc.slice(sc.indexOf('logEvent("macro", `BULLISH MACRO - closing losing puts`);'), sc.indexOf('"macro-bullish"'));
-H.ok(/pos\.optionType !== "put" \|\| pos\._straddleHold\) continue;/.test(bul), "macro-bullish: straddle puts are skipped");
+H.ok(/pos\.optionType !== "put" \|\| pos\._straddleHold \|\| pos\._agentHold\) continue;/.test(bul), "macro-bullish: straddle puts (and, from 12/11, the agent sleeve's option) are skipped");
 const def = sc.slice(sc.indexOf("const openCallPositions"), sc.indexOf('"macro-defensive"') + 80);
 H.ok(/p\.optionType === "call" && !p\._straddleHold/.test(def) && /pos\.optionType === "call" && !pos\._straddleHold/.test(def) && /"macro-defensive", null, pos\.contractSymbol \|\| pos\.buySymbol/.test(def),
      "macro-defensive: straddle calls are skipped, and each close names its own contract (not the ticker's first position)");

@@ -333,6 +333,21 @@ async function checkExits(positions, posSnapshots, posQuotes, posNewsCache, ctx)
     }
     if (!pos._peakTime) pos._peakTime = new Date(pos.openDate || Date.now()).getTime();
 
+    // 12/11 (Harrison): an option held for the agent sleeve. The agent decides when it closes: no ladder, stop or time cut here.
+    // The 3:45 flatten still closes it. Carried overnight (a failed close) it is no longer the agent's trade: close at the first scan.
+    if (pos._agentHold) {
+      const _agD = (ms) => new Date(ms).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+      const _agOp = Date.parse(pos.openDate || pos.entryTime || "");
+      if (Number.isFinite(_agOp) && _agD(_agOp) < _agD(Date.now())) {
+        if (!_closedThisCycle.has(pi)) {
+          _closedThisCycle.add(pi);
+          logEvent("warn", `[AGENT-SLEEVE] ${pos.ticker} ${pos.contractSymbol} was carried overnight — closing now`);
+          decisions.push({ pi, ticker: pos.ticker, action: 'close', reason: 'agent-stale', exitPremium: null, contractSym: pos.contractSymbol || null });
+        }
+      } else { pos.currentPrice = curP; markDirty(); }
+      continue;
+    }
+
     // ── 8/17: EXIT-PATH CHECKPOINTS ─────────────────────────────────────────
     // The outcome row compresses the whole trajectory into five scalars (peakPct, maePct,
     // minToPeak, rung5, rung125). That tells you a position reached +9.9% at minute 27 but nothing
