@@ -2727,7 +2727,7 @@ initState().then(async () => {
     const AGS = require('./agentSleeve');
     if (AGS.CFG.ENABLED) {
       setInterval(() => { if (isShuttingDown || HANDOFF.isHeld()) return; AGS.tick({ state, logEvent, markDirty, saveNow: saveStateNow }).catch(e => logEvent("error", `[AGENT-SLEEVE] ${e.message}`)); }, 5000);
-      logEvent("scan", `[AGENT-SLEEVE] ON — mode ${AGS.CFG.MODE.toUpperCase()}, ${AGS.CFG.TICKER} shares, ${Math.round(AGS.CFG.NOTIONAL_PCT * 100)}% of equity per position, model ${AGS.CFG.MODEL}`);
+      logEvent("scan", `[AGENT-SLEEVE] ON — mode ${AGS.CFG.MODE.toUpperCase()}, ${AGS.CFG.TICKER} shares, ${Math.round(AGS.CFG.NOTIONAL_PCT * 100)}% of equity per position, decisions ${AGS.CFG.MODEL} (${AGS.CFG.EFFORT}), plan and review ${AGS.CFG.PLAN_MODEL}`);
     }
   } catch (e) { logEvent("error", `[AGENT-SLEEVE] could not start: ${e.message}`); }
 

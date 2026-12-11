@@ -83,7 +83,7 @@ function sleeves(over = {}) {
       size: 'trendSwing' },
     { key: 'agentSleeve', name: 'Agent sleeve (SPY shares, decided by a model)', mode: c.agentSleeveMode,
       harness: HARNESS.UNTESTED, ref: 'a model\'s judgment cannot be replayed on history; it is scored forward against 1,000 coin-flip twins trading at the same times',
-      exception: 'Trial-and-error experiment on paper by decision 12/10.', stopLine: 'at 200 closed trades: ahead of 95% of the coin-flip twins and above 2 bp a round trip at bar prices, or shadow (set 12/10, before the first trade)',
+      exception: 'Trial-and-error experiment on paper by decision 12/10.', stopLine: 'at 200 closed trades: ahead of 95% of the coin-flip twins and above 2 bp a round trip at decision prices, or shadow (set 12/10, before the first trade)',
       // No gamma rule: the model is shown the gamma reading and decides for itself.
       size: 'agent' },
   ];

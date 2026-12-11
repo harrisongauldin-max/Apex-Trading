@@ -872,11 +872,17 @@ const QMOM_ALLOW_SHORT   = true;
 // 12/10 (Harrison): AGENT SLEEVE (agentSleeve.js) — a trial-and-error trading agent on paper. Every 5 minutes a Claude model answers
 // long / short / flat / hold on SPY shares; code sizes the order and enforces the limits. Scored forward against 1,000 coin-flip twins
 // (line in agentSleeve.js: judged at 200 closed trades). Stage 1 = SPY shares only. This is NOT the old macro agent (AGENT_ENABLED),
-// which stays off. Paid for by the Max plan's monthly API credit; the sleeve stops itself at an estimated $60 a month.
+// which stays off. Paid for by the Max plan's monthly API credit ($100).
+// 12/11 (Harrison: "we have 100 bucks a month. we need it to be as capable as possible"): decisions moved from Sonnet 5.5 (low effort)
+// to Opus 5.5 (medium); the top model writes a plan before the open and a review after the close; the agent can set price alarms that
+// call it between bars. The sleeve spreads $90 a month over the sessions left and stops itself at $90.
 const AGENT_SLEEVE_ENABLED      = true;
 const AGENT_SLEEVE_MODE         = "live";              // "live" = paper orders; "shadow" = decisions booked at bar prices, no orders
-const AGENT_SLEEVE_MODEL        = "claude-sonnet-5-5"; // $2 / $10 per million tokens (pricing page, 12/10). The request in agentSleeve.modelRequest is written for
-                                                       // this model (no forced tool call, effort setting); another model may need a different request.
+const AGENT_SLEEVE_MODEL        = "claude-opus-5-5";   // the 5-minute decisions. $4 / $20 per million tokens (model page, 12/11)
+const AGENT_SLEEVE_EFFORT       = "medium";            // how hard it thinks at each decision: low | medium | high. Thinking is billed as output
+const AGENT_SLEEVE_PLAN_MODEL   = "claude-fable-5-2";  // the daily plan and the daily review. $8 / $40 per million tokens (model page, 12/11)
+                                                       // The request in agentSleeve.modelRequest is written for these models and Sonnet 5.5
+                                                       // (no forced tool call, an effort setting); another model may need a different request.
 const AGENT_SLEEVE_NOTIONAL_PCT = 0.10;                // one position, 10% of account equity (Harrison, 12/10)
 const SIP_ENABLED        = true;
 const SIP_MODE           = "live";    // "live" = real paper orders; "shadow" = log + ideal replay only (env SIP_MODE overrides)
@@ -1193,7 +1199,7 @@ module.exports = {
   TREND_ROLL_DTE, TREND_COOLDOWN_DAYS, TREND_MODE, TREND_RETIRE_LIVE, TREND_RETIRE_AFTER_ET, TREND_TICKERS, TREND_EXIT_MODE, TREND_CHANDELIER_ATR, TREND_CHANDELIER_CHECK_ET, TREND_MA_FAST, TREND_MA_SLOW, TREND_RSI_MIN, TREND_RSI_MAX, TREND_OVEREXT_ATR, TREND_BREADTH_MIN,
   TREND_CUTOFF_ET, TREND_RISK_BUDGET, TREND_TRAIL_ARM_PCT, TREND_STOP_UNDL_PCT, TREND_STOP_PCT, TREND_ATR_STOP_MULT, TREND_USTOP_FLOOR, TREND_USTOP_CEIL, TREND_STALE_DAYS, TREND_STALE_PEAK, TREND_TRAIL_GIVEBACK_PCT,
   QMOM_ENABLED, QMOM_MODE, QMOM_TICKER, QMOM_NOTIONAL_PCT, QMOM_ALLOW_SHORT,
-  AGENT_SLEEVE_ENABLED, AGENT_SLEEVE_MODE, AGENT_SLEEVE_MODEL, AGENT_SLEEVE_NOTIONAL_PCT,
+  AGENT_SLEEVE_ENABLED, AGENT_SLEEVE_MODE, AGENT_SLEEVE_MODEL, AGENT_SLEEVE_EFFORT, AGENT_SLEEVE_PLAN_MODEL, AGENT_SLEEVE_NOTIONAL_PCT,
   SIP_ENABLED, SIP_MODE, SIP_SLEEVE_USD, SIP_OPT_BP_RESERVE,
   SIP_EXIT_MODE, SIP_LOCK_AT_R, SIP_LOCK_FLOOR_R, SIP_TRAIL_FROM_R, SIP_TRAIL_R, SIP_HARD_CAP_R, SIP_USE_OTO, SIP_CHASE_LATE, SIP_STOP_BASE, SIP_COST_ENTRY_ATR, SIP_COST_EXIT_ATR, SIP_COST_CLOSE_ATR, SIP_STOP_MODE, SIP_NOISE_MULT,
   EODM_ENABLED, EODM_TICKERS, EODM_ENTRY_START_ET, EODM_ENTRY_END_ET, EODM_EXIT_ET, EODM_REQUIRE_NEG_GAMMA, EODM_HOLD_MIN, EODM_MODE,
