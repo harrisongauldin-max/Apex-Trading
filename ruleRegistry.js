@@ -81,7 +81,7 @@ function sleeves(over = {}) {
     { key: 'trendSwing', name: 'Trend-swing (options, multi-week)', mode: c.trendSwingMode,
       harness: HARNESS.UNTESTED, ref: 'shadow since 10/14',
       size: 'trendSwing' },
-    { key: 'agentSleeve', name: 'Agent sleeve (fund shares and SPY/QQQ options, decided by a model)', mode: c.agentSleeveMode,
+    { key: 'agentSleeve', name: 'Agent sleeve (fund and large-stock shares and SPY/QQQ options, decided by a model)', mode: c.agentSleeveMode,
       harness: HARNESS.UNTESTED, ref: 'a model\'s judgment cannot be replayed on history; it is scored forward against 1,000 coin-flip twins trading at the same times',
       exception: 'Trial-and-error experiment on paper by decision 12/10.', stopLine: 'at 200 closed trades: ahead of 95% of the coin-flip twins and above 2 bp a round trip at decision prices, or shadow (set 12/10, before the first trade)',
       // No gamma rule: the model is shown the gamma reading and decides for itself.
@@ -126,7 +126,7 @@ function sizing(equity) {
       rule: `${Math.round(qPct * 100)}% of account equity in one position${eq ? ' (' + usd(eq * qPct) + ')' : ''}, flat every night`,
       cap: 'outside the option heat cap (reported beside it, not counted in it)' },
     { sleeve: 'Agent sleeve',
-      rule: `${Math.round((C.AGENT_SLEEVE_NOTIONAL_PCT > 0 ? C.AGENT_SLEEVE_NOTIONAL_PCT : 0.1) * 100)}% of account equity, shared by up to 6 share positions (SPY, QQQM, IWM, DIA, TLT, GLD)${eq ? ' (' + usd(eq * (C.AGENT_SLEEVE_NOTIONAL_PCT > 0 ? C.AGENT_SLEEVE_NOTIONAL_PCT : 0.1)) + ')' : ''}, long, short or flat, flat every night; plus up to 4 option positions on SPY or QQQ, one contract or one spread each (long options, debit and credit spreads, iron condor, straddle, strangle; every short option covered), each able to lose at most $1,500, all closed by 3:45`,
+      rule: `${Math.round((C.AGENT_SLEEVE_NOTIONAL_PCT > 0 ? C.AGENT_SLEEVE_NOTIONAL_PCT : 0.1) * 100)}% of account equity, shared by share positions in 6 funds (SPY, QQQM, IWM, DIA, TLT, GLD) and 12 large stocks (a stock the stocks-in-play sleeve picks is closed to it that day)${eq ? ' (' + usd(eq * (C.AGENT_SLEEVE_NOTIONAL_PCT > 0 ? C.AGENT_SLEEVE_NOTIONAL_PCT : 0.1)) + ')' : ''}, long, short or flat, flat every night; plus up to 4 option positions on SPY or QQQ, one contract or one spread each (long options, debit and credit spreads, iron condor, straddle, strangle; every short option covered), each able to lose at most $1,500, all closed by 3:45`,
       cap: 'no daily cap on share orders or option entries (Harrison 12/11); its shares and its option positions are outside the option heat cap (its option book is its own); model spend stops at about $90 a month' },
     { sleeve: 'Trend-swing (shadow)',
       rule: 'one contract',
