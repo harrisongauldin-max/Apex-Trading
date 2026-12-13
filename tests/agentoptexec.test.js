@@ -32,6 +32,7 @@ ex.initExecution({ dryRunMode: false, syncCash: async () => {} });
   // 2. the real quote fetch marks the legs
   const sn = await ex.fetchOptionSnaps(ic.legs.map(l => l.sym));
   H.ok(ic.legs.every(l => sn[l.sym] && sn[l.sym].bid > 0 && sn[l.sym].ask >= sn[l.sym].bid && Math.abs(sn[l.sym].mid - (sn[l.sym].bid + sn[l.sym].ask) / 2) < 1e-4) && Object.keys(await ex.fetchOptionSnaps([])).length === 0, "quote fetch: bid, ask and mid for each leg");
+  H.ok(ic.legs.every(l => typeof sn[l.sym].delta === "number" && (l.type === "call" ? sn[l.sym].delta > 0 : sn[l.sym].delta < 0) && "gamma" in sn[l.sym] && "theta" in sn[l.sym] && "vega" in sn[l.sym] && "iv" in sn[l.sym]), "quote fetch: the greeks the broker sends for each leg (delta signed by call or put)", JSON.stringify(sn[ic.legs[0].sym]));
   const body = A.optOrderBody(ic.legs, true, "agopt-test");
   H.ok(body.order_class === "mleg" && body.legs.length === 4 && body.legs.every(l => /^SPY\d{6}[CP]\d{8}$/.test(l.symbol) && l.ratio_qty === "1") && body.legs.filter(l => l.side === "sell").every(l => l.position_intent === "sell_to_open"), "the order for it is one multi-leg order on four real contract symbols");
 

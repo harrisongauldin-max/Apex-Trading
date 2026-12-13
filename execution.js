@@ -1606,7 +1606,8 @@ async function fetchOptionSnaps(symbols) {
     const r = await alpacaGet(`/options/snapshots?symbols=${symbols.slice(i, i + 25).join(",")}&feed=${OPTION_FEED}`, ALPACA_OPT_SNAP).catch(() => null);
     for (const [sym, sn] of Object.entries((r && r.snapshots) || {})) {
       const q = (sn && sn.latestQuote) || {}, b = parseFloat(q.bp || 0), a = parseFloat(q.ap || 0);
-      out[sym] = { bid: b, ask: a, mid: b > 0 && a > 0 ? +((a + b) / 2).toFixed(4) : 0 };
+      const g = (sn && sn.greeks) || {}, num = (v) => (v != null && Number.isFinite(+v) ? +v : null);       // 12/12: greeks for the agent sleeve's risk view (per share, as Alpaca sends them)
+      out[sym] = { bid: b, ask: a, mid: b > 0 && a > 0 ? +((a + b) / 2).toFixed(4) : 0, delta: num(g.delta), gamma: num(g.gamma), theta: num(g.theta), vega: num(g.vega), iv: num(sn && sn.impliedVolatility) };
     }
   }
   return out;
