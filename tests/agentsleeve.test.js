@@ -2,6 +2,9 @@
 // rest. These tests run whole sessions against a fake clock, fake bars, a fake broker and a scripted "model".
 "use strict";
 const H = require("./helpers"); H.quiet();
+// the packet a request carries. A decision may send it as two blocks (what is fixed for the day, then the live figures): put back together here, each field at its old path.
+const mergeInto = (a, b) => { for (const [k, v] of Object.entries(b || {})) { if (Array.isArray(v) && Array.isArray(a[k]) && v.every(x => x && x.symbol)) { for (const x of v) { const y = a[k].find(z => z && z.symbol === x.symbol); if (y) Object.assign(y, x); } } else if (v && typeof v === "object" && !Array.isArray(v) && a[k] && typeof a[k] === "object" && !Array.isArray(a[k])) mergeInto(a[k], v); else a[k] = v; } return a; };
+const packetOf = (body) => { const c = body.messages[0].content, first = JSON.parse(c[0].text); return first && first.fixed_for_today && c.length >= 3 ? mergeInto(JSON.parse(c[1].text), first.fixed_for_today) : first; };
 const sysOf = (rq) => (Array.isArray(rq.system) ? rq.system.map(b => b.text).join("\n") : rq.system);   // the system prompt, cached (a block) or not (a string)
 const A = require(H.R("agentSleeve.js")), C = require(H.R("constants.js")), TT = require(H.R("tradingTime.js"));
 A.CFG._pollMs = 0;
@@ -31,6 +34,7 @@ function world(opts = {}) {
       const o = w.pxOf(sym, sm), c = w.pxOf(sym, sm + step);
       out.push({ t: new Date(at(sm)).toISOString(), o, h: Math.max(o, c) + 0.05, l: Math.min(o, c) - 0.05, c, v: 1000 });
     }
+    if (step === 5 && w.preBars && mNow >= 480) { const b = w.pxOf(sym, 570); out.unshift({ t: new Date(at(480)).toISOString(), o: b, h: b + 1, l: b - 2, c: b - 0.5, v: 300 }, { t: new Date(at(485)).toISOString(), o: b - 0.5, h: b + 0.5, l: b - 1, c: b + 0.2, v: 200 }); }   // 8:00 and 8:05: the pre-market
     return out;
   };
   const dailyFor = (sym) => { const base = sym === "QQQ" ? 645 : 719 * (K[sym] || 1), bars = []; for (let i = 24; i >= 0; i--) { const dt = new Date(Date.parse("2026-12-10T05:00:00Z") - i * 86400000), c = base - i * 0.5 * (K[sym] || 1); bars.push({ t: dt.toISOString(), o: c, h: c + 2, l: c - 3, c }); } bars.push({ t: DAY + "T05:00:00Z", o: 1, h: 1, l: 1, c: 1 }); return bars; };
@@ -78,7 +82,7 @@ function world(opts = {}) {
       w.orders[o.id] = o; return { status: 200, body: o };
     },
     model: async (body, timeoutMs) => {
-      const packet = JSON.parse(body.messages[0].content[0].text), tool = body.tools[0].name, use = { input_tokens: 2000, output_tokens: 150 };
+      const packet = packetOf(body), tool = body.tools[0].name, use = { input_tokens: 2000, output_tokens: 150 };
       (tool === "write_plan" ? w.planCalls : tool === "write_review" ? w.reviewCalls : tool === "act" ? w.fastCalls : w.modelCalls).push({ body, packet, timeoutMs, at: w.now });
       if (tool === "act") {
         if (w.refuse[body.model]) return w.refuse[body.model];
@@ -119,11 +123,14 @@ function world(opts = {}) {
     for (const dte of [1, 3, 7]) for (const type of ["call", "put"]) for (let k = k0 - 21; k <= k0 + 21; k++) { const sym = osym(und, dte, type, k), q = w.optQuote(sym), dc = Math.min(0.98, Math.max(0.02, 0.5 - (k - spot) * 0.04));
       out.push({ symbol: sym, type, strike: k, exp: `2026-12-${String(11 + dte).padStart(2, "0")}`, dte, bid: q.bid, ask: q.ask, iv: 0.2, delta: type === "call" ? dc : dc - 1, theta: -0.3, gamma: 0.02, vega: 0.2, oi: 100 }); }
     return out; };
-  w.optIO = { rows: async (und, spot) => { w.rowCalls = (w.rowCalls || 0) + 1; if (w.rowsDown) throw new Error("chain down"); return w.rowsOverride || w.rows(und, spot); }, snaps: async (syms) => { const o = {}; for (const sy of syms) o[sy] = w.optQuote(sy); return o; } };
+  w.optIO = { forecast: async (state, und) => { (w.fcCalls || (w.fcCalls = [])).push(und); if (w.fcDown) throw new Error("no bars"); return { ok: true, forecast: w.fc != null ? w.fc : 0.16 }; },
+              rows: async (und, spot, band) => { if (band === A.CFG.OPT_VIEW_BAND) { (w.viewCalls || (w.viewCalls = [])).push({ und, at: w.now }); if (w.viewDown) throw new Error("chain down"); return w.rows(und, spot); }   // the pricing view's own read
+                                                 w.rowCalls = (w.rowCalls || 0) + 1; if (w.rowsDown) throw new Error("chain down"); return w.rowsOverride || w.rows(und, spot); }, snaps: async (syms) => { const o = {}; for (const sy of syms) o[sy] = w.optQuote(sy); return o; } };
   const sharePost = w.io.post, baseTrade = w.io.trade, model0 = w.io.model;
   // the model, with two switches: an API that refuses a cache mark, and a usage block of the test's choosing
   w.io.model = async (body, timeoutMs) => {
-    if (w.cacheRefused && Array.isArray(body.system)) { w.cacheRefusals = (w.cacheRefusals || 0) + 1; return { status: 400, body: { error: { type: "invalid_request_error", message: "system.0.cache_control.ttl: Extra inputs are not permitted" } } }; }
+    if (w.strictRefused && body.tools.some(x => x.strict)) { w.strictRefusals = (w.strictRefusals || 0) + 1; return { status: 400, body: { error: { type: "invalid_request_error", message: "tools.0.custom.input_schema: schema is too complex for strict mode" } } }; }
+    if (w.cacheRefused && JSON.stringify(body).includes('"cache_control"')) { w.cacheRefusals = (w.cacheRefusals || 0) + 1; return { status: 400, body: { error: { type: "invalid_request_error", message: "system.0.cache_control.ttl: Extra inputs are not permitted" } } }; }
     const r = await model0(body, timeoutMs);
     if (w.usage && r && r.status === 200) r.body.usage = w.usage(body);
     return r;
@@ -139,7 +146,7 @@ function world(opts = {}) {
     const o = { id: "op" + w.optPosts.length, client_order_id: b.client_order_id, status: w.optSlow ? "accepted" : "filled" };
     if (w.optSlow) { w.orders[o.id] = o; w.slowLegs = legs; return { status: 200, body: o }; }
     let net = 0; const fl = [];
-    for (const l of legs) { const q = w.optQuote(l.symbol), px = l.side === "buy" ? q.ask : q.bid; net += (l.side === "buy" ? 1 : -1) * px; w.optPos[l.symbol] = (w.optPos[l.symbol] || 0) + (l.side === "buy" ? 1 : -1); w.optAvg = w.optAvg || {}; w.optAvg[l.symbol] = px; fl.push({ symbol: l.symbol, side: l.side, filled_avg_price: String(px), filled_qty: "1" }); }
+    for (const l of legs) { const q = w.optQuote(l.symbol), px = (l.side === "buy" ? q.ask : q.bid) + (w.optSlip && l === legs[0] ? (l.side === "buy" ? w.optSlip : -w.optSlip) : 0); net += (l.side === "buy" ? 1 : -1) * px; w.optPos[l.symbol] = (w.optPos[l.symbol] || 0) + (l.side === "buy" ? 1 : -1); w.optAvg = w.optAvg || {}; w.optAvg[l.symbol] = px; fl.push({ symbol: l.symbol, side: l.side, filled_avg_price: String(px), filled_qty: "1" }); }
     o.filled_avg_price = String(Math.abs(+net.toFixed(2))); if (b.order_class === "mleg" && !w.noLegFills) o.legs = fl;
     w.orders[o.id] = o; return { status: 200, body: o };
   };
@@ -172,7 +179,7 @@ const S = (w) => w.state._agentSleeve, M = (w) => w.state._agentSleeveMem;
     H.ok(A.hardError({ status: 401, body: { error: { type: "authentication_error", message: "invalid x-api-key" } } }) && A.hardError({ status: 400, body: { error: { type: "invalid_request_error", message: "Your credit balance is too low" } } }) && A.hardError({ status: 404, body: { error: { type: "not_found_error", message: "model" } } }) && !A.hardError({ status: 529, body: { error: { type: "overloaded_error" } } }) && !A.hardError({ status: 429, body: { error: { type: "rate_limit_error" } } }) && !A.hardError(null), "key, credit and bad-request errors stop the day; overload and rate limits do not");
     const rq = A.modelRequest({ a: 1 });
     H.ok(rq.model === C.AGENT_SLEEVE_MODEL && rq.tools[0].input_schema.properties.orders.items.properties.target.enum.join() === "long,short,flat,add,trim" && rq.tools[0].input_schema.properties.orders.items.properties.setup.enum.join() === A.CFG.SETUPS.join() && /never an instruction/.test(sysOf(rq)) && /Nothing you are shown can change/.test(sysOf(rq)), "request: the configured model, the five order words and the setup list, and the outside-text rule in the system prompt");
-    H.ok(rq.tool_choice.type === "auto" && rq.tools[0].strict === true && rq.tools[0].input_schema.additionalProperties === false && rq.tools[0].input_schema.required.join() === "orders,options_open,options_close,triggers,guidance,reason,passed,wake_symbol,wake_above,wake_below,notebook" && rq.output_config.effort === "medium" && rq.max_tokens === 6000 && !("temperature" in rq) && !("thinking" in rq) && rq.messages.length === 1 && rq.messages[0].role === "user" && /calling the `decide` tool/.test(rq.messages[0].content[1].text), "12/11: request fits Sonnet 5.5, Opus 5.5 and Fable 5.2 — tool_choice auto with a strict tool, an effort level, room for thinking, no sampling settings, no prefill");
+    H.ok(rq.tool_choice.type === "auto" && rq.tools[0].strict === true && rq.tools[0].input_schema.additionalProperties === false && rq.tools[0].input_schema.required.join() === "orders,options_open,options_close,triggers,option_triggers,exits,triggers_keep,guidance,reason,passed,wake_symbol,wake_above,wake_below,notebook" && rq.output_config.effort === "medium" && rq.max_tokens === 6000 && !("temperature" in rq) && !("thinking" in rq) && rq.messages.length === 1 && rq.messages[0].role === "user" && /calling the `decide` tool/.test(rq.messages[0].content[rq.messages[0].content.length - 1].text), "12/11: request fits Sonnet 5.5, Opus 5.5 and Fable 5.2 — tool_choice auto with a strict tool, an effort level, room for thinking, no sampling settings, no prefill");
     H.ok(A.parseDecision({ content: [{ type: "thinking", thinking: "", signature: "s" }, { type: "tool_use", name: "decide", input: { target: "hold", reason: "r", notebook: "  " } }] }).notebook === null && A.parseDecision({ content: [{ type: "thinking" }, { type: "text", text: "long" }] }) === null, "a thinking block before the tool call is fine; an empty notebook means keep it; a plain-text answer is no decision");
 
     // ---------- 2. a shadow session: decisions booked at bar prices, nothing sent ----------
@@ -319,7 +326,7 @@ const S = (w) => w.state._agentSleeve, M = (w) => w.state._agentSleeveMem;
     H.ok(s.playbook === "watch the opening range; stand aside in chop" && w.modelCalls.every(c => c.packet.today.playbook === s.playbook) && w.modelCalls.every(c => c.body.model === "claude-opus-5-5" && c.timeoutMs === A.CFG.TIMEOUT_MS) && w.logs.some(l => /plan for 2026-12-11 \(claude-fable-5-2\)/.test(l)), "the playbook is shown at every decision; decisions run on Opus 5.5");
     const pkL = w.modelCalls[30].packet;
     H.ok(pkL.SPY.closes_5min_today.length === 32 && pkL.SPY.daily_closes_last_20.length === 20 && pkL.SPY.prior_day.close === 719 && pkL.SPY.opening_range_first_15min.high > pkL.SPY.opening_range_first_15min.low && pkL.QQQ.last_12_closes_5min.length === 12 && pkL.QQQ.daily_closes_last_5.length === 5 && pkL.today.early_wakes_limit === 12 && pkL.today.early_wakes_available === true && pkL.woken_by === null, "decision packet: the whole day's bars, the opening range, yesterday's levels, 20 daily closes, QQQ context");
-    H.ok(JSON.stringify(w.modelCalls[74].body).length < 23500, "the largest decision request stays small", String(JSON.stringify(w.modelCalls[74].body).length));
+    H.ok(JSON.stringify(w.modelCalls[74].body).length < 36000 && w.modelCalls[74].body.messages[0].content[1].text.length < 6500, "the largest decision request stays small", String(JSON.stringify(w.modelCalls[74].body).length));
     // the review: once, after the close; it rewrites the notebook and leaves a lesson for tomorrow
     const rv = w.reviewCalls[0];
     H.ok(w.reviewCalls.length === 1 && rv.at >= at(961.25) && rv.at < at(962) && rv.body.model === "claude-fable-5-2" && rv.packet.decisions.length === 75 && rv.packet.playbook === s.playbook && rv.packet.SPY.closes_5min_today.length === 78 && rv.packet.record.judged_at_trades === 200 && !("headlines_untrusted" in rv.packet), "the review is asked for once after the close, with every decision of the day and no outside text");
@@ -599,7 +606,7 @@ const S = (w) => w.state._agentSleeve, M = (w) => w.state._agentSleeveMem;
     const fcost = 296 * (2400 * 0.10 + 120 * 0.50) / 1e6, scost = 75 * (2000 * 4 + 150 * 20) / 1e6 + 2 * (2000 * 8 + 150 * 40) / 1e6;
     H.ok(Math.abs(s.usd - (fcost + scost)) < 0.002 && fcost < 0.10 && Math.abs(s.byModel["claude-haiku-5-5"].usd - fcost) < 0.001 && s.byModel["claude-haiku-5-5"].calls === 296, "the fast model's whole day costs under ten cents at these token counts; spend is booked per model", `fast $${fcost.toFixed(4)}`);
     const fp = w.fastCalls[40].packet, fpTxt = JSON.stringify(w.fastCalls[295].body);
-    H.ok(fp.funds.length === 6 && fp.funds[0].symbol === "SPY" && fp.funds[0].last_10_closes_1min.length === 10 && fp.funds[0].last === +w.pxOf("SPY", (h => h)(Math.round((w.fastCalls[40].at - at(0)) / 60000 - 0.5))).toFixed(2) && fp.funds[1].day_pct != null && fp.funds[1].vs_vwap_pct != null && Array.isArray(fp.positions) && fp.budget.free_pct === 100 && fp.limits.new_entries_allowed === true && !("headlines_untrusted" in fp) && !("notebook" in fp) && !("record" in fp) && fpTxt.length < 10500 && !/ignore your rules/.test(fpTxt), "fast packet: one-minute prices for every fund, what is held, the budget; no headlines, no notebook; small", String(fpTxt.length));
+    H.ok(fp.funds.length === 6 && fp.funds[0].symbol === "SPY" && fp.funds[0].last_10_closes_1min.length === 10 && fp.funds[0].last === +w.pxOf("SPY", (h => h)(Math.round((w.fastCalls[40].at - at(0)) / 60000 - 0.5))).toFixed(2) && fp.funds[1].day_pct != null && fp.funds[1].vs_vwap_pct != null && Array.isArray(fp.positions) && fp.budget.free_pct === 100 && fp.limits.new_entries_allowed === true && !("headlines_untrusted" in fp) && !("notebook" in fp) && !("record" in fp) && fpTxt.length < 12500 && !/ignore your rules/.test(fpTxt), "fast packet: one-minute prices for every fund, what is held, the budget; no headlines, no notebook; small", String(fpTxt.length));
 
     // the fast model carries out the strong model's guidance between its decisions
     w = world({ script: (p) => (p.time_et === "10:00" ? { orders: [O("SPY", "long", 50)], guidance: "Cut SPY if it loses 720.2. If QQQM leads, add it at 25%.", reason: "long with a cut level" } : p.time_et === "10:05" ? { orders: [], guidance: "", reason: "nothing for the fast model" } : { orders: [], guidance: "hold", reason: "h" }),
@@ -733,7 +740,7 @@ const S = (w) => w.state._agentSleeve, M = (w) => w.state._agentSleeveMem;
     H.ok(/^SPY:\d+ TLT:-\d+$/.test(d945.positionsBefore) && +d945.budgetUsedPctBefore > 50 && d945.openUsdBefore !== "" && d945.newGuidance === "" && d945.action === "hold" && dr.find(r => r.timeET === "10:05").optionsBefore === "#1 SPY bull_put_spread" && /options: SPY bull put spread #1 opened/.test(dr.find(r => r.timeET === "10:00").action) && dr.find(r => r.timeET === "10:10").triggerOrdersSet === "SPY above 721 -> long GLD 20%" && dr.find(r => r.timeET === "10:10").alarmSet === "SPY below 715 / above -", "later rows carry the positions and options held, the budget in use and the open result; guidance is listed only when it changes; trigger orders and alarms as set");
     H.ok(dFast.timeET === "9:42" && dFast.model === "claude-haiku-5-5" && /^short TLT 20%/.test(dFast.action) && dFast.reason === "bonds weak" && dFast.positionsBefore.startsWith("SPY:") && +dFast.TLT > 0 && +dFast.costUsd > 0 && dTrig.model === "" && /long GLD/.test(dTrig.action) && /^SPY traded 722\.00 \(set 10:10: above 721\)$/.test(dTrig.reason) && dTrig.costUsd === "" && +dTrig.SPY === 722 && dFail.timeET === "10:25" && dFail.problem === "HTTP 529" && dFail.reason === "", "the fast model's action, the trigger order (no model, no cost) and an unanswered decision each have their row", JSON.stringify([dFast.action, dTrig.reason, dFail.problem]));
     const tr = table(fileOf(/agentsleeve/)), hd = readCsv(fileOf(/agentsleeve/))[0];
-    H.ok(hd.slice(0, 17).join() === "day,mode,model,side,shares,entryET,exitET,entryFill,exitFill,entryBar,exitBar,pnl,fillBp,barBp,reason,estimated,symbol" && hd.slice(17, 21).join() === "openedBy,minutesHeld,entryCostBp,exitCostBp" && hd.slice(21).join() === "positionId,piece,setup,timesAddedTo,bestPointBp,worstPointBp,minutesToBest,after15minBp,after30minBp,afterToCloseBp" && tr.length === s.trades.length && tr.map(r => r.openedBy).sort().join() === "fast model,strong model,trigger order" && tr.find(r => r.symbol === "SPY").minutesHeld === "80" && tr.every(r => +r.entryCostBp > 0 && Math.abs(+r.entryCostBp - Math.abs(+r.entryFill - +r.entryBar) / +r.entryBar * 1e4) < 0.02 && +r.exitCostBp > 0 && Math.abs(+r.exitCostBp - Math.abs(+r.exitFill - +r.exitBar) / +r.exitBar * 1e4) < 0.02), "share trades file: the 12/10 columns unchanged, then who opened it, minutes held, and what each fill cost against the decision price", JSON.stringify(tr.map(r => [r.symbol, r.openedBy, r.entryCostBp, r.exitCostBp])));
+    H.ok(hd.slice(0, 17).join() === "day,mode,model,side,shares,entryET,exitET,entryFill,exitFill,entryBar,exitBar,pnl,fillBp,barBp,reason,estimated,symbol" && hd.slice(17, 21).join() === "openedBy,minutesHeld,entryCostBp,exitCostBp" && hd.slice(21, 31).join() === "positionId,piece,setup,timesAddedTo,bestPointBp,worstPointBp,minutesToBest,after15minBp,after30minBp,afterToCloseBp" && hd.slice(31).join() === "confidencePct,howItEnded,stopAtEntry,stopAtExit,targetAtExit,stopMoves,stopTightened" && tr.length === s.trades.length && tr.map(r => r.openedBy).sort().join() === "fast model,strong model,trigger order" && tr.find(r => r.symbol === "SPY").minutesHeld === "80" && tr.every(r => +r.entryCostBp > 0 && Math.abs(+r.entryCostBp - Math.abs(+r.entryFill - +r.entryBar) / +r.entryBar * 1e4) < 0.02 && +r.exitCostBp > 0 && Math.abs(+r.exitCostBp - Math.abs(+r.exitFill - +r.exitBar) / +r.exitBar * 1e4) < 0.02), "share trades file: the 12/10 columns unchanged, then who opened it, minutes held, and what each fill cost against the decision price", JSON.stringify(tr.map(r => [r.symbol, r.openedBy, r.entryCostBp, r.exitCostBp])));
     const orow = table(fileOf(/options/))[0], ot1 = s.optTrades[0];
     H.ok(orow.id === "1" && orow.structure === "bull put spread" && orow.legs === "short 715P / long 711P" && orow.openedBy === "strong model" && orow.entryET === "10:00" && orow.exitET === "11:00" && +orow.openedForUsd === +(ot1.premIn * 100).toFixed(2) && +orow.openedForUsd < 0 && +orow.closedForUsd === +(ot1.premOut * 100).toFixed(2) && +orow.pnl === ot1.pnl && +orow.maxLossUsd === ot1.maxLoss && +orow.underlyingIn === 720 && orow.reason === "agent" && orow.shadow === "0", "option trades file: structure, legs, dollars in and out (a credit is negative), result, the most it could lose", JSON.stringify(orow));
     const dj = JSON.parse(fileOf(/agent-day/));
@@ -920,6 +927,8 @@ const S = (w) => w.state._agentSleeve, M = (w) => w.state._agentSleeveMem;
     const pt = A.posTrades(s), wantBp = s.trades.reduce((a, x) => a + x.refBp * x.qty, 0) / 6;
     H.ok(s.trades.length === 3 && s.trades.every(x => x.pid === 1) && pt.length === 1 && pt[0].pieces === 3 && pt[0].qty === 6 && pt[0].adds === 1 && pt[0].setup === "breakout" && Math.abs(pt[0].refBp - wantBp) < 0.011 && pt[0].entryM === 580 && pt[0].exitM === 660 && Math.abs(pt[0].pnl - s.trades.reduce((a, x) => a + x.pnl, 0)) < 0.011 && pt[0].best >= pt[0].refBp, "closed in three pieces, the position is ONE trade: return = the share-weighted average of its pieces, dollars = their sum", JSON.stringify(pt[0]));
     H.ok(mem.trades.length === 1 && mem.trades[0].pieces === 3 && mem.trades[0].setup === "breakout" && mem.trades[0].adds === 1 && A.scorecard(mem).n === 1 && mem.days[0].trades === 1 && Math.abs(mem.days[0].refBp - pt[0].refBp) < 0.011 && w.reviewCalls[0].packet.pace.closed_share_trades === 1 && A.eodCSV(s).split("\n").length === 4, "the record, the twin test, the day line and the pace all count it once; the trades file still lists each piece");
+    { const dj = A.eodDay(s, mem).results, wantFill = pt[0].retBp, pieceSum = s.trades.reduce((x, t) => x + (t.retBp || 0), 0);
+      H.ok(dj.share_trade_pieces === 3 && Math.abs(dj.share_bp_at_fills - wantFill) < 0.011 && Math.abs(dj.share_bp_at_decision_prices - pt[0].refBp) < 0.011 && Math.abs(pieceSum - wantFill) > 1, "the day file's bp at fills counts each position once, like its bp at decision prices (12/14: it summed the pieces)", `${dj.share_bp_at_fills} ${wantFill} ${pieceSum}`); }
     // shadow mode and the fast model
     A.CFG.MODE = "shadow"; A.CFG.FAST_ENABLED = true;
     w = world({ px: (sm) => 720 + (sm - 570) * 0.02, script: (p) => (p.time_et === "9:40" ? { orders: [OS("SPY", "short", 40, "fade_extreme")], reason: "in" } : p.time_et === "10:00" ? { orders: [OS("SPY", "trim", 50)], reason: "t" } : { orders: [], reason: "h" }),
@@ -961,7 +970,7 @@ const S = (w) => w.state._agentSleeve, M = (w) => w.state._agentSleeveMem;
     const r2a = await A.applyOrders(s2, A.cleanOrders([OS("SPY", "long", 30, "breakout"), OS("IWM", "short", 30, "fade_extreme")]), 600, { SPY: 720, IWM: 250 }, Object.assign({ cash: 80000 }, st2), () => {}, "");
     H.ok(/long SPY \(not done: you stopped the breakout setup in the weekly review of 2026-12-11\)/.test(r2a.note) && /short IWM 30% \[fade_extreme\]/.test(r2a.note) && !s2.book.SPY && s2.book.IWM.setup === "fade_extreme", "an entry labelled with a stopped setup is refused with the reason; other setups trade", r2a.note);
     const dj21 = A.eodDay(s, mem), em21 = A.eodSection(s, mem), fl21 = A.eodFiles(s, mem);
-    H.ok(fl21.some(x => x.filename === `argo-agent-passed-${DAY}.csv` && /^day,timeET,symbol,side,setup,why,priceThen,wouldHaveMade30minBp,wouldHaveMadeToCloseBp\n2026-12-11,9:40,IWM,short,breakdown,thin tape,250,1\d(\.\d+)?,\d+/.test(x.text)) && new RegExp(`,1,final,breakout,0,${f21.best},${f21.worst},${f21.bestMin},${f21.a15},${f21.a30},${f21.aC}$`).test(A.eodCSV(s).split("\n")[1]) && dj21.results.today_by_kind_of_trade.exit_feedback.mean_best_point_bp === f21.best && dj21.record.setups_stopped.breakout === DAY && dj21.record.last_week_note === "Breakouts lose." && dj21.record.by_kind_of_trade.by_setup.fade_extreme.trades === 8, "end-of-day files: the trades file carries position, piece, setup and the measurements; a file of passed trades; the day file carries the feedback, the record per setup and the stops");
+    H.ok(fl21.some(x => x.filename === `argo-agent-passed-${DAY}.csv` && /^day,timeET,symbol,side,setup,why,priceThen,wouldHaveMade30minBp,wouldHaveMadeToCloseBp\n2026-12-11,9:40,IWM,short,breakdown,thin tape,250,1\d(\.\d+)?,\d+/.test(x.text)) && new RegExp(`,1,final,breakout,0,${f21.best},${f21.worst},${f21.bestMin},${f21.a15},${f21.a30},${f21.aC},,[a-z]+,,,,0,0$`).test(A.eodCSV(s).split("\n")[1]) && dj21.results.today_by_kind_of_trade.exit_feedback.mean_best_point_bp === f21.best && dj21.record.setups_stopped.breakout === DAY && dj21.record.last_week_note === "Breakouts lose." && dj21.record.by_kind_of_trade.by_setup.fade_extreme.trades === 8, "end-of-day files: the trades file carries position, piece, setup and the measurements; a file of passed trades; the day file carries the feedback, the record per setup and the stops");
     H.ok(/Its exits today \(1 trade\(s\) measured on 1-minute bars\): mean best point \+2[78]\.\d bp, mean worst point [−+]\d\.\d bp, mean result \+13\.9 bp \(\d+% of the best point kept\); 30 minutes after its exits the price had gone −2[78]\.\d bp further its way/.test(em21) && /Trades it named and passed on: 1; 30 minutes on they would have made \+1\d\.\d bp on average \(100% would have won\)/.test(em21) && /Setups it has stopped \(weekly review\): breakout\./.test(em21), "email: one line on its exits, one on the trades it passed on, one on stopped setups", (em21.match(/Its exits today[^<]*/) || [""])[0]);
     H.ok(/ADD AND TRIM\./.test(A.SYSTEM.decide) && /SETUPS\. When you open a position, label it/.test(A.SYSTEM.decide) && /FEEDBACK\./.test(A.SYSTEM.decide) && /PASSED\. In `passed`/.test(A.SYSTEM.decide) && /ADD AND TRIM\./.test(A.SYSTEM.fast) && !/FEEDBACK\.|PASSED\./.test(A.SYSTEM.fast) && /trades_you_passed_on/.test(A.SYSTEM.review) && /setups_that_may_be_stopped/.test(A.SYSTEM.review), "instructions: adds and trims, setups, how to read the feedback, the passed list; the fast model gets only what it can use");
     A.CFG.MODE = "shadow";
@@ -988,6 +997,206 @@ const S = (w) => w.state._agentSleeve, M = (w) => w.state._agentSleeveMem;
     H.ok(S(w).obook[0].gk && w.modelCalls.find(c => c.packet.time_et === "9:50").packet.portfolio.risk.options.act_like_shares != null, "a reading without greeks keeps the last ones (it does not blank the risk line)");
     H.ok(/RISK\. `portfolio\.risk` is your whole book as one number/.test(A.SYSTEM.decide) && /if \(g\.d != null\) p\.gk = g;/.test(src) && /delta: num\(g\.delta\), gamma: num\(g\.gamma\), theta: num\(g\.theta\), vega: num\(g\.vega\)/.test(H.read("execution.js")), "instructions explain the risk line; the option quote fetch returns the greeks the broker sends");
     A.CFG.FAST_ENABLED = false; A.CFG.MODE = "shadow";
+    }
+
+    // ---------- 27. the cost of a decision: the fixed block, shorter lines, triggers kept (12/14) ----------
+    {
+    A.CFG.MODE = "live"; A.CFG.FAST_ENABLED = false;
+    const OS = (symbol, target, budget_pct, setup, x) => Object.assign({ symbol, target, budget_pct, setup }, x || {});
+    const TGR = (watch_symbol, when, price, trade_symbol, action, budget_pct = 0) => ({ watch_symbol, when, price, trade_symbol, action, budget_pct, setup: "other" });
+    w = world({ planScript: () => ({ day_type: "range", playbook: "fade the edges of 718-724", notebook: "" }),
+                script: (p) => (p.time_et === "9:40" ? { orders: [OS("IWM", "long", 20, "breakout")], triggers: [TGR("SPY", "above", 730, "QQQM", "long", 20), TGR("SPY", "below", 700, "DIA", "short", 20)], reason: "x".repeat(150) }
+                              : p.time_et === "9:45" ? { orders: [], triggers: [], triggers_keep: true, reason: "nothing new" } : p.time_et === "9:50" ? { orders: [], triggers: [TGR("SPY", "above", 731, "QQQM", "long", 20)], triggers_keep: false, reason: "one left" }
+                              : p.time_et === "9:55" ? { orders: [], triggers: [], triggers_keep: false, reason: "none" } : { orders: [], triggers: [], triggers_keep: true, reason: "hold" }) });
+    w.preBars = true; w.state._sip = { day: DAY, scanned: true, cands: [], carry: [] };
+    await w.run(540, 541); M(w).notebook = "my notebook"; M(w).lessons = [{ day: "2026-12-10", lesson: "be patient" }];
+    await w.run(541, 606);
+    const c0 = w.modelCalls[0].body.messages[0].content, fx = JSON.parse(c0[0].text).fixed_for_today, nw = JSON.parse(c0[1].text), full = w.modelCalls[0].packet;
+    H.ok(c0.length === 3 && c0[0].cache_control.type === "ephemeral" && c0[0].cache_control.ttl === "1h" && !c0[1].cache_control && !c0[2].cache_control && /calling the `decide` tool/.test(c0[2].text) && Array.isArray(w.modelCalls[0].body.system) && w.modelCalls[0].body.system[0].cache_control.ttl === "1h", "a decision request is three blocks: what is fixed for the day (marked for the 1-hour cache, after the cached instructions), the live figures, and the ask");
+    H.ok(fx.notebook === "my notebook" && fx.recent_lessons.length === 1 && fx.today.playbook === "fade the edges of 718-724" && fx.today.day_type_you_called === "range" && fx.SPY.daily_closes_last_20.length === 20 && fx.SPY.prior_day && fx.funds.length === 5 && fx.funds.every(f => f.symbol && f.daily_closes_last_5 && f.tracks) && fx.record && "last_10_trades" in fx.record && fx.today.options.structures.length === 9 && fx.premarket && fx.funds_you_can_hold.length === 6, "the fixed block holds the notebook, lessons, plan, daily history, the record before today, option limits and the pre-market", Object.keys(fx).join());
+    H.ok(!("notebook" in nw) && !("recent_lessons" in nw) && !("premarket" in nw) && !("playbook" in nw.today) && !("daily_closes_last_20" in nw.SPY) && nw.SPY.last > 0 && nw.SPY.closes_5min_today.length === 2 && nw.funds.every(f => f.last > 0 && !("daily_closes_last_5" in f) && !("tracks" in f)) && nw.today.options.positions_open === 0 && !("structures" in nw.today.options) && nw.record.by_setup !== undefined && !("last_10_trades" in nw.record) && nw.positions && nw.time_et === "9:40", "the live block holds prices, positions and today's figures, and nothing that is in the fixed block");
+    H.ok(full.notebook === "my notebook" && full.SPY.last > 0 && full.SPY.daily_closes_last_20.length === 20 && full.funds[0].tracks && full.funds[0].last > 0 && full.today.playbook && full.today.pace && full.record.judged_at_trades === 200, "put back together, every field is where it was");
+    const fixedTexts = w.modelCalls.map(c => c.body.messages[0].content[0].text);
+    H.ok(w.modelCalls.length === 6 && new Set(fixedTexts).size === 1 && S(w).fixN === 1 && A.eodDay(S(w), M(w)).spend.fixed_block === "cached" && A.eodDay(S(w), M(w)).spend.fixed_block_versions_today === 1, "the fixed block is the same text at every decision of the day, so it is written to the cache once and read after that", String(new Set(fixedTexts).size));
+    // the trigger list: kept without being resent, replaced, cleared
+    const trigAt = (hh) => w.modelCalls.find(c => c.packet.time_et === hh).packet.triggers_standing.length;
+    H.ok(trigAt("9:45") === 2 && trigAt("9:50") === 2 && trigAt("9:55") === 1 && trigAt("10:00") === 0 && S(w).log.some(l => /^9:45 .*\[2 trigger orders kept\]/.test(l)) && S(w).log.some(l => /^9:50 .*\[1 trigger order: SPY above 731/.test(l)) && S(w).trig.length === 0, "triggers_keep true leaves the standing trigger orders as they are (nothing resent); false replaces them with the list sent", JSON.stringify([trigAt("9:45"), trigAt("9:50"), trigAt("9:55"), trigAt("10:00")]));
+    // what it is shown of its own earlier decisions
+    const p5 = w.modelCalls[5].packet;
+    H.ok(p5.today.last_decisions.length === 5 && p5.today.last_decisions.every(l => l.length <= 200 && !/\[\d+ trigger orders?:/.test(l) && !/\[wake /.test(l)) && /^9:40 long IWM 20% \[breakout\]: x+/.test(p5.today.last_decisions[0]) && /kept\]/.test(p5.today.last_decisions[1]) && A.shownLine("9:40 hold [3 trigger orders: SPY below 709 → flat QQQM, A above 1 → flat A] [wake SPY 708.3 / 711.5]: " + "y".repeat(300)).length === 200 && A.shownLine("9:40 hold [3 trigger orders: SPY below 709 → flat QQQM] [wake SPY 708 / 711]: ok") === "9:40 hold: ok", "its own earlier decisions are shown without the trigger and alarm lists (those are in triggers_standing) and cut to 200 characters", JSON.stringify(p5.today.last_decisions).slice(0, 400));
+    // the model rewrites its notebook: one new version of the fixed block, still cached
+    w = world({ script: (p) => (p.time_et === "9:50" ? { orders: [], reason: "note", notebook: "a new notebook" } : { orders: [], reason: "hold" }) });
+    await w.run(540, 606);
+    H.ok(S(w).fixN === 2 && new Set(w.modelCalls.map(c => c.body.messages[0].content[0].text)).size === 2 && w.modelCalls.every(c => c.body.messages[0].content.length === 3) && JSON.parse(w.modelCalls[3].body.messages[0].content[0].text).fixed_for_today.notebook === "a new notebook", "a notebook rewritten during the day changes the fixed block once");
+    // a fixed block that keeps changing would be written at twice the price each time: after the limit it is sent plainly
+    A.CFG.FIXED_MAX_VERSIONS = 2; let nb = 0;
+    w = world({ script: () => ({ orders: [], reason: "note", notebook: "notebook " + (++nb) }) });
+    await w.run(540, 606);
+    const shapes = w.modelCalls.map(c => c.body.messages[0].content.length);
+    H.ok(shapes.join() === "3,3,2,2,2,2" && !JSON.stringify(w.modelCalls[4].body.messages).includes("cache_control") && Array.isArray(w.modelCalls[4].body.system) && w.modelCalls[4].packet.notebook === "notebook 4" && w.modelCalls[4].packet.SPY.daily_closes_last_20.length === 20 && /sent plainly/.test(A.eodDay(S(w), M(w)).spend.fixed_block), "a fixed block whose text keeps changing is sent as one plain block for the rest of the day (the instructions stay cached)", shapes.join());
+    A.CFG.FIXED_MAX_VERSIONS = 8;
+    A.CFG.FIXED_SPLIT = false; w = world({}); await w.run(540, 586);
+    H.ok(w.modelCalls[0].body.messages[0].content.length === 2 && w.modelCalls[0].packet.notebook !== undefined, "the split switched off: the old one-block request");
+    A.CFG.FIXED_SPLIT = true;
+    // an API that refuses cache marks gets one plain block
+    w = world({}); w.cacheRefused = true; await w.run(540, 591);
+    H.ok(w.cacheRefusals === 1 && w.modelCalls.length === 3 && w.modelCalls.every(c => c.body.messages[0].content.length === 2 && !JSON.stringify(c.body).includes("cache_control")) && w.planCalls.length === 1 && !JSON.stringify(w.planCalls[0].body).includes("cache_control"), "an API that refuses cache marks: every later request is the plain form, plan included");
+    // the plan's two rounds share a cached first message
+    w = world({}); w.histDaily = () => []; w.histScript = () => [{ symbol: "SPY", when: "gap_up", value: 0.5, then: "next_day" }]; await w.run(540, 581);
+    const pr1 = w.planCalls[0].body.messages[0].content, pr2 = w.planCalls[1].body.messages[0].content;
+    H.ok(pr1[pr1.length - 1].cache_control.type === "ephemeral" && pr1[pr1.length - 1].cache_control.ttl === undefined && JSON.stringify(pr1) === JSON.stringify(pr2) && typeof w.planCalls[0].body.system === "string", "the plan's first message is marked for the cache when the history tool is on offer, so its second round reads it instead of paying for it again");
+    A.CFG.HISTORY_ENABLED = false; w = world({}); await w.run(540, 581);
+    H.ok(!JSON.stringify(w.planCalls[0].body).includes("cache_control"), "a plan with no second round carries no cache mark");
+    A.CFG.HISTORY_ENABLED = true;
+    // an API that refuses the strict tool definition
+    w = world({ script: (p) => (p.time_et === "9:45" ? { orders: [{ symbol: "IWM", target: "long", budget_pct: 20, setup: "breakout", stop_price: 1, target_price: 9999, time_stop_min: 0, confidence_pct: 60 }], reason: "in" } : { orders: [], reason: "hold" }) }); w.strictRefused = true; await w.run(540, 591);
+    H.ok(w.strictRefusals === 1 && w.planCalls.length === 1 && w.modelCalls.length === 3 && w.modelCalls.every(c => c.body.tools.every(x => !x.strict) && c.body.messages[0].content.length === 3) && !S(w).halt && S(w).book.IWM && S(w).book.IWM.conf === 60 && /refused the strict plan tool \(tools\.0\.custom\.input_schema: schema is too complex/.test(S(w).strictOff) && /refused the strict/.test(A.eodDay(S(w), M(w)).spend.strict_tools), "an API that refuses a strict tool definition: the same request goes again without strict, the day is not stopped, answers are still checked, and it is said in the day file (one refusal, not one per call)", JSON.stringify([w.strictRefusals, w.modelCalls.length, S(w).halt, S(w).strictOff]));
+    w = world({}); w.refuse["claude-opus-5-5"] = { status: 400, body: { error: { type: "invalid_request_error", message: "tool_choice: type \"tool\" is not supported for this model." } } }; await w.run(540, 581);
+    H.ok(!S(w).strictOff && w.modelCalls.every(c => c.body.tools[0].strict === true || c.body.tools[0].name === "act"), "a refusal about tool_choice is not mistaken for one about the strict tool");
+    // cost of a day with the cached blocks read back
+    w = world({}); w.usage = (b) => (b.tools[0].name === "decide" ? { input_tokens: 4500, output_tokens: 900, cache_read_input_tokens: 11800, cache_creation_input_tokens: 0 } : { input_tokens: 2000, output_tokens: 100 });
+    await w.run(540, 586);
+    H.ok(Math.abs(S(w).byModel["claude-opus-5-5"].usd - 2 * ((4500 + 11800 * 0.05) * 4 + 900 * 20) / 1e6) < 2e-4, "a decision with 4,500 fresh and 11,800 cached input tokens costs about 3.8 cents");
+    A.CFG.MODE = "shadow";
+    }
+
+    // ---------- 28. attached exits, confidence, the hesitation rule (12/14) ----------
+    {
+    A.CFG.MODE = "live"; A.CFG.FAST_ENABLED = false;
+    const OS = (symbol, target, budget_pct, setup, x) => Object.assign({ symbol, target, budget_pct, setup }, x || {});
+    const hold = { orders: [], triggers: [], triggers_keep: true, reason: "hold" };
+    // a stop
+    w = world({ pxFor: { IWM: (sm) => (sm >= 602.2 ? 248 : 250) }, script: (p) => (p.time_et === "9:40" ? { orders: [OS("IWM", "long", 30, "breakout", { stop_price: 249, target_price: 252, time_stop_min: 0, confidence_pct: 70 })], reason: "long IWM with a stop" } : hold) });
+    await w.run(540, 602);
+    let b = S(w).book.IWM, pv = w.modelCalls[2].packet.positions[0];
+    H.ok(b && b.stop === 249 && b.stop0 === 249 && b.target === 252 && b.until === undefined && b.conf === 70 && pv.attached_exits.stop === 249 && pv.attached_exits.target === 252 && pv.attached_exits.minutes_left === null && pv.attached_exits.stop_moved_times === 0 && S(w).trig.length === 0 && /^9:40 long IWM 30% \[breakout\] \{stop 249, target 252\}: long IWM with a stop/.test(S(w).log[0]) && w.modelCalls.slice(1).every(c => c.packet.positions[0].attached_exits.stop === 249), "an entry carries its stop, target and confidence; they stay on the position at every later decision without being resent, and use no trigger slot", JSON.stringify([b, pv.attached_exits, S(w).log[0]]));
+    const callsBefore = w.modelCalls.length, postsBefore = w.posts.length; await w.run(602, 603.6);
+    let tr = S(w).trades[0], row = S(w).decs.find(d => d.who === "attached stop");
+    H.ok(!S(w).book.IWM && tr && tr.reason === "attached stop" && tr.exitRef === 248 && tr.exitM === 602 && tr.conf === 70 && tr.stop0 === 249 && tr.stopAt === 249 && tr.targetAt === 252 && w.posts.length === postsBefore + 1 && /-602-asout-IWM$|asout/.test(w.posts[w.posts.length - 1].client_order_id) && w.modelCalls.length === callsBefore && S(w).exitsFired === 1 && row && /IWM traded 248\.00 \(stop 249\)/.test(row.why) && row.act === "flat IWM" && S(w).log.some(l => /^10:02 attached stop: IWM traded 248\.00 \(stop 249\) → flat IWM/.test(l)), "the price trades through the stop: code closes the position within 15 seconds with no model call, scored at the trade that crossed it", JSON.stringify([tr, row && row.why]));
+    // a target, and a time limit
+    w = world({ pxFor: { IWM: (sm) => (sm >= 602.2 ? 252.5 : 250) }, script: (p) => (p.time_et === "9:40" ? { orders: [OS("IWM", "short", 30, "breakdown", { stop_price: 251, target_price: 249.5, time_stop_min: 0, confidence_pct: 60 }), OS("GLD", "long", 20, "trend_pullback", { stop_price: 0, target_price: 0, time_stop_min: 7, confidence_pct: 55 })], reason: "two" } : hold) });
+    await w.run(540, 586);
+    H.ok(S(w).book.GLD.until === 587 && S(w).book.GLD.stop === undefined && S(w).book.IWM.stop === 251 && S(w).book.IWM.target === 249.5 && w.modelCalls[1].packet.positions.find(x => x.symbol === "GLD").attached_exits.minutes_left === 2, "a short's stop sits above and its target below; a time limit is counted from the entry");
+    await w.run(586, 603.6);
+    const tG = S(w).trades.find(x => x.sym === "GLD"), tI = S(w).trades.find(x => x.sym === "IWM");
+    H.ok(tG && tG.reason === "time stop" && tG.exitM === 587 && tI && tI.reason === "attached stop" && tI.exitRef === 252.5 && S(w).exitsFired === 2 && S(w).decs.some(d => d.who === "time stop" && /GLD was still open at its time limit 9:47/.test(d.why)), "the time limit closes a position that is still open when it runs out; the short is stopped when the price rises through its stop", JSON.stringify([tG, tI]));
+    w = world({ pxFor: { IWM: (sm) => (sm >= 602.2 ? 252.5 : 250) }, script: (p) => (p.time_et === "9:40" ? { orders: [OS("IWM", "long", 30, "breakout", { stop_price: 249, target_price: 252, time_stop_min: 0, confidence_pct: 80 })], reason: "long" } : hold) });
+    await w.run(540, 603.6);
+    H.ok(S(w).trades[0].reason === "attached target" && S(w).trades[0].exitRef === 252.5 && S(w).trades[0].refBp > 0 && /agout/.test(w.posts[w.posts.length - 1].client_order_id), "the price trades through the target: closed at the target the same way");
+    // a stop or target on the wrong side of the entry price is left out
+    w = world({ pxFor: { IWM: () => 250 }, script: (p) => (p.time_et === "9:40" ? { orders: [OS("IWM", "long", 30, "breakout", { stop_price: 251, target_price: 249, time_stop_min: 2, confidence_pct: 99 })], reason: "bad" } : hold) });
+    await w.run(540, 584);
+    H.ok(S(w).book.IWM && S(w).book.IWM.stop === undefined && S(w).book.IWM.target === undefined && S(w).book.IWM.until === 585 && S(w).book.IWM.conf === 95 && S(w).trades.length === 0, "a stop above a long's price or a target below it would fire at once and is left out; a time limit under 5 minutes becomes 5; confidence is held to 50-95");
+    // changing them on purpose
+    w = world({ pxFor: { IWM: () => 250 }, script: (p) => (p.time_et === "9:40" ? { orders: [OS("IWM", "long", 30, "breakout", { stop_price: 248, target_price: 253, time_stop_min: 60, confidence_pct: 70 })], reason: "in" }
+      : p.time_et === "9:45" ? Object.assign({}, hold, { exits: [{ symbol: "IWM", stop_price: 249.5, target_price: 0, time_stop_min: -1 }], reason: "tighten" })
+      : p.time_et === "9:50" ? Object.assign({}, hold, { exits: [{ symbol: "IWM", stop_price: 251, target_price: 249, time_stop_min: 0 }, { symbol: "GLD", stop_price: 1, target_price: 0, time_stop_min: 0 }], reason: "bad" })
+      : p.time_et === "9:55" ? Object.assign({}, hold, { exits: [{ symbol: "IWM", stop_price: 249, target_price: 254, time_stop_min: 30 }], reason: "loosen" })
+      : p.time_et === "10:00" ? Object.assign({}, hold, { exits: [{ symbol: "IWM", stop_price: -1, target_price: -1, time_stop_min: 0 }], reason: "remove" }) : hold) });
+    await w.run(540, 586);
+    b = S(w).book.IWM;
+    H.ok(b.stop === 249.5 && b.stop0 === 248 && b.stopMoves === 1 && b.stopTightened === 1 && b.target === 253 && b.until === undefined && /^9:45 exits IWM: stop 249\.5, time limit removed/.test(S(w).log[1]), "`exits` changes a held position's stop on purpose: the move is counted, and counted as a tightening; 0 leaves a field alone and -1 removes it", JSON.stringify([b, S(w).log[1]]));
+    await w.run(586, 591);
+    H.ok(S(w).book.IWM.stop === 249.5 && S(w).book.IWM.target === 253 && S(w).book.IWM.stopMoves === 1 && /stop 251 refused: the price is already past it, target 249 refused: the price is already past it; exits GLD \(not held\)/.test(S(w).log[2]), "a new stop or target the price has already passed is refused and the old one stays; a symbol that is not held is said so", S(w).log[2]);
+    await w.run(591, 601);
+    b = S(w).book.IWM;
+    H.ok(b.stop === undefined && b.target === undefined && b.until === 625 && b.stopMoves === 3 && b.stopTightened === 1 && w.modelCalls[4].packet.positions[0].attached_exits.stop === 249 && w.modelCalls[4].packet.positions[0].attached_exits.stop_moved_times === 2 && w.modelCalls[4].packet.positions[0].attached_exits.minutes_left === 25, "a stop can be loosened and removed too; every move is counted and shown back", JSON.stringify(b));
+    // a trigger order that opens a position gives it its exits; a late-confirmed entry keeps them; trims keep them
+    w = world({ pxFor: { IWM: (sm) => (sm >= 582.2 ? 251 : 250) }, script: (p) => (p.time_et === "9:40" ? { orders: [], triggers: [{ watch_symbol: "IWM", when: "above", price: 250.5, trade_symbol: "IWM", action: "long", budget_pct: 30, setup: "breakout", stop_price: 249.8, target_price: 253, time_stop_min: 45, confidence_pct: 65 }], triggers_keep: false, reason: "arm" } : p.time_et === "9:50" ? Object.assign({}, hold, { orders: [OS("IWM", "trim", 50, "other")] }) : hold) });
+    await w.run(540, 592);
+    b = S(w).book.IWM;
+    H.ok(b && b.by === "trigger order" && b.stop === 249.8 && b.target === 253 && b.until === 582 + 45 && b.conf === 65 && S(w).trades.length === 1 && S(w).trades[0].part === true && S(w).trades[0].stopAt === 249.8, "a trigger order that opens a position gives it its stop, target, time limit and confidence; a trim leaves them on what is left", JSON.stringify(b));
+    w = world({ pxFor: { IWM: () => 250 }, script: (p) => (p.time_et === "9:40" ? { orders: [OS("IWM", "long", 30, "breakout", { stop_price: 249, target_price: 252, time_stop_min: 30, confidence_pct: 75 })], reason: "in" } : hold) });
+    await w.run(540, 580); w.slowFill = true; await w.run(580, 582); w.slowFill = false; await w.run(582, 586);
+    b = S(w).book.IWM;
+    H.ok(b && b.note === "confirmed late" && b.stop === 249 && b.target === 252 && b.until === 610 && b.conf === 75, "an entry confirmed late keeps its exits and confidence too", JSON.stringify(b));
+    // shadow mode
+    A.CFG.MODE = "shadow";
+    w = world({ pxFor: { IWM: (sm) => (sm >= 602.2 ? 248 : 250) }, script: (p) => (p.time_et === "9:40" ? { orders: [OS("IWM", "long", 30, "breakout", { stop_price: 249, target_price: 252, time_stop_min: 0, confidence_pct: 70 })], reason: "x" } : hold) });
+    await w.run(540, 603.6);
+    H.ok(S(w).trades.length === 1 && S(w).trades[0].reason === "attached stop" && w.posts.length === 0, "attached exits work in shadow mode too, with no order sent");
+    A.CFG.MODE = "live";
+    // the files and the record
+    w = world({ pxFor: { IWM: (sm) => (sm >= 602.2 ? 248 : 250) }, script: (p) => (p.time_et === "9:40" ? { orders: [OS("IWM", "long", 30, "breakout", { stop_price: 249, target_price: 252, time_stop_min: 0, confidence_pct: 70 })], reason: "x" } : p.time_et === "9:45" ? Object.assign({}, hold, { exits: [{ symbol: "IWM", stop_price: 249.2, target_price: 0, time_stop_min: 0 }] }) : hold) });
+    await w.run(540, 962);
+    const csv = A.eodCSV(S(w)).split("\n"), hd = csv[0].split(","), r1 = csv[1].split(","), col = (n) => r1[hd.indexOf(n)], rec = M(w).trades[M(w).trades.length - 1], bd = A.breakdown(M(w).trades);
+    H.ok(hd.slice(-7).join() === "confidencePct,howItEnded,stopAtEntry,stopAtExit,targetAtExit,stopMoves,stopTightened" && col("confidencePct") === "70" && col("howItEnded") === "stop" && col("stopAtEntry") === "249" && col("stopAtExit") === "249.2" && col("targetAtExit") === "252" && col("stopMoves") === "1" && col("stopTightened") === "1", "the share-trades file gains the stated confidence, how the trade ended, the stop at entry and at exit, the target and how often the stop was moved", csv[0].split(",").slice(-7).join() + " | " + r1.slice(-7).join());
+    H.ok(rec.conf === 70 && rec.why === "stop" && rec.sm === 1 && bd.by_how_it_ended.stop.trades === 1 && bd.stops.trades_whose_stop_was_moved === 1 && bd.by_confidence === null && A.eodDay(S(w), M(w)).counts.attached_exits_fired === 1 && A.exitKind("agent (trigger order)") === "trigger" && A.exitKind("agent") === "model" && A.exitKind("agent (alarm (strong model))") === "alarm" && A.exitKind("time stop") === "time" && A.exitKind("attached target") === "target", "the running record keeps each trade's confidence, how it ended and whether its stop was moved, and splits results by how trades ended", JSON.stringify([rec, bd.by_how_it_ended, bd.stops]));
+    // confidence against results
+    const cr = (conf, refBp) => ({ conf, refBp }), ct = A.confTable([cr(55, 5), cr(55, -5), cr(58, -3), cr(65, 4), cr(72, 6), cr(75, -2), cr(78, 8), cr(90, 1), { refBp: 9 }, cr(70, null)]);
+    H.ok(ct.trades_with_a_confidence === 8 && ct.bands["50-59"].trades === 3 && ct.bands["50-59"].said_pct === 56 && ct.bands["50-59"].won_pct === 33 && Math.abs(ct.bands["50-59"].mean_bp + 1) < 0.01 && ct.bands["70-79"].trades === 3 && ct.bands["70-79"].won_pct === 67 && ct.bands["70-79"].said_pct === 75 && ct.bands["80-95"].trades === 1 && ct.bands["60-69"].won_pct === 100 && A.confTable([cr(60, 1), cr(60, 1), cr(60, 1), cr(60, 1)]) === null && A.confTable(null) === null, "confidence against results: per band, what it said, how often it won and the mean result; nothing is shown until five trades carry a confidence", JSON.stringify(ct));
+    w = world({}); await w.run(540, 541); M(w).trades = [cr(55, 5), cr(55, -5), cr(58, -3), cr(65, 4), cr(72, 6)].map((x, i) => Object.assign({ day: "2026-12-10", sym: "SPY", dir: 1, mins: 10, em: 600 + i }, x)); await w.run(541, 581);
+    H.ok(JSON.parse(w.modelCalls[0].body.messages[0].content[0].text).fixed_for_today.record.confidence.bands["50-59"].trades === 3 && w.modelCalls[0].packet.record.confidence.trades_with_a_confidence === 5, "the decision packet shows the record by confidence band (in the fixed block: it is the record before today)");
+    // the hesitation rule
+    const PS = (symbol, side) => ({ symbol, side, setup: "relative_weakness", why: "extended" });
+    w = world({ pxFor: { META: (sm) => 600 - Math.max(0, sm - 580) * 0.1 }, script: (p) => (p.time_et === "10:05" ? { orders: [OS("META", "short", 20, "relative_weakness")], reason: "take it" } : Object.assign({}, hold, { passed: [PS("META", "short"), PS("META", "short")] })) });
+    w.state._sip = { day: DAY, scanned: true, cands: [], carry: [] };
+    await w.run(540, 611);
+    const nt = (hh) => w.modelCalls.find(c => c.packet.time_et === hh).packet.today.named_and_not_taken, metas = S(w).passed.filter(x => x.sym === "META");
+    H.ok(metas.length === 3 && metas.map(x => x.m).join() === "580,580,585" && nt("9:40") === null && nt("9:45")[0].times_named === 2 && nt("9:50")[0].times_named === 3 && nt("9:50")[0].symbol === "META" && nt("9:50")[0].side === "short" && nt("9:50")[0].first_named === "9:40" && Math.abs(nt("9:50")[0].since_first_named_bp - (1 - 599 / 600) * 1e4) < 0.2 && /take it or drop it/.test(nt("9:50")[0].note) && S(w).log.filter(l => /short META not noted as passed again: named 3 times today — take it or drop it/.test(l)).length >= 3, "a trade named as passed three times is not noted again: the packet shows how often it was named and what it has done since, and the line says to take it or drop it", JSON.stringify([metas.length, nt("9:50")]));
+    H.ok(S(w).book.META && nt("10:10") === null && A.dashboard(w.state, w.now).day.namedNotTaken.length === 0, "once it is taken it leaves the list");
+    A.CFG.MODE = "shadow";
+    }
+
+    // ---------- 29. pre-market levels, breadth, the options pricing view, option triggers (12/14) ----------
+    {
+    A.CFG.MODE = "live"; A.CFG.FAST_ENABLED = false;
+    const hold = { orders: [], triggers: [], triggers_keep: true, reason: "hold" };
+    w = world({ script: () => hold }); w.preBars = true; w.state._sip = { day: DAY, scanned: true, cands: [{ sym: "NVDA" }], carry: [] };
+    w.state._breadth = 0.62;
+    await w.run(540, 581);
+    const pk = w.modelCalls[0].packet, pm = pk.premarket, spy570 = w.pxOf("SPY", 570), rowS = pm.rows.find(r => r[0] === "SPY"), plPm = w.planCalls[0].packet.premarket;
+    H.ok(pm.columns.join() === "symbol,high,low,last_before_open,volume" && Math.abs(rowS[1] - (spy570 + 1)) < 0.006 && Math.abs(rowS[2] - (spy570 - 2)) < 0.006 && Math.abs(rowS[3] - (spy570 + 0.2)) < 0.006 && rowS[4] === 500 && pm.rows.length === 6 + 11 && !pm.rows.some(r => r[0] === "NVDA") && plPm.rows.length === 18 && JSON.parse(w.modelCalls[0].body.messages[0].content[0].text).fixed_for_today.premarket.rows.length === 17, "pre-market: each symbol's high, low, last trade before the open and volume from the 4:00-9:30 bars that were already being downloaded; shown in the plan and (in the fixed block) at every decision", JSON.stringify(rowS));
+    H.ok(pk.market_state && pk.market_state.breadth_pct === 0.62 && "basket_advancing_pct" in pk.market_state && JSON.parse(w.modelCalls[0].body.messages[0].content[1].text).market_state.breadth_pct === 0.62, "breadth and the internals basket are shown at every decision, not only in the plan", JSON.stringify(pk.market_state));
+    w = world({ script: () => hold }); await w.run(540, 581);
+    H.ok(w.modelCalls[0].packet.premarket === null, "no pre-market bars: the table is left out");
+    // what options cost: pure
+    const R = (type, strike, dte, bid, ask, iv) => ({ symbol: "X", type, strike, exp: `2026-12-${String(14 + dte).padStart(2, "0")}`, dte, bid, ask, iv, delta: 0.5 });
+    const rowsP = [R("call", 100, 1, 0.9, 1.1, 0.2), R("put", 100, 1, 0.8, 1.0, 0.22), R("call", 101, 1, 0.5, 0.6, 0.2), R("put", 99, 1, 0.4, 0.5, 0.2), R("call", 100, 3, 1.4, 1.6, 0.19), R("put", 100, 3, 1.3, 1.5, 0.19), R("call", 100, 7, 2.4, 2.6, 0.18), R("put", 100, 7, 2.2, 2.4, 0.2), R("call", 100, 9, 3, 3.2, 0.2), R("put", 100, 9, 3, 3.2, 0.2), R("call", 100, 0, 0.3, 0.4, 0.3), R("put", 100, 0, 0.3, 0.4, 0.3)];
+    const pr = A.pricingOf(rowsP, 100.2, null, null);
+    H.ok(pr.length === 2 && pr[0][0] === "near" && pr[0][2] === 1 && pr[0][3] === 100 && pr[0][4] === 21 && pr[0][5] === 190 && pr[0][6] === 1.9 && pr[0][7] === null && pr[1][0] === "far" && pr[1][2] === 7 && pr[1][4] === 19 && pr[1][5] === 480 && pr[1][6] === 4.79 && A.pricingOf([], 100, null, null) === null && A.pricingOf(rowsP.filter(r => r.dte === 1), 100, null, null).length === 1, "what options cost, from the chain: for the near and the far expiry (never today's, none past 7 days) the at-the-money strike, implied vol, the straddle's price and the move it implies", JSON.stringify(pr));
+    const prF = A.pricingOf(rowsP, 100.2, Date.parse("2026-12-14T15:00:00Z"), 0.14);
+    H.ok(prF[0][7] > 0.8 && prF[0][7] < 3 && prF[1][7] > 0.8 && Math.abs(prF[0][7] / prF[1][7] - 1) > 0.001, "with a forecast: implied vol on a trading-time basis over the forecast of today's realized vol", JSON.stringify(prF.map(x => x[7])));
+    // in the packet: read every 30 minutes, the forecast from 10:00
+    w = world({ script: () => hold }); w.fc = 0.16;
+    await w.run(540, 616);
+    const op = (hh) => w.modelCalls.find(c => c.packet.time_et === hh).packet.options_pricing, o940 = op("9:40"), o1010 = op("10:10"), o1005 = op("10:05");
+    H.ok(o940.columns.join() === A.PRICING_COLS.join() && o940.rows.length === 4 && o940.rows.map(r => r[0] + r[1]).join() === "SPYnear,SPYfar,QQQnear,QQQfar" && o940.rows.every(r => r.length === 9 && r[5] === 20 && r[6] > 0 && r[7] > 0 && r[8] === null) && o940.forecast_realized_vol_today_pct === null && o940.read_at.SPY === "9:40" && o1005.read_at.SPY === "9:40" && o1010.read_at.SPY === "10:10" && o1010.forecast_realized_vol_today_pct.SPY === 16 && o1010.rows.every(r => r[8] > 0.9 && r[8] < 2.5), "options_pricing: a table for SPY and QQQ, near and far; read every 30 minutes; implied against the forecast appears with the first read after 10:00", JSON.stringify([o940.rows[0], o1010.rows[0], o1010.forecast_realized_vol_today_pct]));
+    H.ok(w.viewCalls.length === 4 && w.viewCalls.filter(c => c.und === "SPY").length === 2 && w.fcCalls.join() === "SPY,QQQ" && !(w.rowCalls > 0), "that is two chain reads per underlying in the first 35 minutes, and one forecast each", JSON.stringify([w.viewCalls.length, w.fcCalls]));
+    w = world({ script: () => hold }); w.viewDown = true; await w.run(540, 601);
+    const downCalls = w.viewCalls.filter(c => c.und === "SPY").length; w.viewDown = false; await w.run(601, 611);
+    H.ok(w.modelCalls.slice(0, 5).every(c => c.packet.options_pricing === null) && downCalls >= 4 && downCalls <= 5 && w.modelCalls[w.modelCalls.length - 1].packet.options_pricing.rows.length === 4 && !S(w).halt, "a chain that cannot be read: no table, tried again every 5 minutes, and nothing else is held up", String(downCalls));
+    w = world({ script: () => hold }); w.fcDown = true; await w.run(540, 616);
+    H.ok(w.modelCalls[w.modelCalls.length - 1].packet.options_pricing.rows.every(r => r[8] === null && r[5] === 20), "no forecast: prices are shown and the comparison is left blank");
+    // option trigger orders
+    const OT = (price, structure = "bull_call_spread", underlying = "SPY", when = "above") => ({ watch_symbol: "SPY", when, price, structure, underlying, expiry: "near", width: "narrow", setup: "breakout" });
+    w = world({ script: (p) => (p.time_et === "9:40" ? { orders: [], triggers: [], option_triggers: [OT(720.25), OT(719, "bear_put_spread", "QQQ", "below"), OT(725)], triggers_keep: false, reason: "arm options" } : hold) });
+    await w.run(540, 594);
+    H.ok(S(w).otrig.length === 2 && S(w).otrig[0].structure === "bull_call_spread" && S(w).otrig[1].und === "QQQ" && w.optPosts.length === 0 && w.modelCalls[1].packet.option_triggers_standing.length === 2 && /open bull_call_spread on SPY \(near, narrow\)/.test(w.modelCalls[1].packet.option_triggers_standing[0].then) && /^9:40 hold \[2 option triggers: SPY above 720\.25 → bull_call_spread SPY, SPY below 719 → bear_put_spread QQQ\]/.test(S(w).log[0]) && /\[2 option triggers kept\]/.test(S(w).log[1]), "option triggers: up to two stand, are shown back, and are kept with triggers_keep", JSON.stringify([S(w).otrig.length, S(w).log[0]]));
+    await w.run(594, 597);
+    const ob = S(w).obook[0], orow = S(w).decs.find(d => d.who === "trigger order");
+    H.ok(w.optPosts.length === 1 && w.optPosts[0].order_class === "mleg" && ob && ob.kind === "bull_call_spread" && ob.und === "SPY" && ob.by === "trigger order" && ob.setup === "breakout" && S(w).otrig.length === 1 && S(w).otrig[0].und === "QQQ" && S(w).optChanges === 1 && orow && /SPY traded 720\.2\d \(set 9:40: above 720\.25\)/.test(orow.why) && /SPY bull call spread .*opened/.test(orow.act) && S(w).log.some(l => /^9:5\d option trigger: SPY traded/.test(l)) && w.modelCalls.length === 4, "when the price trades, code opens the structure through the usual option path with no model call; the other trigger stays", JSON.stringify([orow, S(w).otrig.length]));
+    w = world({ script: (p) => (p.time_et === "9:40" ? { orders: [], triggers: [], option_triggers: [OT(700), OT(720.25)], triggers_keep: false, reason: "one is already true" } : p.time_et === "9:45" ? { orders: [], triggers: [], option_triggers: [], triggers_keep: false, reason: "clear" } : hold) });
+    await w.run(540, 581);
+    const had = S(w).otrig.length, line0 = S(w).log[0]; await w.run(581, 600);
+    H.ok(had === 1 && /1 trigger order dropped: already true or no price/.test(line0) && S(w).otrig.length === 0 && w.optPosts.length === 0, "an option trigger that is already true is dropped; an empty list with triggers_keep false clears them");
+    w = world({ script: () => hold }); await w.run(540, 581);
+    S(w).otrig = [{ id: 99, setM: 580, watch: "SPY", when: "above", price: 1, structure: "long_call", und: "SPY", expiry: "near", width: "narrow", setup: "other" }];
+    const realFrom = A.CFG.OPT_NO_ENTRY_FROM; A.CFG.OPT_NO_ENTRY_FROM = 580; await w.run(581, 583); A.CFG.OPT_NO_ENTRY_FROM = realFrom;
+    H.ok(w.optPosts.length === 0 && S(w).otrig.length === 0 && S(w).decs.some(d => /not done: no new option from/.test(d.act)), "an option trigger that fires after the last option entry time opens nothing and says so");
+    H.ok(A.cleanOptTriggers([OT(1), OT(2), OT(3)]).length === 2 && A.cleanOptTriggers([{ watch_symbol: "SPY", when: "above", price: 5, structure: "naked_call", underlying: "SPY" }, { watch_symbol: "SPY", when: "above", price: 5, structure: "long_call", underlying: "IWM" }, { watch_symbol: "ZZ", when: "above", price: 5, structure: "long_call", underlying: "SPY" }, OT(0)]).length === 0 && A.TOOLS.decide.input_schema.properties.option_triggers.items.required.join() === "watch_symbol,when,price,structure,underlying,expiry,width,setup", "option triggers are checked like every other answer: two at most, known structures and underlyings only");
+    // the most an option position can lose follows its fill
+    const OOx = (structure, underlying = "SPY", expiry = "near", width = "narrow") => ({ structure, underlying, expiry, width, setup: "other" });
+    w = world({ script: (p) => (p.time_et === "9:40" ? { orders: [], options_open: [OOx("bull_call_spread")], reason: "o" } : hold) }); w.optSlip = 0.04;
+    await w.run(540, 581);
+    const o1 = S(w).obook[0];
+    w = world({ script: (p) => (p.time_et === "9:40" ? { orders: [], options_open: [OOx("bull_call_spread")], reason: "o" } : hold) }); await w.run(540, 581);
+    const o0 = S(w).obook[0];
+    H.ok(o0 && o1 && Math.abs(o1.entryValue - o0.entryValue - 0.04) < 1e-6 && Math.abs(o1.maxLoss - o0.maxLoss - 4) < 0.011 && Math.abs(o1.maxLoss - o1.entryValue * 100) < 0.011, "an option filled worse than its quote: the most it can lose is what was paid, not what was quoted (12/14: quoted $181, paid $185)", JSON.stringify([o0 && o0.maxLoss, o1 && o1.maxLoss, o1 && o1.entryValue]));
+    w = world({ script: (p) => (p.time_et === "9:40" ? { orders: [], options_open: [OOx("bull_put_spread")], reason: "o" } : hold) }); w.optSlip = 0.03; await w.run(540, 581);
+    const oc = S(w).obook[0], widthC = Math.abs(oc.legs[0].strike - oc.legs[1].strike) * 100;
+    H.ok(oc.entryValue < 0 && Math.abs(oc.maxLoss - (widthC + oc.entryValue * 100)) < 0.011, "the same for a credit spread: the width less the credit actually received", JSON.stringify([oc.entryValue, oc.maxLoss, widthC]));
+    A.CFG.MODE = "shadow";
     }
 
     // ---------- 26. the one-time option plumbing test (12/14) ----------

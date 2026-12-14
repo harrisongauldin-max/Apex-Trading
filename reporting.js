@@ -512,7 +512,7 @@ async function sendEmail(type) {
       } catch (_zipErr) { logEvent("warn", `[EOD] zip bundle skipped (${_zipErr.message}) — sending the files separately`); }
     }
     await sendResendEmail(subject, bodyHtml, attachments);
-    logEvent("email", `${type} email sent to ${GMAIL_USER}${attachments.length ? ` (+${attachments.length === 1 ? attachments[0].filename : attachments.length + " files"})` : ""}`);
+    logEvent("email", `${type} email sent${attachments.length ? ` (+${attachments.length === 1 ? attachments[0].filename : attachments.length + " files"})` : ""}`);
   } catch(e) { logEvent("error", `Email failed: ${e.message}`); }
 }
 

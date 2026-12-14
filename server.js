@@ -2159,11 +2159,11 @@ app.post("/api/test-email", async (req, res) => {
   try {
     if (type === "morning") {
       await sendMorningBriefing();
-      return res.json({ ok: true, message: `Morning briefing sent to ${GMAIL_USER}` });
+      return res.json({ ok: true, message: "Morning briefing sent" });
     }
     await sendResendEmail(`ARGO-V3.0 Email Test - ${new Date().toLocaleTimeString()}`,
       `<div style="font-family:monospace;background:#07101f;color:#00ff88;padding:20px;border-radius:8px"><h2>- ARGO-V3.0 Email Working</h2><p style="color:#cce8ff">Resend configured correctly.</p></div>`);
-    res.json({ ok: true, message: `Test email sent to ${GMAIL_USER}` });
+    res.json({ ok: true, message: "Test email sent" });
   } catch(e) {
     res.json({ ok: false, error: e.message });
   }
@@ -2733,7 +2733,7 @@ initState().then(async () => {
     const AGS = require('./agentSleeve');
     if (AGS.CFG.ENABLED) {
       setInterval(() => { if (isShuttingDown || HANDOFF.isHeld()) return; AGS.tick({ state, logEvent, markDirty, saveNow: saveStateNow, closePosition }).catch(e => logEvent("error", `[AGENT-SLEEVE] ${e.message}`)); }, 5000);
-      logEvent("scan", `[AGENT-SLEEVE] ON — mode ${AGS.CFG.MODE.toUpperCase()}, shares in ${AGS.CFG.UNIVERSE.join("/")}${AGS.CFG.OPT_ENABLED ? " + one " + AGS.CFG.OPT_ON.join("/") + " option" : ""}, ${Math.round(AGS.CFG.NOTIONAL_PCT * 100)}% of equity per position, decisions ${AGS.CFG.MODEL} (${AGS.CFG.EFFORT}), plan and review ${AGS.CFG.PLAN_MODEL}`);
+      logEvent("scan", `[AGENT-SLEEVE] ON — mode ${AGS.CFG.MODE.toUpperCase()}, shares in ${AGS.CFG.UNIVERSE.join("/")}${AGS.CFG.STOCKS_ENABLED ? " and " + AGS.CFG.STOCKS.length + " stocks" : ""}${AGS.CFG.OPT_ENABLED ? ", up to " + AGS.CFG.OPT_MAX_POS + " option positions on " + AGS.CFG.OPT_ON.join("/") : ""}, a shared budget of ${Math.round(AGS.CFG.NOTIONAL_PCT * 100)}% of equity, decisions ${AGS.CFG.MODEL} (${AGS.CFG.EFFORT}), plan and review ${AGS.CFG.PLAN_MODEL}`);
     }
   } catch (e) { logEvent("error", `[AGENT-SLEEVE] could not start: ${e.message}`); }
 
