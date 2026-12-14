@@ -5,6 +5,7 @@ const H = require("./helpers"); H.quiet();
 const sysOf = (rq) => (Array.isArray(rq.system) ? rq.system.map(b => b.text).join("\n") : rq.system);   // the system prompt, cached (a block) or not (a string)
 const A = require(H.R("agentSleeve.js")), C = require(H.R("constants.js")), TT = require(H.R("tradingTime.js"));
 A.CFG._pollMs = 0;
+A.CFG.OPT_TEST = null;   // the one-time option plumbing test is off unless a check turns it on
 // Sections 1-12 were written for the builds before 12/11 (afternoon): one decision every 5 minutes, a 20-order cap, and a model
 // answering with one target. They still hold with the fast model off and the cap set; section 13 covers the build as deployed.
 const DEPLOYED = { FAST_ENABLED: A.CFG.FAST_ENABLED, MAX_CHANGES: A.CFG.MAX_CHANGES };
@@ -670,7 +671,7 @@ const S = (w) => w.state._agentSleeve, M = (w) => w.state._agentSleeveMem;
     w = world({ px: (sm) => 720 + (sm >= 612.5 ? 2 : 0), script: (p) => (p.woken_by ? { orders: [O("SPY", "long", 100)], reason: "breakout" } : p.time_et === "10:10" ? { orders: [], reason: "arm", wake_symbol: "SPY", wake_above: 721 } : { orders: [], reason: "h" }) });
     await w.run(540, 614.5, 5);
     H.ok(S(w).wakes === 1 && S(w).book.SPY && S(w).book.SPY.entryM === 612 && w.posts[0].client_order_id === "ag-20261211-612-w1in" && w.modelCalls.filter(c => c.packet.woken_by).length === 1 && w.fastCalls.some(c => c.packet.time_et === "10:13" && c.packet.positions.length === 1), "an alarm still wakes the strong model between bars; the fast model sees the result a minute later");
-    H.ok(/AGENT_SLEEVE_FAST, AGENT_SLEEVE_FAST_MODEL/.test(H.read("constants.js")) && /AGENT_SLEEVE_OPTIONS, AGENT_SLEEVE_STOCKS, AGENT_SLEEVE_WATCH, AGENT_SLEEVE_HISTORY, AGENT_SLEEVE_FAST/.test(H.read("constants.js")) && A.CFG.WATCH_ENABLED === true && A.CFG.HISTORY_ENABLED === true && RR.sizing(80000).some(r => /shared by share positions in 6 funds \(SPY, QQQM, IWM, DIA, TLT, GLD\) and 12 large stocks \(a stock the stocks-in-play sleeve picks is closed to it that day\)/.test(r.rule) && /no daily cap on share orders/.test(r.cap)) && RR.check().length === 0, "settings exported; the rules table says what it may hold and that there is no order cap");
+    H.ok(/AGENT_SLEEVE_FAST, AGENT_SLEEVE_FAST_MODEL/.test(H.read("constants.js")) && /AGENT_SLEEVE_OPTIONS, AGENT_SLEEVE_STOCKS, AGENT_SLEEVE_WATCH, AGENT_SLEEVE_HISTORY, AGENT_SLEEVE_OPT_TEST, AGENT_SLEEVE_FAST/.test(H.read("constants.js")) && A.CFG.WATCH_ENABLED === true && A.CFG.HISTORY_ENABLED === true && RR.sizing(80000).some(r => /shared by share positions in 6 funds \(SPY, QQQM, IWM, DIA, TLT, GLD\) and 12 large stocks \(a stock the stocks-in-play sleeve picks is closed to it that day\)/.test(r.rule) && /no daily cap on share orders/.test(r.cap)) && RR.check().length === 0, "settings exported; the rules table says what it may hold and that there is no order cap");
 
     // ---------- 15. 12/11, 12:47 pm CT: it sat out its first day; and what a desk trader would look at ----------
     H.ok(/THIS EXPERIMENT NEEDS TRADES/.test(A.SYSTEM.decide) && /a day with none teaches nothing and is a failed day/.test(A.SYSTEM.decide) && !/staying flat is free/.test(A.SYSTEM.decide + A.SYSTEM.plan + A.SYSTEM.review) && /leave a trigger order at that level/.test(A.SYSTEM.decide) && /a plan that only waits is not a plan/.test(A.SYSTEM.plan) && A.CFG.TRADES_PER_DAY === 10 && /never an instruction/.test(A.SYSTEM.decide), "its instructions no longer say that staying flat is free: the experiment needs trades, a pace is expected, and waiting for a level means leaving a trigger order there");
@@ -987,6 +988,63 @@ const S = (w) => w.state._agentSleeve, M = (w) => w.state._agentSleeveMem;
     H.ok(S(w).obook[0].gk && w.modelCalls.find(c => c.packet.time_et === "9:50").packet.portfolio.risk.options.act_like_shares != null, "a reading without greeks keeps the last ones (it does not blank the risk line)");
     H.ok(/RISK\. `portfolio\.risk` is your whole book as one number/.test(A.SYSTEM.decide) && /if \(g\.d != null\) p\.gk = g;/.test(src) && /delta: num\(g\.delta\), gamma: num\(g\.gamma\), theta: num\(g\.theta\), vega: num\(g\.vega\)/.test(H.read("execution.js")), "instructions explain the risk line; the option quote fetch returns the greeks the broker sends");
     A.CFG.FAST_ENABLED = false; A.CFG.MODE = "shadow";
+    }
+
+    // ---------- 26. the one-time option plumbing test (12/14) ----------
+    {
+    A.CFG.MODE = "live"; A.CFG.FAST_ENABLED = false; A.CFG.OPT_TEST = "t1";
+    const hold = () => ({ orders: [], reason: "hold" });
+    w = world({ script: (p) => (p.time_et === "9:50" ? { orders: [], option: "close", reason: "close every option" } : hold()) });
+    await w.run(540, 588);
+    let T = M(w).optTest.t1, tp = S(w).obook[0];
+    H.ok(w.optPosts.length === 1 && w.optPosts[0].order_class === "mleg" && w.optPosts[0].type === "market" && w.optPosts[0].legs.length === 2 && w.optPosts[0].client_order_id === `agopt-${DAY.replace(/-/g, "")}-587-zo1` && w.optPosts[0].legs.every(l => /^SPY/.test(l.symbol) && /_to_open$/.test(l.position_intent)) && tp && tp.test === true && tp.kind === "bull_call_spread" && tp.und === "SPY" && T.stage === "opened" && T.opened_at === "9:47" && T.legs_sent === 2 && T.paid_usd > 0 && T.max_loss_usd <= A.CFG.OPT_MAX_LOSS_USD && T.open_reply.legs_with_a_fill_price === 2 && T.open_reply.status === "filled" && !T.done, "option test: on the first quiet minute from 9:45 it sends one 2-leg market order for a SPY bull call spread through the agent's own order path", JSON.stringify([w.optPosts[0] && w.optPosts[0].client_order_id, T]).slice(0, 500));
+    await w.run(588, 591.5);
+    const pk950 = w.modelCalls.find(c => c.packet.time_et === "9:50").packet;
+    H.ok(S(w).obook.length === 1 && S(w).obook[0].test && w.optPosts.length === 1 && JSON.stringify(pk950.option_positions || []) === "[]" && !/bull_call_spread/.test(JSON.stringify(pk950.option_positions || pk950.portfolio || {})) && pk950.today.options.positions_open === 0 && S(w).optChanges === 0 && A.ownsOption(w.state, tp.legs[0].sym) && (S(w).decs.find(d => Math.floor(d.m) === 590) || {}).opt === "", "option test: the models are not shown the position, it takes none of their slots, it is not counted as an entry, a model's \"close every option\" leaves it alone, and its contracts stay the sleeve's", JSON.stringify([pk950.option_positions, pk950.today.options.positions_open, S(w).optChanges]));
+    await w.run(591.5, 594);
+    T = M(w).optTest.t1;
+    H.ok(w.optPosts.length === 2 && w.optPosts[1].legs.every(l => /_to_close$/.test(l.position_intent)) && w.optPosts[1].client_order_id === `agopt-${DAY.replace(/-/g, "")}-592-zc1` && S(w).obook.length === 0 && T.stage === "closed" && T.done === true && T.closed_at === "9:52" && typeof T.pnl_usd === "number" && T.pnl_usd < 0 && T.close_reply.legs_with_a_fill_price === 2 && /^yes: the broker took a 2-leg market order to open and to close, and reported a fill price for each leg$/.test(T.answer) && (S(w).optTrades || []).length === 0 && !S(w).otestDone && Object.values(w.optPos).every(q => q === 0) && w.logs.some(l => /^trade .*OPTION PLUMBING TEST \(t1\): closed -\$[\d.]+\. yes: the broker took/.test(l)), "option test: five minutes later it is closed with one 2-leg market order; the answer and the result are kept apart from the agent's option record", JSON.stringify(T).slice(0, 600));
+    await w.run(594, 962);
+    const ed = A.eodDay(S(w), M(w)), dv = A.dashboard(w.state, w.now);
+    H.ok(w.optPosts.length === 2 && (M(w).optTrades || []).length === 0 && ed.option_plumbing_test.stage === "closed" && dv.optTest.stage === "closed" && dv.day.options.length === 0 && !A.eodOptionsCSV(S(w)), "option test: it runs once; the day file and the tab carry its answer; there is no option-trades file from it");
+    const w2s = w.state; w = world({ script: hold }); w.state._agentSleeveMem = w2s._agentSleeveMem; await w.run(540, 620);
+    H.ok(w.optPosts.length === 0, "option test: a later day (or a restart) with the same test id does not repeat it");
+    // the broker refuses a several-leg market order
+    w = world({ script: hold }); w.rejectOpt = "market orders are not supported for multi-leg options"; await w.run(540, 600);
+    T = M(w).optTest.t1;
+    H.ok(w.optPosts.length === 1 && T.stage === "refused" && T.done && /^no: the broker refused the 2-leg market order: market orders are not supported for multi-leg options$/.test(T.answer) && S(w).obook.length === 0 && !S(w).opend && (S(w).oflight || []).length === 0 && !S(w).halt && w.logs.some(l => /^error .*OPTION PLUMBING TEST \(t1\): no: the broker refused/.test(l)), "option test: a refusal is the answer, kept in the broker's words; nothing is retried and the sleeve carries on", JSON.stringify(T));
+    // no per-leg prices in the reply
+    w = world({ script: hold }); w.noLegFills = true; await w.run(540, 594);
+    T = M(w).optTest.t1;
+    H.ok(T.stage === "closed" && T.open_reply.legs_with_a_fill_price === 0 && T.open_reply.net_price && /reported a net price only$/.test(T.answer), "option test: a reply with a net price and no leg prices is recorded as such", JSON.stringify(T.open_reply));
+    // accepted but not filled in the wait, then filled: closed like the other
+    w = world({ script: hold }); w.optSlow = true; await w.run(540, 588);
+    T = M(w).optTest.t1;
+    H.ok(T.stage === "pending" && S(w).opend && S(w).opend.pos.test === true && w.optPosts.length === 1 && T.client_order_id === w.optPosts[0].client_order_id, "option test: an order accepted but not filled within the wait is watched, not sent again", JSON.stringify(T));
+    { const w3 = world({ script: hold }); w3.optSlow = true; const realNow = Date.now; let fake = realNow(); Date.now = () => fake; try { await w3.run(540, 588); fake += 95000; await w3.run(588, 589); fake += 25000; await w3.run(589, 590); } finally { Date.now = realNow; }
+      const T3 = w3.state._agentSleeveMem.optTest.t1;
+      H.ok(T3.stage === "not filled" && T3.done && w3.optPosts.length === 1 && !w3.state._agentSleeve.opend && new RegExp("accepted the order \\(accepted\\) but did not fill it within 90 seconds.*cancel", "s").test(T3.answer) && T3.answer.includes(w3.optPosts[0].client_order_id), "option test: an order still unfilled after 90 seconds ends the test and names the order to cancel in Alpaca", JSON.stringify(T3).slice(0, 500)); w = world({ script: hold }); w.optSlow = true; await w.run(540, 588); T = M(w).optTest.t1; }
+    w.optSlow = false; for (const l of w.slowLegs) { w.optPos[l.symbol] = l.side === "buy" ? 1 : -1; (w.optAvg = w.optAvg || {})[l.symbol] = l.side === "buy" ? 3 : 1.5; }
+    await w.run(588, 600);
+    T = M(w).optTest.t1;
+    H.ok(T.stage === "closed" && T.filled_late === true && T.open_price_estimated === true && w.optPosts.length === 2 && S(w).obook.length === 0 && S(w).optChanges === 0 && (S(w).optTrades || []).length === 0, "option test: one that fills late is picked up from the broker as the test's, held five minutes and closed", JSON.stringify(T).slice(0, 400));
+    // the chain cannot be read: tried on later bars, then given up
+    w = world({ script: hold }); w.rowsDown = true; await w.run(540, 625);
+    T = M(w).optTest.t1;
+    H.ok(w.optPosts.length === 0 && T.stage === "not set up" && T.done && T.tries === A.CFG.OPT_TEST_SETUP_TRIES && /no order was sent after 5 tries: SPY bull call spread \(not done: the option chain could not be read\)/.test(T.answer), "option test: when no order can be built it tries on five bars and then stops, saying why", JSON.stringify(T));
+    // not in shadow mode, not with options off, not without an id
+    A.CFG.MODE = "shadow"; w = world({ script: hold }); await w.run(540, 600);
+    const shadowPosts = w.optPosts.length, shadowBook = S(w).obook.length;
+    A.CFG.MODE = "live"; A.CFG.OPT_TEST = null; w = world({ script: hold }); await w.run(540, 600);
+    H.ok(shadowPosts === 0 && shadowBook === 0 && w.optPosts.length === 0 && !M(w).optTest, "option test: nothing happens in shadow mode or with no test id set");
+    // the agent's own four slots are untouched by it
+    A.CFG.OPT_TEST = "t1";
+    w = world({ script: (p) => (p.time_et === "9:50" ? { orders: [], options_open: [OO("long_call", "SPY", "far"), OO("long_put", "SPY", "far"), OO("long_call", "QQQ", "far"), OO("long_put", "QQQ", "far")], reason: "four" } : hold()) });
+    await w.run(540, 591.6);
+    H.ok(S(w).obook.filter(x => !x.test).length === 4 && S(w).obook.filter(x => x.test).length === 1 && S(w).optChanges === 4, "option test: with the test position open the agent can still hold its four", JSON.stringify(S(w).obook.map(x => [x.id, x.kind, !!x.test])));
+    await w.run(591.6, 594);
+    H.ok(S(w).obook.length === 4 && S(w).obook.every(x => !x.test) && M(w).optTest.t1.stage === "closed" && (S(w).optTrades || []).length === 0, "option test: closing the test leaves the agent's positions alone");
+    A.CFG.OPT_TEST = null; A.CFG.MODE = "shadow";
     }
 
     // ---------- 25. an entry confirmed late keeps what was decided; held prices are read every 15 s (12/14) ----------

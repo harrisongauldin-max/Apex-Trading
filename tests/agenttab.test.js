@@ -3,6 +3,7 @@
 "use strict";
 const H = require("./helpers"); H.quiet();
 const A = require(H.R("agentSleeve.js"));
+A.CFG.OPT_TEST = null;   // the one-time option plumbing test: off unless a check turns it on
 const page = H.read("public/index.html"), sv = H.read("server.js");
 const NOW = Date.parse("2026-12-11T17:30:00Z"), DAY = "2026-12-11";                   // 12:30 pm ET
 
@@ -134,6 +135,19 @@ for (const [name, payload, want] of [["no session yet", d0, /no session yet toda
   H.ok((R5.els["ag-now"].innerHTML.match(/No exit order is standing for this position/g) || []).length === 2, "a position with no exit order standing says so");
   const s6 = Object.assign(A.freshDay(DAY), { mode: "live", eq: 80000 }), d6 = A.dashboard({ _agentSleeve: s6, _agentSleeveMem: {} }, NOW), R6 = run(d6); R6.f.renderAgent(JSON.parse(JSON.stringify(d6)));
   H.ok(/OPEN RESULT<\/div><div[^>]*><span[^>]*>flat<\/span>/.test(R6.els["ag-now"].innerHTML) && !/ag-pos/.test(R6.els["ag-now"].innerHTML) && /0 share positions/.test(R6.els["ag-now"].innerHTML) && !/undefined|NaN/.test(R6.els["ag-now"].innerHTML), "a flat book shows the totals line with no cards");
+  }
+
+  // ---------- the one-time option test on the tab (12/14) ----------
+  {
+  A.CFG.OPT_TEST = "t1";
+  const s7 = JSON.parse(JSON.stringify(s)); s7.obook.push({ id: 9, test: true, kind: "bull_call_spread", und: "SPY", exp: "2026-12-14", dte: 3, legs: [{ sym: "T1", type: "call", strike: 721, side: 1 }, { sym: "T2", type: "call", strike: 725, side: -1 }], entryValue: 1.8, value: 1.7, maxLoss: 180, bias: 1, m: 745, ref: 721 });
+  const show = (ot) => { const mm = JSON.parse(JSON.stringify(mem)); if (ot) mm.optTest = { t1: ot }; const dd = A.dashboard({ _agentSleeve: s7, _agentSleeveMem: mm, positions: [] }, NOW), RR = run(dd); RR.f.renderAgent(JSON.parse(JSON.stringify(dd))); return { d: dd, h: RR.els["ag-now"].innerHTML, all: Object.values(RR.els).map(e => e.innerHTML).join("\n") }; };
+  const v0 = show(null), v1 = show({ id: "t1", stage: "opened", opened_at: "12:25", legs: "long 721C / short 725C", paid_usd: 180, max_loss_usd: 180 }), v2 = show({ id: "t1", stage: "closed", done: true, finished: "2026-12-11 12:30", opened_at: "12:25", closed_at: "12:30", paid_usd: 180, pnl_usd: -9, answer: "yes: the broker took a 2-leg market order to open and to close, and reported a fill price for each leg" }), v3 = show({ id: "t1", stage: "refused", done: true, answer: "no: the broker refused the 2-leg market order: <b>mleg</b> market not allowed" });
+  H.ok(v1.d.day.options.length === 4 && v1.d.day.options.filter(o => o.test).length === 1 && v1.d.day.book.count === 5 && v1.d.day.book.optionsOpenUsd === s7.obook.filter(p => !p.test && p.value != null && p.entryValue != null).reduce((a, p) => +(a + (p.value - p.entryValue) * 100).toFixed(2), 0) && !/Option #9/.test(v1.h) && /2 share positions, 3 option positions/.test(v1.h), "option test on the tab: the test position is not listed with the agent's options and is in none of its totals", JSON.stringify(v1.d.day.book));
+  H.ok(/<td>Option test<\/td><td colspan="4">will open one SPY call spread in the next quiet minute and close it 5 minutes later <span[^>]*>— a one-time check of the order path, not the agent's trade; in no record or score/.test(v0.h) && /<td>Option test<\/td><td colspan="4">open since 12:25: long 721C \/ short 725C, paid \$180, at most \$180 at risk; it is closed 5 minutes after it opened/.test(v1.h) && /done 2026-12-11 12:30: yes: the broker took a 2-leg market order to open and to close, and reported a fill price for each leg\. Opened 12:25 for \$180, closed 12:30, result <span[^>]*>−\$9\.00<\/span>/.test(v2.h) && /<span style="color:var\(--orange\)">refused: no: the broker refused the 2-leg market order: &lt;b&gt;mleg&lt;\/b&gt; market not allowed<\/span>/.test(v3.h) && ![v0, v1, v2, v3].some(v => /undefined|NaN|>null</.test(v.all)), "option test on the tab: one row says where the test stands and, when it is done, the broker's answer (escaped)", v2.h.match(/Option test.{0,400}/));
+  A.CFG.OPT_TEST = null;
+  const v4 = show(null);
+  H.ok(v4.d.optTest === null && !/Option test/.test(v4.h), "with no test id set the row is not shown");
   }
   H.done();
 })().catch(e => { console.log("  FAIL  harness error: " + (e.stack || e.message).split("\n").slice(0, 3).join(" | ")); process.exit(1); });
