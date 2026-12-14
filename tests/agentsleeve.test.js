@@ -43,7 +43,7 @@ function world(opts = {}) {
     data: async (p) => {
       w.dataCalls = (w.dataCalls || 0) + 1;
       const syms = decodeURIComponent((p.match(/symbols=([^&]+)/) || [])[1] || "").split(",").filter(Boolean), one = (p.match(/^\/stocks\/([A-Z]+)\//) || [])[1];
-      if (/trades\/latest/.test(p)) { if (w.tradeDown || (w.multiDown && !one)) return { status: 500, body: {} }; if (one) return { status: 200, body: { trade: { p: mkt(one) } } }; const trades = {}; for (const k of syms) trades[k] = { p: mkt(k) }; return { status: 200, body: { trades } }; }
+      if (/trades\/latest/.test(p)) { (w.liveReads || (w.liveReads = [])).push({ at: w.now, syms: one ? [one] : syms }); if (w.tradeDown || (w.multiDown && !one)) return { status: 500, body: {} }; if (one) return { status: 200, body: { trade: { p: mkt(one) } } }; const trades = {}; for (const k of syms) trades[k] = { p: mkt(k) }; return { status: 200, body: { trades } }; }
       if (/adjustment=all/.test(p)) { (w.histPaths || (w.histPaths = [])).push(p); if (w.histDown) return { status: 500, body: {} }; const src = w.histDaily || dailyFor; if (one) return { status: 200, body: { bars: src(one) } }; const hb = {}; for (const k of syms) hb[k] = src(k); return { status: 200, body: { bars: hb } }; }
       if (w.dataDown || (w.multiDown && !one)) return { status: 400, body: { message: "unsupported" } };
       if (one) { w.singleCalls = (w.singleCalls || 0) + 1; return { status: 200, body: { bars: w.noBars && w.noBars[one] ? [] : /timeframe=1Day/.test(p) ? dailyFor(one) : barsFor(one, /timeframe=1Min/.test(p) ? 1 : 5, startMin(p)) } }; }
@@ -73,6 +73,7 @@ function world(opts = {}) {
       if (B.qty === 0 || Math.sign(newQty) === Math.sign(B.qty) && Math.abs(newQty) > Math.abs(B.qty)) B.avg = px;
       B.qty = newQty; if (newQty === 0) B.avg = null;
       const o = { id: "o" + w.posts.length, client_order_id: b.client_order_id, status: "filled", filled_avg_price: String(px), filled_qty: b.qty };
+      if (w.slowFill) { const slow = { id: o.id, client_order_id: o.client_order_id, status: "new", filled_avg_price: null, filled_qty: "0" }; w.orders[o.id] = slow; return { status: 200, body: slow }; }   // filled at the broker, but the fill is not reported while the bot waits
       w.orders[o.id] = o; return { status: 200, body: o };
     },
     model: async (body, timeoutMs) => {
@@ -986,6 +987,42 @@ const S = (w) => w.state._agentSleeve, M = (w) => w.state._agentSleeveMem;
     H.ok(S(w).obook[0].gk && w.modelCalls.find(c => c.packet.time_et === "9:50").packet.portfolio.risk.options.act_like_shares != null, "a reading without greeks keeps the last ones (it does not blank the risk line)");
     H.ok(/RISK\. `portfolio\.risk` is your whole book as one number/.test(A.SYSTEM.decide) && /if \(g\.d != null\) p\.gk = g;/.test(src) && /delta: num\(g\.delta\), gamma: num\(g\.gamma\), theta: num\(g\.theta\), vega: num\(g\.vega\)/.test(H.read("execution.js")), "instructions explain the risk line; the option quote fetch returns the greeks the broker sends");
     A.CFG.FAST_ENABLED = false; A.CFG.MODE = "shadow";
+    }
+
+    // ---------- 25. an entry confirmed late keeps what was decided; held prices are read every 15 s (12/14) ----------
+    {
+    A.CFG.MODE = "live"; A.CFG.FAST_ENABLED = false;
+    const OS = (symbol, target, budget_pct, setup) => ({ symbol, target, budget_pct, setup });
+    w = world({ script: (p) => (p.time_et === "9:40" ? { orders: [OS("QQQM", "long", 40, "breakout")], reason: "tech leads above the range" } : p.time_et === "10:00" ? { orders: [OS("QQQM", "flat", 0, "other")], reason: "done" } : { orders: [], reason: "hold" }) });
+    await w.run(540, 580); w.slowFill = true; await w.run(580, 582); w.slowFill = false;
+    const refQ = w.modelCalls[0].packet.funds.find(f => f.symbol === "QQQM").last;
+    H.ok(!S(w).book.QQQM && S(w).needSync === true && S(w).pend.QQQM.setup === "breakout" && S(w).pend.QQQM.m === 580 && Math.abs(S(w).pend.QQQM.ref - refQ) < 0.006 && w.brokers.QQQM.qty > 0 && w.logs.some(l => /entry order not confirmed/.test(l)) && S(w).log.some(l => /9:40 .*long QQQM \(order not confirmed\)/.test(l)), "an entry the broker fills without reporting it in time: the book stays flat and what was decided is remembered", JSON.stringify([S(w).pend, S(w).book]));
+    await w.run(582, 586);
+    const bq = S(w).book.QQQM;
+    H.ok(bq && bq.qty === w.brokers.QQQM.qty && bq.setup === "breakout" && Math.abs(bq.entryRef - refQ) < 0.006 && bq.entryM === 580 && bq.by === "strong model" && bq.note === "confirmed late" && bq.entryPx === w.brokers.QQQM.avg && Object.keys(S(w).pend).length === 0 && w.posts.length === 1 && w.modelCalls[1].packet.positions[0].setup === "breakout", "when the broker shows it filled, the position keeps its setup, its decision price and time and who opened it (12/14: QQQM came back with none of them), and no second order is sent", JSON.stringify(bq));
+    await w.run(586, 602);
+    const tq = S(w).trades[0];
+    H.ok(tq && tq.sym === "QQQM" && tq.setup === "breakout" && Math.abs(tq.entryRef - refQ) < 0.006 && tq.entryM === 580 && !tq.est && A.dashboard(w.state, w.now).day.trades[0].setup === "breakout", "its closed trade is scored from the decision price like any other");
+    // the order never filled: nothing is remembered, and a position that appears later is a stranger's
+    w = world({ script: (p) => (p.time_et === "9:40" ? { orders: [OS("QQQM", "long", 40, "breakout")], reason: "a" } : { orders: [], reason: "hold" }) });
+    await w.run(540, 580); w.rejectOrders = true; await w.run(580, 582); w.rejectOrders = false; await w.run(582, 586);
+    H.ok(!S(w).book.QQQM && Object.keys(S(w).pend || {}).length === 0 && S(w).needSync === false, "an entry that never filled is forgotten once the broker has been read");
+    w.brokers.QQQM = { qty: 5, avg: 266 }; await w.run(586, 591);
+    H.ok(S(w).book.QQQM && S(w).book.QQQM.setup === null && S(w).book.QQQM.note === "adopted" && S(w).book.QQQM.by === "adopted from the broker", "a position that appears with no entry of its own pending is adopted as before, with no setup");
+    // an entry decided long ago is not matched to a position that shows up now
+    w = world({ script: () => ({ orders: [], reason: "hold" }) });
+    await w.run(540, 581); S(w).pend = { QQQM: { dir: 1, ref: 260, m: 560, by: "strong model", setup: "breakout" } }; S(w).needSync = true; w.brokers.QQQM = { qty: 4, avg: 266 }; await w.run(581, 586);
+    H.ok(S(w).book.QQQM.note === "adopted" && S(w).book.QQQM.setup === null && S(w).book.QQQM.entryRef !== 260, "an entry decided more than 10 minutes ago is not matched to a position that shows up now");
+    S(w).pend = { QQQM: { dir: -1, ref: 260, m: 585, by: "strong model", setup: "breakdown" } }; S(w).needSync = true; w.brokers.DIA = { qty: 3, avg: 490 }; await w.run(586, 591);
+    H.ok(S(w).book.DIA.note === "adopted" && S(w).book.QQQM.setup === null && Object.keys(S(w).pend).length === 0, "a pending entry is matched only to its own symbol and side");
+    // prices of what it holds are read every 15 seconds even with no trigger order or alarm standing
+    w = world({ script: (p) => (p.time_et === "9:40" ? { orders: [OS("IWM", "long", 30, "breakout")], reason: "a" } : { orders: [], reason: "hold" }) });
+    await w.run(540, 581); const r0 = (w.liveReads || []).length; await w.run(581, 584);
+    const reads = (w.liveReads || []).slice(r0), dpos = A.dashboard(w.state, w.now).day.positions[0];
+    H.ok(!(S(w).trig || []).length && !S(w).wake && reads.length >= 5 && reads.length <= 13 && reads.every(r => r.syms.join() === "IWM") && S(w).pxAt.IWM >= w.now - 16000 && dpos.priceAgeSec <= 16 && dpos.heldMin === 4 && S(w).lastPx.IWM > 0, "holding with no trigger order or alarm: the held symbol's last trade is read about every 15 seconds, so the tab's price is seconds old", JSON.stringify([reads.length, dpos.priceAgeSec, dpos.heldMin]));
+    w = world({ script: () => ({ orders: [], reason: "hold" }) }); await w.run(540, 584);
+    H.ok(!(w.liveReads || []).length, "flat with nothing standing: no 15-second reads at all");
+    A.CFG.MODE = "shadow";
     }
 
     // ---------- 24. the history tool (12/13) ----------
