@@ -24,7 +24,9 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
 .pill-red{background:rgba(255,85,85,.15);border:1px solid rgba(255,85,85,.3);color:var(--red)}
 .pill-blue{background:rgba(0,196,255,.15);border:1px solid rgba(0,196,255,.3);color:var(--blue)}
 .pill-orange{background:rgba(255,153,68,.15);border:1px solid rgba(255,153,68,.3);color:var(--orange)}
-.tabs{display:flex;gap:4px;padding:12px 20px 0;border-bottom:1px solid var(--border);background:var(--panel)}
+.tabs{display:flex;gap:4px;padding:12px 20px 0;border-bottom:1px solid var(--border);background:var(--panel);overflow-x:auto;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+.tabs .tab{flex:none;white-space:nowrap}
 .tab{padding:8px 16px;border-radius:6px 6px 0 0;cursor:pointer;font-size:11px;letter-spacing:1px;color:var(--muted);border:1px solid transparent;border-bottom:none;transition:.2s}
 .tab.active{background:var(--bg);color:var(--green);border-color:var(--border)}
 .tab:hover:not(.active){color:var(--text)}
@@ -136,6 +138,130 @@ input[type=text]:focus{border-color:var(--blue)}
 .ms-pill{display:inline-block;font-size:9px;font-weight:700;padding:1px 6px;border-radius:8px;margin-right:4px}
 .ms-pos{background:rgba(0,255,136,.12);color:var(--green)} .ms-neg{background:rgba(255,85,85,.12);color:var(--red)}
 .ms-dim{color:var(--muted)}
+/* ── AGENT TAB (12/15 rework) — its own type and colour scale, scoped to the tab. Green and red mean money made or lost and
+   nothing else; levels, sides and labels are neutral; orange is for things that need a look. ── */
+#tab-agent{--ag-text:#e4eef9;--ag-dim:#93afc8;--ag-line:#17324e;--ag-panel:#0b1a2e;--ag-raise:#132a45;--ag-up:#35d08a;--ag-down:#ff7070;--ag-warn:#ffb454;--ag-info:#62c6ff;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;font-size:14px;line-height:1.45;color:var(--ag-text);font-variant-numeric:tabular-nums;max-width:1160px}
+#tab-agent b{font-weight:650}
+#tab-agent .ag-up{color:var(--ag-up)}
+#tab-agent .ag-down{color:var(--ag-down)}
+#tab-agent .ag-flat{color:var(--ag-text)}
+#tab-agent .ag-dim{color:var(--ag-dim)}
+#tab-agent .ag-warn{color:var(--ag-warn)}
+#tab-agent .ag-sm{font-size:12px}
+#tab-agent .ag-sec{margin-top:26px}
+#tab-agent .ag-h{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:16px;font-weight:650;margin:0 0 8px}
+#tab-agent .ag-h small{font-size:13px;font-weight:400;color:var(--ag-dim)}
+#tab-agent .ag-box{background:var(--ag-panel);border:1px solid var(--ag-line);border-radius:8px}
+#tab-agent .ag-pad{padding:12px 14px}
+#tab-agent .ag-empty{color:var(--ag-dim);padding:14px;font-size:13px}
+#tab-agent .ag-prose{max-width:74ch;white-space:pre-wrap}
+/* status line and things that need a look */
+#tab-agent .ag-status{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;color:var(--ag-dim)}
+#tab-agent .ag-status b{color:var(--ag-text)}
+#tab-agent .ag-dot{width:9px;height:9px;border-radius:50%;background:var(--ag-dim);flex:none}
+#tab-agent .ag-dot.ok{background:var(--ag-up)} #tab-agent .ag-dot.warn{background:var(--ag-warn)} #tab-agent .ag-dot.stop{background:var(--ag-down)}
+#tab-agent .ag-alert{margin-top:10px;border:1px solid var(--ag-warn);border-radius:8px;padding:8px 12px;font-size:13px}
+#tab-agent .ag-alert div{padding:2px 0}
+#tab-agent .ag-alert .stop{color:var(--ag-down)}
+#tab-agent details{margin-top:8px}
+#tab-agent details[open]{margin-bottom:12px}
+#tab-agent details[open]>summary{margin-bottom:6px}
+#tab-agent summary{cursor:pointer;color:var(--ag-info);font-size:13px;list-style-position:inside}
+#tab-agent summary:focus-visible,#tab-agent button:focus-visible{outline:2px solid var(--ag-info);outline-offset:2px;border-radius:4px}
+#tab-agent .ag-kv{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;font-size:13px;margin-top:8px}
+#tab-agent .ag-kv dt{color:var(--ag-dim)}
+#tab-agent .ag-kv dd{margin:0;max-width:78ch}
+/* today */
+#tab-agent .ag-hero{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:22px;align-items:start;margin-top:14px;padding:16px 18px}
+#tab-agent .ag-lab{font-size:13px;color:var(--ag-dim)}
+#tab-agent .ag-big{font-size:44px;font-weight:650;letter-spacing:-.5px;line-height:1.1;margin:2px 0 10px}
+#tab-agent .ag-grid2{display:grid;grid-template-columns:max-content repeat(2,minmax(72px,max-content));gap:3px 22px;font-size:13px}
+#tab-agent .ag-grid2 .h{color:var(--ag-dim);text-align:right}
+#tab-agent .ag-grid2 .n{text-align:right}
+#tab-agent .ag-expo{height:8px;border-radius:4px;background:var(--ag-raise);display:flex;overflow:hidden;margin:8px 0 6px}
+#tab-agent .ag-expo i{display:block;height:100%}
+#tab-agent .ag-expo .l{background:var(--ag-info)} #tab-agent .ag-expo .s{background:#b48cff}
+#tab-agent .ag-key{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;vertical-align:baseline}
+#tab-agent .ag-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));border-top:1px solid var(--ag-line)}
+#tab-agent .ag-stat{padding:10px 18px;border-right:1px solid var(--ag-line)}
+#tab-agent .ag-stat:last-child{border-right:0}
+#tab-agent .ag-stat .v{font-size:18px;font-weight:650}
+#tab-agent .ag-stat .s{font-size:12px;color:var(--ag-dim)}
+/* positions */
+#tab-agent .ag-pos{display:grid;grid-template-columns:minmax(170px,1fr) minmax(240px,1.9fr) minmax(96px,max-content);grid-template-areas:"name track res" "more more more";gap:4px 20px;align-items:center;padding:12px 14px;border-top:1px solid var(--ag-line)}
+#tab-agent .ag-pos:first-child{border-top:0}
+#tab-agent .ag-name{grid-area:name;min-width:0}
+#tab-agent .ag-name .t{font-size:16px;font-weight:650}
+#tab-agent .ag-side{font-weight:400;color:var(--ag-dim)}
+#tab-agent .ag-res{grid-area:res;text-align:right}
+#tab-agent .ag-res .v{font-size:18px;font-weight:650}
+#tab-agent .ag-trk{grid-area:track;min-width:0}
+#tab-agent .ag-more{grid-area:more}
+#tab-agent .ag-more details{margin-top:2px}
+#tab-agent .ag-more summary{color:var(--ag-dim)}
+#tab-agent .ag-rail{position:relative;height:18px}
+#tab-agent .ag-rail::before{content:"";position:absolute;left:0;right:0;top:7px;height:4px;border-radius:2px;background:var(--ag-raise)}
+#tab-agent .ag-fill{position:absolute;top:7px;height:4px;border-radius:2px}
+#tab-agent .ag-fill.ag-up{background:var(--ag-up)} #tab-agent .ag-fill.ag-down{background:var(--ag-down)} #tab-agent .ag-fill.ag-flat{background:var(--ag-dim)}
+#tab-agent .ag-tick{position:absolute;top:2px;width:2px;height:14px;margin-left:-1px;background:var(--ag-dim)}
+#tab-agent .ag-mark{position:absolute;top:3px;width:12px;height:12px;margin-left:-6px;border-radius:50%;border:2px solid var(--ag-panel);box-sizing:border-box}
+#tab-agent .ag-mark.ag-up{background:var(--ag-up)} #tab-agent .ag-mark.ag-down{background:var(--ag-down)} #tab-agent .ag-mark.ag-flat{background:var(--ag-text)}
+#tab-agent .ag-ends{display:flex;justify-content:space-between;gap:10px;font-size:12px;color:var(--ag-dim)}
+#tab-agent .ag-ends b{color:var(--ag-text);font-weight:500}
+#tab-agent .ag-also{font-size:12px;color:var(--ag-dim);margin-top:3px}
+#tab-agent .ag-row{display:flex;justify-content:space-between;gap:14px;padding:8px 14px;border-top:1px solid var(--ag-line);font-size:13px}
+#tab-agent .ag-row:first-child{border-top:0}
+#tab-agent .ag-row .r{text-align:right;color:var(--ag-dim);white-space:nowrap}
+#tab-agent .ag-row.ag-qa{display:block}
+#tab-agent .ag-row.ag-qa span{display:block}
+#tab-agent .ag-row.ag-qa span span{display:inline}
+/* tables */
+#tab-agent table{font-size:13px;font-family:inherit}
+#tab-agent th{font-size:12px;font-weight:500;letter-spacing:0;color:var(--ag-dim);border-bottom:1px solid var(--ag-line);padding:8px 10px;white-space:nowrap}
+#tab-agent td{padding:7px 10px;border-bottom:1px solid var(--ag-line);vertical-align:top}
+#tab-agent tr:last-child td{border-bottom:0}
+#tab-agent tr:hover td{background:none}
+#tab-agent .r{text-align:right;white-space:nowrap}
+#tab-agent .ag-narrow{max-width:780px}
+#tab-agent .ag-scroll{overflow-x:auto}
+#tab-agent .ag-thin td{opacity:.62}
+#tab-agent .ag-chip{display:inline-block;font-size:11px;line-height:1.5;padding:0 7px;border-radius:9px;border:1px solid var(--ag-line);color:var(--ag-dim);white-space:nowrap}
+#tab-agent .ag-chip.stop{border-color:rgba(255,112,112,.5);color:var(--ag-down)}
+#tab-agent .ag-chip.target{border-color:rgba(53,208,138,.5);color:var(--ag-up)}
+#tab-agent .ag-chip.time,#tab-agent .ag-chip.code{border-color:rgba(98,198,255,.45);color:var(--ag-info)}
+#tab-agent .ag-chip.bad{border-color:var(--ag-warn);color:var(--ag-warn)}
+/* segmented controls */
+#tab-agent .ag-seg{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
+#tab-agent .ag-seg button{font:inherit;font-size:12px;padding:4px 10px;border-radius:14px;border:1px solid var(--ag-line);background:none;color:var(--ag-dim);cursor:pointer}
+#tab-agent .ag-seg button[aria-pressed="true"]{background:var(--ag-raise);border-color:var(--ag-info);color:var(--ag-text)}
+/* the coin-flip test */
+#tab-agent .ag-gauge{position:relative;height:44px;margin:6px 6px 0}
+#tab-agent .ag-gauge::before{content:"";position:absolute;left:0;right:0;top:9px;height:6px;border-radius:3px;background:var(--ag-raise)}
+#tab-agent .ag-gauge .pass{position:absolute;top:9px;height:6px;right:0;border-radius:0 3px 3px 0;background:rgba(53,208,138,.35)}
+#tab-agent .ag-gauge .at{position:absolute;top:4px;width:2px;height:16px;margin-left:-1px;background:var(--ag-dim)}
+#tab-agent .ag-gauge .lbl{position:absolute;top:24px;font-size:12px;color:var(--ag-dim);transform:translateX(-50%);white-space:nowrap}
+#tab-agent .ag-gauge .lbl.end{transform:translateX(-100%)}
+#tab-agent .ag-gauge .me{position:absolute;top:3px;width:18px;height:18px;margin-left:-9px;border-radius:50%;background:var(--ag-text);border:3px solid var(--ag-panel);box-sizing:border-box}
+/* decisions */
+#tab-agent .ag-logbox{max-height:420px;overflow-y:auto}
+#tab-agent .ag-ln{display:grid;grid-template-columns:44px minmax(0,1fr);gap:10px;padding:7px 14px;border-top:1px solid var(--ag-line);font-size:13px}
+#tab-agent .ag-ln:first-child{border-top:0}
+#tab-agent .ag-ln .tm{color:var(--ag-dim)}
+#tab-agent .ag-ln .why{color:var(--ag-dim);max-width:86ch}
+#tab-agent .ag-ln .x{font-size:12px;color:var(--ag-dim)}
+#tab-agent .ag-ln.hold .act{font-weight:400;color:var(--ag-dim)}
+#tab-agent .ag-ln.bad .act{color:var(--ag-warn)}
+@media(max-width:700px){
+  #tab-agent.content{padding:12px}
+  #tab-agent .ag-hero{grid-template-columns:1fr;gap:14px;padding:14px}
+  #tab-agent .ag-big{font-size:38px}
+  #tab-agent .ag-pos{grid-template-columns:minmax(0,1fr) max-content;grid-template-areas:"name res" "track track" "more more";gap:8px 12px}
+  #tab-agent .ag-stat{border-right:0;border-bottom:1px solid var(--ag-line);padding:9px 14px}
+  #tab-agent .ag-stat:last-child{border-bottom:0}
+  #tab-agent .ag-wide{display:none}
+  #tab-agent td,#tab-agent th{padding:7px 8px}
+}
 </style>
 </head>
 <body>
@@ -819,21 +945,14 @@ input[type=text]:focus{border-color:var(--blue)}
 <!-- ═══════════════ AGENT TAB (12/11) ═══════════════ -->
 
 <div id="tab-agent" class="content">
-  <div id="ag-head" class="card" style="margin-bottom:12px;padding:12px 16px"><div class="no-data">Loading the agent sleeve…</div></div>
-  <div id="ag-tiles" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;margin-bottom:4px"></div>
-  <div class="section-title">Holding now</div>
+  <div id="ag-head"><div class="ag-empty">Loading the agent sleeve…</div></div>
+  <div id="ag-today"></div>
   <div id="ag-now"></div>
-  <div class="section-title">Its plan for today</div>
-  <div id="ag-plan"></div>
-  <div class="section-title">Today's trades</div>
   <div id="ag-trades"></div>
-  <div class="section-title">Its decisions today — newest first (blue: the fast model; gold: a trigger order; orange: not done)</div>
-  <div id="ag-log" style="max-height:340px;overflow-y:auto"></div>
-  <div class="section-title">Its record by kind of trade — share trades at decision prices</div>
-  <div id="ag-setup" style="overflow-x:auto"></div>
-  <div class="section-title">Day by day</div>
-  <div id="ag-days" style="overflow-x:auto"></div>
-  <div class="section-title">Its notebook and lessons</div>
+  <div id="ag-setup"></div>
+  <div id="ag-log"></div>
+  <div id="ag-plan"></div>
+  <div id="ag-days"></div>
   <div id="ag-notes"></div>
 </div>
 
@@ -3682,6 +3801,11 @@ function switchTab(name) {
 
 // ── AGENT TAB (start) ── 12/11 (Harrison): the agent sleeve's live view. Data: GET /api/agent (agentSleeve.dashboard).
 // Everything the model wrote (reasons, plan, notebook, lessons) is escaped before it reaches the page.
+// 12/15 (Harrison: "I really really need the UI to be easier to read"): rebuilt for reading at a glance. Order of the page:
+// is it running and does anything need a look → today's result → what it holds, each with its exits drawn on one line →
+// what it closed → its record against the coin-flip line → what it decided → plan, days, notebook. Detail opens on demand.
+// What the reader opened or chose is kept here so the 15-second refresh does not undo it.
+const _agUI = { open: {}, split: 'by_setup', log: 'acted', html: {}, last: null, bound: false };
 async function loadAgent() {
   try {
     const r = await fetch('/api/agent');
@@ -3689,151 +3813,258 @@ async function loadAgent() {
     renderAgent(await r.json());
   } catch (e) {
     const h = document.getElementById('ag-head');
-    if (h) h.innerHTML = '<div class="no-data">Could not load the agent sleeve (' + String(e && e.message).replace(/[&<>"]/g, '') + ').</div>';
+    if (h) { h.innerHTML = '<div class="ag-empty">Could not load the agent sleeve (' + String(e && e.message).replace(/[&<>"]/g, '') + ').</div>'; _agUI.html['ag-head'] = null; }
   }
 }
+function agBind() {
+  const root = document.getElementById('tab-agent');
+  if (_agUI.bound || !root || !root.addEventListener) return;
+  _agUI.bound = true;
+  root.addEventListener('click', (e) => { const b = e.target && e.target.closest ? e.target.closest('[data-ag]') : null; if (!b) return;
+    const kv = String(b.getAttribute('data-ag')).split('='); if (kv[0] !== 'split' && kv[0] !== 'log') return;
+    _agUI[kv[0]] = kv[1]; if (_agUI.last) renderAgent(_agUI.last); });
+  root.addEventListener('toggle', (e) => { const t = e.target, k = t && t.getAttribute && t.getAttribute('data-k'); if (k) _agUI.open[k] = !!t.open; }, true);
+}
 function renderAgent(d) {
+  _agUI.last = d; agBind();
   const $ = (id) => document.getElementById(id);
   const esc = (x) => String(x == null ? '' : x).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   const num = (v) => v != null && isFinite(+v);
-  const usd = (v) => !num(v) ? '—' : `<span style="color:${+v > 0 ? 'var(--green)' : +v < 0 ? 'var(--red)' : 'var(--text)'}">${+v >= 0 ? '+' : '−'}$${Math.abs(+v).toFixed(2)}</span>`;
-  const bp = (v) => !num(v) ? '—' : `<span style="color:${+v > 0 ? 'var(--green)' : +v < 0 ? 'var(--red)' : 'var(--text)'}">${+v >= 0 ? '+' : '−'}${Math.abs(+v).toFixed(1)} bp</span>`;
+  const cls = (v) => +v > 0 ? 'ag-up' : +v < 0 ? 'ag-down' : 'ag-flat';
+  const money = (v, dec) => Math.abs(+v).toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+  const usd = (v) => !num(v) ? '—' : `<span class="${cls(v)}">${+v > 0 ? '+' : +v < 0 ? '−' : ''}$${money(v, 2)}</span>`;
+  const bp = (v) => !num(v) ? '—' : `<span class="${cls(v)}">${+v > 0 ? '+' : +v < 0 ? '−' : ''}${Math.abs(+v).toFixed(1)} bp</span>`;
+  const dayName = (x) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(x || '')); return m ? `${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][+m[2] - 1]} ${+m[3]}` : esc(x); };
+  const lvl = (v) => !num(v) ? '' : `${+v >= 0 ? '+' : '−'}${Math.abs(+v).toFixed(0)} bp`;          // where a level sits, not a result: no colour
   const px = (v) => !num(v) ? '—' : '$' + (+v).toFixed(2);
-  const pill = (cls, t) => `<span class="status-pill ${cls}" style="display:inline-block;margin:0 6px 4px 0">${esc(t)}</span>`;
-  const none = (t) => `<div class="no-data">${esc(t)}</div>`;
-  const set = (id, html) => { const el = $(id); if (el) el.innerHTML = html; };
-  const day = d.day, T = d.trades || {}, M = d.models || {}, R = d.record || {}, S = d.spend || {};
-  const live = day && day.isToday;
+  const d0 = (v) => '$' + money(Math.round(Math.abs(+v)), 0);                                       // whole dollars, no sign: the words say which way
+  const words = (x) => esc(String(x == null ? '' : x).replace(/_/g, ' '));
+  const cap = (x) => { const t = String(x == null ? '' : x); return t.charAt(0).toUpperCase() + t.slice(1); };
+  const pl = (n, one, many) => `${esc(n)} ${+n === 1 ? one : (many || one + 's')}`;
+  const set = (id, html) => { const el = $(id); if (el && _agUI.html[id] !== html) { el.innerHTML = html; _agUI.html[id] = html; } };
+  const sec = (title, aside, body) => `<div class="ag-sec"><div class="ag-h"><span>${title}</span>${aside ? `<small>${aside}</small>` : ''}</div>${body}</div>`;
+  const box = (body, extra) => `<div class="ag-box${extra ? ' ' + extra : ''}">${body}</div>`;
+  const none = (t) => box(`<div class="ag-empty">${esc(t)}</div>`);
+  const det = (key, summary, body, defOpen) => `<details data-k="${esc(key)}"${(_agUI.open[key] != null ? _agUI.open[key] : !!defOpen) ? ' open' : ''}><summary>${summary}</summary>${body}</details>`;
+  const chip = (kind, text) => `<span class="ag-chip${kind ? ' ' + kind : ''}">${esc(text)}</span>`;
+  const day = d.day, T = d.trades || {}, M = d.models || {}, R = d.record || {}, S = d.spend || {}, B = d.bySetup || {};
+  const live = !!(day && day.isToday), bk = (day && day.book) || {};
+  const ps = live ? (day.positions || []) : [], os = live ? (day.options || []).filter(o => !o.test) : [], tg = live ? (day.triggers || []) : [];
+  const etTime = (ms) => new Date(ms).toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' }) + ' ET';
+  const steps = !live ? [] : (day.steps && day.steps.length) ? day.steps : (day.decisions || []).map(l => ({ at: (/^(\d{1,2}:\d{2})/.exec(l) || ['', ''])[1], who: 'strong model', act: String(l).replace(/^\d{1,2}:\d{2} /, ''), why: '', woke: null, trig: null, wake: null, err: null }));
+  const nBad = steps.filter(r => !!r.err || /no decision|not done|not opened|not confirmed|missed|no call/.test(r.act || '')).length;
 
-  // what it is, and whether it is running
-  let st = pill(d.mode === 'live' ? 'pill-green' : 'pill-blue', d.mode === 'live' ? 'LIVE (paper orders)' : 'SHADOW (no orders)');
-  if (!d.enabled) st = pill('pill-red', 'SWITCHED OFF');
-  else if (!day || !live) st += pill('pill-blue', 'no session yet today');
-  else if (day.skip) st += pill('pill-orange', 'not running today: ' + day.skip);
-  else if (day.halt) st += pill('pill-red', 'stopped: ' + day.halt);
-  else if (day.final) st += pill('pill-blue', 'day finished');
-  else st += pill('pill-green', 'running');
-  if (live && day.thrift) st += pill('pill-orange', "today's budget share used: cheaper model");
-  if (live && day.fallback) st += pill('pill-orange', 'decision model refused: using ' + (M.fallback || 'the fallback'));
-  if (live && day.fast && day.fast.off) st += pill('pill-orange', 'fast model off today: ' + day.fast.off);
-  set('ag-head', `<div style="font-size:11px;font-weight:700;letter-spacing:1px;color:var(--blue);margin-bottom:6px">AGENT SLEEVE — A MODEL DECIDES, CODE SIZES AND ENFORCES THE LIMITS</div>
-    <div style="margin-bottom:8px">${st}</div>
-    <div style="font-size:12px;color:var(--text);line-height:1.6">
-      <b>Shares:</b> one position per fund or stock, several at once, long or short, in the funds ${(T.funds || []).map(esc).join(', ')}${(T.stocks || []).length ? ` and the stocks ${T.stocks.map(esc).join(', ')}` : ''}. Together they share ${Math.round((T.sharePct || 0) * 100)}% of the account${T.ordersPerDay ? `; at most ${esc(T.ordersPerDay)} orders a day` : ''}.${(() => { const c = Object.keys(T.stocksClosedToday || {}); return !c.length ? '' : c.length === (T.stocks || []).length ? ' <span style="color:var(--muted)">No stock is open to it yet today: ' + esc(T.stocksClosedToday[c[0]]) + '.</span>' : ' <span style="color:var(--muted)">Closed to it today (the stocks-in-play sleeve has them): ' + c.map(esc).join(', ') + '.</span>'; })()}
-      ${(T.optionsOn || []).length ? `<b>Options:</b> up to ${esc(T.optionPositions || 1)} positions at once on ${T.optionsOn.map(esc).join(' or ')} — single calls and puts, debit and credit spreads, iron condors, straddles and strangles; one contract or one spread each. It sells an option only together with one it buys as cover${num(T.optionMaxLossUsd) ? `, and no position can lose more than $${esc((+T.optionMaxLossUsd).toLocaleString('en-US'))}` : ''}${T.optionEntriesPerDay ? `; at most ${esc(T.optionEntriesPerDay)} entries a day` : ''}; all closed by 3:45 pm ET.` : ''}
-      Decides every 5 minutes on <b>${esc(M.decide)}</b> (${esc(M.effort)} effort)${M.fast ? `; <b>${esc(M.fast)}</b> can act every minute in between, following its guidance` : ''}; its trigger orders fire from code within about 15 seconds. The plan and the review come from <b>${esc(M.plan)}</b>${d.desk && d.desk.historyQuestions ? `, which may first put up to ${esc(d.desk.historyQuestions)} questions to two years of daily history` : ''}.
-      ${d.desk && (d.desk.watch || []).length ? `<br><b>Shown, not traded:</b> ${d.desk.watch.map(esc).join(', ')}. It labels every entry with a setup, may add to or trim a position, and names trades it passed on; code measures each trade's best and worst point and what the price did after the exit.` : ''}
-    </div>`);
+  // ───── is it running, and does anything need a look ─────
+  const flatTrig = (p) => tg.filter(g => g.trade === p.symbol && g.action === 'flat');
+  const hasExit = (p) => num(p.stop) || num(p.target) || !!p.untilET || flatTrig(p).length > 0;
+  const look = [];
+  let dot = 'idle', state = 'no session yet today';
+  if (!d.enabled) { dot = 'stop'; state = 'switched off'; }
+  else if (!live) { state = day ? `no session yet today (last session ${esc(day.day)})` : 'no session yet today'; }
+  else if (day.halt) { dot = 'stop'; state = 'stopped'; look.push(`<div class="stop">Stopped for the day: ${esc(day.halt)}</div>`); }
+  else if (day.skip) { dot = 'warn'; state = 'not running today'; look.push(`<div>Not running today: ${esc(day.skip)}</div>`); }
+  else if (day.final) { state = 'day finished'; }
+  else { dot = 'ok'; state = 'running'; }
+  if (live) {
+    if (day.thrift) look.push(`<div>Today's share of the model budget is used: decisions are on the cheaper model for the rest of the day.</div>`);
+    if (day.fallback) look.push(`<div>The decision model was refused: using ${esc(M.fallback || 'the fallback')}.</div>`);
+    if (day.fast && day.fast.off) look.push(`<div>The fast model is off today: ${esc(day.fast.off)}</div>`);
+    if (day.cacheOff) look.push(`<div>Prompt caching is off (${esc(day.cacheOff)}); decisions cost more until the next restart.</div>`);
+    const bare = ps.filter(p => !hasExit(p)).map(p => esc(p.symbol));
+    if (bare.length) look.push(`<div>No exit is set for ${bare.join(', ')}. ${bare.length === 1 ? 'It is' : 'They are'} closed by the next decision that says so, or at 15:55.</div>`);
+    ps.filter(p => num(p.priceAgeSec) && +p.priceAgeSec > 180).forEach(p => look.push(`<div>The price for ${esc(p.symbol)} is ${Math.round(+p.priceAgeSec / 60)} minutes old.</div>`));
+    os.filter(o => o.broken).forEach(o => look.push(`<div class="stop">Option position ${esc(o.underlying)} ${words(o.structure)}: a leg is missing at the broker.</div>`));
+    os.filter(o => o.stale).forEach(o => look.push(`<div>Option position ${esc(o.underlying)} ${words(o.structure)} was carried from an earlier day.</div>`));
+    if (nBad) look.push(`<div>${pl(nBad, 'line')} in today's decisions ${nBad === 1 ? 'was' : 'were'} not carried out or got no answer. <button class="ag-chip bad" data-ag="log=bad" style="cursor:pointer;background:none;font:inherit;font-size:11px">show</button></div>`);
+  }
+  const closedStocks = Object.keys(T.stocksClosedToday || {});
+  const how = `<dl class="ag-kv">
+      <dt>Shares</dt><dd>One position per fund or stock, several at once, long or short. Funds: ${(T.funds || []).map(esc).join(', ')}.${(T.stocks || []).length ? ` Stocks: ${T.stocks.map(esc).join(', ')}.` : ''} Together they share ${Math.round((T.sharePct || 0) * 100)}% of the account${T.ordersPerDay ? `; at most ${esc(T.ordersPerDay)} orders a day` : ''}.${!closedStocks.length ? '' : closedStocks.length === (T.stocks || []).length ? ` No stock is open to it yet today: ${esc(T.stocksClosedToday[closedStocks[0]])}.` : ` Closed to it today (the stocks-in-play sleeve has them): ${closedStocks.map(esc).join(', ')}.`}</dd>
+      ${(T.optionsOn || []).length ? `<dt>Options</dt><dd>Up to ${esc(T.optionPositions || 1)} positions at once on ${T.optionsOn.map(esc).join(' or ')}: single calls and puts, debit and credit spreads, iron condors, straddles and strangles; one contract or one spread each. It sells an option only together with one it buys as cover${num(T.optionMaxLossUsd) ? `, and no position can lose more than ${d0(T.optionMaxLossUsd)}` : ''}${T.optionEntriesPerDay ? `; at most ${esc(T.optionEntriesPerDay)} entries a day` : ''}. All closed by 3:45 pm ET.</dd>` : ''}
+      <dt>Who decides</dt><dd><b>${esc(M.decide)}</b> (${esc(M.effort)} effort) every 5 minutes${M.fast ? `; <b>${esc(M.fast)}</b> can act every minute in between, following its guidance` : ''}. Its trigger orders and attached exits fire from code within about 15 seconds. The plan and the review come from <b>${esc(M.plan)}</b>${d.desk && d.desk.historyQuestions ? `, which may first put up to ${esc(d.desk.historyQuestions)} questions to two years of daily history` : ''}.</dd>
+      ${d.desk && (d.desk.watch || []).length ? `<dt>Shown, not traded</dt><dd>${d.desk.watch.map(esc).join(', ')}.</dd>` : ''}
+      <dt>Measured</dt><dd>It labels every entry with a setup and a chance of winning, may add to or trim a position, and names trades it passed on. Code measures each trade's best and worst point and what the price did after the exit.</dd>
+    </dl>`;
+  set('ag-head', `<div class="ag-status"><span class="ag-dot ${dot}"></span><b>Agent sleeve</b><span>${d.mode === 'live' ? 'Live, paper orders' : 'Shadow, no orders'}</span><span>${cap(state)}</span>${live && day.lastDecisionAt ? `<span>Last decision ${esc(etTime(day.lastDecisionAt))}</span>` : ''}</div>
+    ${look.length ? `<div class="ag-alert">${look.join('')}</div>` : ''}
+    ${det('how', 'What it may trade and how it decides', how, false)}`);
 
-  // tiles
-  const tile = (label, big, sub) => `<div class="card" style="padding:12px 14px"><div style="font-size:10px;color:var(--muted);letter-spacing:1px;text-transform:uppercase;margin-bottom:6px">${esc(label)}</div><div class="metric-sm">${big}</div><div style="font-size:11px;color:var(--muted);margin-top:5px;line-height:1.5">${sub}</div></div>`;
-  const todayPnl = live ? (day.sharePnl || 0) + (day.optionPnl || 0) : null;
-  const twin = R.twinPct == null || R.shareTrades < 10 ? null : Math.round(R.twinPct * 100);
-  set('ag-tiles',
-    tile('Closed today', live ? usd(todayPnl) : '—', live ? `shares ${usd(day.sharePnl)} (${bp(day.shareBp)}) · options ${usd(day.optionPnl)}` : 'no session yet today') +
-    tile('Closed, all days', usd((R.sharePnl || 0) + (R.optionPnlAll || 0)), `shares ${usd(R.sharePnl)} · options ${usd(R.optionPnlAll)}`) +
-    tile('Share trades', `${esc(R.shareTrades || 0)} <span style="font-size:11px;color:var(--muted)">of ${esc(R.judgedAt)}</span>`, R.shareTrades ? `${bp(R.meanBp)} a trade at decision prices; ${bp(R.netMeanBp)} after ${esc(R.costBp)} bp cost; ${num(R.winRate) ? Math.round(R.winRate * 100) + '% won' : ''}` : 'no closed share trade yet') +
-    tile('Against coin-flip twins', twin == null ? '—' : `ahead of ${twin}%`, twin == null ? `shown from 10 trades; it must be ahead of ${Math.round((R.passPct || 0) * 100)}% at ${esc(R.judgedAt)} trades` : `needs ${Math.round((R.passPct || 0) * 100)}% at ${esc(R.judgedAt)} trades. No skill sits near 50%.`) +
-    tile('Option trades', `${esc(R.optionTrades || 0)}`, R.optionTrades ? `${usd(R.optionPnl)} · ${esc(R.optionWon)} won · no pass line yet` : 'none closed yet · no pass line yet') +
-    tile('Model spend', `$${(+S.usd || 0).toFixed(2)} <span style="font-size:11px;color:var(--muted)">of $${esc(S.cap)} this month</span>`, live ? `today $${(+day.usd || 0).toFixed(2)}${num(day.allow) ? ` of a $${(+day.allow).toFixed(2)} share` : ''} · ${esc(day.calls)} calls` : `${esc(S.calls || 0)} calls this month`));
-
-  // holding now
-  if (!live) set('ag-now', none(day ? `Last session: ${day.day}.` : 'No session recorded yet.'));
+  // ───── today ─────
+  if (!live) set('ag-today', '');
   else {
-    const rows = [], asOf = day.lastDecisionAt ? new Date(day.lastDecisionAt).toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' }) + ' ET' : null;
-    const ps = day.positions || [], os = (day.options || []).filter(o => !o.test), a = day.alarm, tg = day.triggers || [], ot = d.optTest;
-    const d0 = (v) => '$' + Math.abs(+v).toFixed(0);   // whole dollars, no sign: the words say which way
-    // ---- what it holds now: one line of totals, then one card per share position with its exits and the reason it was opened
-    const bk = day.book || {}, d0c = (v) => '$' + Math.round(Math.abs(+v)).toLocaleString('en-US'), age = (sec) => !num(sec) ? '' : +sec < 90 ? `${Math.round(+sec)} s ago` : `${Math.round(+sec / 60)} min ago`;
-    const held = (m) => !num(m) ? '' : +m < 60 ? `${Math.round(+m)} min` : `${Math.floor(+m / 60)} h ${Math.round(+m % 60)} min`;
-    const lbl = (x) => `<div style="font-size:9px;letter-spacing:1px;color:var(--muted)">${x}</div>`;
-    const mine = (p) => tg.filter(g => g.trade === p.symbol && (g.action === 'flat' || g.action === 'trim' || g.action === 'add'));
-    const shown = new Set();
-    const exitLine = (p, g) => { shown.add(g);
-      const same = g.watch === p.symbol, at = +g.price, ref = +p.entryDecision, dirn = p.side === 'long' ? 1 : -1;
-      const res = same && ref > 0 ? dirn * (at / ref - 1) * 1e4 : null, kind = g.action === 'add' ? 'Add' : g.action === 'trim' ? `Trim ${num(g.pct) ? esc(g.pct) + '%' : ''}` : res == null ? 'Exit' : res < 0 ? 'Stop' : 'Target';
-      const away = num(g.watchLast) && +g.watchLast > 0 ? (at / +g.watchLast - 1) * 100 : null;
-      return `<div style="margin-top:2px"><b style="color:${kind === 'Stop' ? 'var(--red)' : kind === 'Target' ? 'var(--green)' : 'var(--text)'}">${kind}</b> if ${esc(g.watch)} trades at or ${g.when === 'above' ? 'above' : 'below'} ${px(g.price)}${away != null ? ` <span style="color:var(--muted)">— ${Math.abs(away).toFixed(2)}% ${away >= 0 ? 'above' : 'below'} ${esc(g.watch)} now (${px(g.watchLast)})</span>` : ''}${res != null && g.action !== 'add' ? ` <span style="color:var(--muted)">· closes at about</span> ${bp(res)}` : ''}</div>`; };
-    // the exits attached to the position itself (set at entry, checked by code every 15 seconds)
-    const ownExit = (p) => { const dirn = p.side === 'long' ? 1 : -1, ref = +p.entryDecision, lastP = +p.lastPrice, one = (label, col, level) => { const res = ref > 0 ? dirn * (+level / ref - 1) * 1e4 : null, away = lastP > 0 ? (+level / lastP - 1) * 100 : null;
-        return `<div style="margin-top:2px"><b style="color:${col}">${label}</b> at ${px(level)}${away != null ? ` <span style="color:var(--muted)">— ${Math.abs(away).toFixed(2)}% ${away >= 0 ? 'above' : 'below'} now</span>` : ''}${res != null ? ` <span style="color:var(--muted)">· closes at about</span> ${bp(res)}` : ''} <span style="color:var(--muted);font-size:10px">attached</span></div>`; };
-      return (num(p.stop) ? one('Stop', 'var(--red)', p.stop) + (p.stopMoves ? `<div style="color:var(--muted);font-size:10px">the stop has been moved ${esc(p.stopMoves)} time${+p.stopMoves === 1 ? '' : 's'}</div>` : '') : '') + (num(p.target) ? one('Target', 'var(--green)', p.target) : '') + (p.untilET ? `<div style="margin-top:2px"><b>Time limit</b> ${esc(p.untilET)}${num(p.minutesLeft) ? ` <span style="color:var(--muted)">— ${esc(p.minutesLeft)} min left</span>` : ''} <span style="color:var(--muted);font-size:10px">attached</span></div>` : ''); };
-    const card = (p) => { const ex = mine(p), hasExit = ex.some(g => g.action === 'flat'), col = !num(p.openUsd) || +p.openUsd === 0 ? 'var(--border)' : +p.openUsd > 0 ? 'var(--green)' : 'var(--red)';
-      return `<div class="card ag-pos" style="padding:10px 12px;border-left:3px solid ${col}">
-        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap"><div style="font-size:15px"><b>${esc(p.side.toUpperCase())} ${esc(p.shares)} ${esc(p.symbol)}</b></div><div style="font-size:15px;font-weight:700">${usd(p.openUsd)} <span style="font-size:11px;font-weight:400">${bp(num(p.fillBp) ? p.fillBp : p.openBp)}</span></div></div>
-        <div style="margin-top:4px">in at ${px(p.entryFill)}${num(p.entryDecision) && +p.entryDecision !== +p.entryFill ? ` <span style="color:var(--muted)">(decided at ${px(p.entryDecision)})</span>` : ''} → now <b>${px(p.lastPrice)}</b>${num(p.priceAgeSec) ? ` <span style="color:${+p.priceAgeSec > 180 ? 'var(--orange)' : 'var(--muted)'};font-size:10px">read ${age(p.priceAgeSec)}</span>` : ''}</div>
-        <div style="color:var(--muted);margin-top:2px">${d0c(p.valueUsd)}${num(p.budgetPct) ? ` · ${esc(p.budgetPct)}% of its budget` : ''} · since ${esc(p.since || '—')}${num(p.heldMin) ? ` (${held(p.heldMin)})` : ''}${p.setup ? ` · ${esc(String(p.setup).replace(/_/g, ' '))}` : ''}${p.adds ? ` · added to ${esc(p.adds)}×` : ''}${p.by ? ` · opened by ${esc(p.by)}` : ''}</div>
-        <div style="color:var(--muted);font-size:10px;margin-top:2px">scored from the decision price: ${bp(p.openBp)}${num(p.bestBp) && num(p.worstBp) ? ` · best ${bp(p.bestBp)} · worst ${bp(p.worstBp)} since entry` : ''}${num(p.confidence) ? ` · it said ${esc(p.confidence)}% to win` : ''}</div>
-        <div style="margin-top:6px;padding-top:6px;border-top:1px solid var(--border)">${ownExit(p)}${ex.length ? ex.map(g => exitLine(p, g)).join('') : ''}${hasExit || num(p.stop) || num(p.target) || p.untilET ? '' : `<div style="color:var(--orange)">No exit is set for this position; it is closed by the next decision that says so, or at 15:55.</div>`}</div>
-        ${p.why ? `<div style="margin-top:6px;padding-top:6px;border-top:1px solid var(--border);font-size:11px"><span style="color:var(--muted)">Why:</span> ${esc(p.why)}</div>` : ''}
-      </div>`; };
-    const cards = ps.map(card).join('');
-    const strip = `<div class="card" style="padding:10px 12px;margin-bottom:8px"><div style="display:flex;flex-wrap:wrap;gap:22px;align-items:flex-end">
-        <div>${lbl('OPEN RESULT')}<div style="font-size:20px;font-weight:700">${bk.count ? usd(bk.openUsd) : '<span style="color:var(--muted)">flat</span>'}</div></div>
-        <div>${lbl('HOLDING')}<div>${ps.length} share position${ps.length === 1 ? '' : 's'}${os.length ? `, ${os.length} option position${os.length === 1 ? '' : 's'}` : ''}</div></div>
-        ${ps.length ? `<div>${lbl('LONG / SHORT')}<div>${d0c(bk.longUsd || 0)} / ${d0c(bk.shortUsd || 0)}</div></div>` : ''}
-        ${num(bk.budgetUsd) ? `<div>${lbl('BUDGET IN USE')}<div>${num(day.budgetUsedPct) ? esc(day.budgetUsedPct) + '% of ' : ''}${d0c(bk.budgetUsd)}</div></div>` : ''}
-        <div>${lbl('CLOSED TODAY')}<div>${usd(bk.closedUsd)}</div></div>
-      </div></div>`;
-    if (!ps.length) rows.push(`<tr><td>Shares</td><td colspan="4" style="color:var(--muted)">flat</td></tr>`);
-    // paidUsd / valueUsd are signed: + money paid (an option or debit spread), - a credit received (a credit spread or condor)
-    os.forEach(o => rows.push(`<tr><td>Option #${esc(o.id)}</td><td><b>${esc(o.underlying)} ${esc(String(o.structure).toUpperCase())}</b> <span style="color:var(--muted)">${esc(o.legs)}</span>${o.shadow ? ' (shadow)' : ''}${o.stale ? ' <span style="color:var(--red)">carried from an earlier day</span>' : ''}${o.broken ? ' <span style="color:var(--red)">a leg is missing at the broker</span>' : ''}</td><td>since ${esc(o.since || '—')}${o.expiry ? '; expires ' + esc(o.expiry) : ''}</td><td>${num(o.paidUsd) ? (+o.paidUsd >= 0 ? 'paid ' : 'received ') + d0(o.paidUsd) : 'price not known'}${num(o.valueUsd) ? (+o.valueUsd >= 0 ? '; worth ' + d0(o.valueUsd) + ' now' : '; ' + d0(o.valueUsd) + ' to close now') : ''}${num(o.maxLossUsd) ? '; can lose ' + d0(o.maxLossUsd) + ' at most' : ''}</td><td>${num(o.openUsd) ? usd(o.openUsd) : '—'}</td></tr>`));
-    if (!os.length) rows.push(`<tr><td>Options</td><td colspan="4" style="color:var(--muted)">none</td></tr>`);
-    if (ot) { const bad = ['refused', 'not filled', 'not set up', 'lost'].includes(ot.stage);
-      const txt = ot.stage === 'waiting' ? `will open one SPY call spread in the next quiet minute${num(ot.tries) && +ot.tries > 0 ? ` (nothing sent yet after ${esc(ot.tries)} tr${+ot.tries === 1 ? 'y' : 'ies'}: ${esc(ot.setup_note || '')})` : ''} and close it 5 minutes later`
-        : ot.stage === 'pending' ? `order accepted at ${esc(ot.day || '')}, not filled yet; watching the broker`
-        : ot.stage === 'opened' ? `open since ${esc(ot.opened_at)}: ${esc(ot.legs)}, paid ${d0(ot.paid_usd)}${ot.open_price_estimated ? ' (estimated)' : ''}, at most ${d0(ot.max_loss_usd)} at risk${ot.close_error ? ` — <span style="color:var(--orange)">closing order not confirmed (try ${esc(ot.close_tries)}): ${esc(ot.close_error)}</span>` : '; it is closed 5 minutes after it opened'}`
-        : ot.stage === 'closed' ? `done ${esc(ot.finished || '')}: ${esc(ot.answer || '')}. Opened ${esc(ot.opened_at)} for ${d0(ot.paid_usd)}, closed ${esc(ot.closed_at)}, result ${num(ot.pnl_usd) ? usd(ot.pnl_usd) : 'unknown'}`
-        : `<span style="color:var(--orange)">${esc(ot.stage)}: ${esc(ot.answer || '')}</span>`;
-      rows.push(`<tr><td>Option test</td><td colspan="4"${bad ? '' : ''}>${txt} <span style="color:var(--muted)">— a one-time check of the order path, not the agent's trade; in no record or score</span></td></tr>`); }
-    if (day.risk) rows.push(`<tr><td>Risk</td><td colspan="4">a 1% move in SPY is worth about <b>${day.risk.spy1pctUsd < 0 ? '−' : '+'}${d0(day.risk.spy1pctUsd)}</b> to the whole book (it acts like ${day.risk.spyEquivalentUsd < 0 ? 'short ' : 'long '}${d0(day.risk.spyEquivalentUsd)} of SPY; ${d0(day.risk.grossSharesUsd)} of shares held)${num(day.risk.optionsLikeShares) ? `; the options act like ${esc(day.risk.optionsLikeShares)} shares` : ''}${num(day.risk.decayUsdPerDay) ? ` and ${+day.risk.decayUsdPerDay < 0 ? 'lose' : 'earn'} about ${d0(day.risk.decayUsdPerDay)} a day to time` : ''}</td></tr>`);
-    tg.filter(g => !shown.has(g)).forEach(g => rows.push(`<tr><td>Waiting order</td><td colspan="4">if ${esc(g.watch)} trades at or ${g.when === 'above' ? 'above' : 'below'} ${px(g.price)}${num(g.watchLast) && +g.watchLast > 0 ? ` <span style="color:var(--muted)">(${Math.abs((+g.price / +g.watchLast - 1) * 100).toFixed(2)}% ${+g.price >= +g.watchLast ? 'above' : 'below'} now)</span>` : ''}, go <b>${esc(g.action)} ${esc(g.trade)}</b>${num(g.pct) ? ` with ${esc(g.pct)}% of its budget` : ''} — from code, no model call</td></tr>`));
-    (day.optionTriggers || []).forEach(o => rows.push(`<tr><td>Waiting order</td><td colspan="4">if ${esc(o.watch)} trades at or ${o.when === 'above' ? 'above' : 'below'} ${px(o.price)}${num(o.watchLast) && +o.watchLast > 0 ? ` <span style="color:var(--muted)">(${Math.abs((+o.price / +o.watchLast - 1) * 100).toFixed(2)}% ${+o.price >= +o.watchLast ? 'above' : 'below'} now)</span>` : ''}, open a <b>${esc(o.structure)}</b> on ${esc(o.underlying)} (${esc(o.expiry)} expiry, ${esc(o.width)}) — from code, no model call</td></tr>`));
-    (day.namedNotTaken || []).forEach(n => rows.push(`<tr><td>Named, not taken</td><td colspan="4">${esc(n.side)} ${esc(n.symbol)}: named ${esc(n.times_named)} time${+n.times_named === 1 ? '' : 's'} since ${esc(n.first_named)}${num(n.since_first_named_bp) ? `; it has gone ${bp(n.since_first_named_bp)} that way since` : ''}${n.note ? ` <span style="color:var(--orange)">— ${esc(n.note)}</span>` : ''}</td></tr>`));
-    if (!tg.length) rows.push(`<tr><td>Trigger orders</td><td colspan="4" style="color:var(--muted)">none standing</td></tr>`);
-    else if (shown.size) rows.push(`<tr><td>Trigger orders</td><td colspan="4" style="color:var(--muted)">${shown.size} of ${tg.length} are exits or adds for a position above</td></tr>`);
-    rows.push(a ? `<tr><td>Alarm</td><td colspan="4">wakes early if ${esc(a.symbol)} trades ${[a.above ? 'at or above ' + px(a.above) : '', a.below ? 'at or below ' + px(a.below) : ''].filter(Boolean).join(' or ')}</td></tr>`
-                : `<tr><td>Alarm</td><td colspan="4" style="color:var(--muted)">none set</td></tr>`);
-    set('ag-now', `${strip}${cards ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:8px;margin-bottom:8px">${cards}</div>` : ''}<div class="card" style="padding:6px 10px"><table>${rows.join('')}</table></div>
-      <div style="font-size:10px;color:var(--muted);margin-top:4px">While it holds anything, its prices are read about every 15 seconds and each position says how old its price is; this page refreshes every 15 seconds. Option values are from its last decision${asOf ? ' (' + esc(asOf) + ')' : ''}.${num(day.budgetUsedPct) ? ` ${esc(day.budgetUsedPct)}% of its budget is in use.` : ''} Today: ${esc(day.orders)} share order${day.orders === 1 ? '' : 's'}${T.ordersPerDay ? ' of ' + esc(T.ordersPerDay) : ''}, ${esc(day.optionEntries)} option entr${day.optionEntries === 1 ? 'y' : 'ies'}, ${esc((day.fast || {}).acts || 0)} action${((day.fast || {}).acts || 0) === 1 ? '' : 's'} by the fast model (${esc((day.fast || {}).calls || 0)} calls), ${esc(day.triggersFired || 0)} trigger order${(day.triggersFired || 0) === 1 ? '' : 's'} fired, ${esc(day.wakes)} of ${esc(T.wakesPerDay)} early wakes.</div>
-      ${day.guidance ? `<div class="card" style="padding:8px 12px;margin-top:6px;font-size:12px;line-height:1.5"><span style="color:var(--muted);font-size:10px;letter-spacing:1px">ITS STANDING GUIDANCE TO THE FAST MODEL</span><br>${esc(day.guidance)}</div>` : ''}`);
+    const total = (bk.openUsd || 0) + (bk.closedUsd || 0), used = num(day.budgetUsedPct) ? +day.budgetUsedPct : null, bud = +bk.budgetUsd || 0;
+    const lw = bud > 0 ? Math.min(100, (bk.longUsd || 0) / bud * 100) : 0, sw = bud > 0 ? Math.min(100 - lw, (bk.shortUsd || 0) / bud * 100) : 0, rk = day.risk;
+    const twin = R.twinPct == null || R.shareTrades < 10 ? null : Math.round(R.twinPct * 100);
+    set('ag-today', box(`<div class="ag-hero">
+        <div><div class="ag-lab">Today, open and closed</div><div class="ag-big">${usd(total)}</div>
+          <div class="ag-grid2"><span></span><span class="h">Open</span><span class="h">Closed</span>
+            <span class="ag-dim">Shares</span><span class="n">${ps.length ? usd(bk.sharesOpenUsd) : '<span class="ag-dim">flat</span>'}</span><span class="n">${usd(day.sharePnl)}</span>
+            <span class="ag-dim">Options</span><span class="n">${os.length ? usd(bk.optionsOpenUsd) : '<span class="ag-dim">none</span>'}</span><span class="n">${usd(day.optionPnl)}</span></div></div>
+        <div><div class="ag-lab">Share budget in use</div>
+          <div><b>${used != null ? esc(used) + '%' : '—'}</b>${bud ? ` of ${d0(bud)}` : ''}</div>
+          <div class="ag-expo"><i class="l" style="width:${lw.toFixed(1)}%"></i><i class="s" style="width:${sw.toFixed(1)}%"></i></div>
+          <div class="ag-sm ag-dim"><span class="ag-key" style="background:var(--ag-info)"></span>Long ${d0(bk.longUsd || 0)} &nbsp; <span class="ag-key" style="background:#b48cff"></span>Short ${d0(bk.shortUsd || 0)}</div>
+          ${rk ? `<div class="ag-sm" style="margin-top:8px">If SPY moves 1%, the whole book moves about <b>${rk.spy1pctUsd < 0 ? '−' : '+'}${d0(rk.spy1pctUsd)}</b> <span class="ag-dim">(it acts like ${rk.spyEquivalentUsd < 0 ? 'short' : 'long'} ${d0(rk.spyEquivalentUsd)} of SPY${num(rk.optionsLikeShares) ? `; the options act like ${esc(rk.optionsLikeShares)} shares${num(rk.decayUsdPerDay) && +rk.decayUsdPerDay !== 0 ? ` and ${+rk.decayUsdPerDay < 0 ? 'lose' : 'earn'} about ${d0(rk.decayUsdPerDay)} a day to time` : ''}` : ''})</span></div>` : ''}</div>
+      </div>
+      <div class="ag-stats">
+        <div class="ag-stat"><div class="s">Closed, all days</div><div class="v">${usd((R.sharePnl || 0) + (R.optionPnlAll || 0))}</div><div class="s">shares ${usd(R.sharePnl)}, options ${usd(R.optionPnlAll)}</div></div>
+        <div class="ag-stat"><div class="s">Share trades scored</div><div class="v">${esc(R.shareTrades || 0)} <span class="ag-dim" style="font-size:13px;font-weight:400">of ${esc(R.judgedAt)}</span></div><div class="s">${R.shareTrades ? `${bp(R.meanBp)} a trade, ${bp(R.netMeanBp)} after cost` : 'none closed yet'}</div></div>
+        <div class="ag-stat"><div class="s">Against coin-flip twins</div><div class="v">${twin == null ? '—' : `ahead of ${twin}%`}</div><div class="s">${twin == null ? 'shown from 10 trades; ' : ''}needs ${Math.round((R.passPct || 0) * 100)}% at ${esc(R.judgedAt)} trades</div></div>
+        <div class="ag-stat"><div class="s">Model cost today</div><div class="v">$${(+day.usd || 0).toFixed(2)}${num(day.allow) ? ` <span class="ag-dim" style="font-size:13px;font-weight:400">of $${(+day.allow).toFixed(2)}</span>` : ''}</div><div class="s">$${(+S.usd || 0).toFixed(2)} of $${esc(S.cap)} this month</div></div>
+      </div>`));
   }
 
-  // plan and lesson
-  set('ag-plan', live && (day.playbook || day.lesson)
-    ? `<div class="card" style="padding:10px 14px;font-size:12px;line-height:1.6">${day.dayType ? `<div style="margin-bottom:6px"><span style="color:var(--muted)">Day type it called:</span> <b>${esc(String(day.dayType).replace(/_/g, ' '))}</b>${day.pace ? ` <span style="color:var(--muted)">· ${esc(day.pace.closed)} share trade${day.pace.closed === 1 ? '' : 's'} closed of about ${esc(day.pace.expected)} expected today</span>` : ''}</div>` : ''}${day.playbook ? `<div style="white-space:pre-wrap">${esc(day.playbook)}</div>` : '<span style="color:var(--muted)">No plan was written today.</span>'}${(day.history || []).length ? `<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)"><span style="color:var(--muted);font-size:10px;letter-spacing:1px">WHAT IT ASKED THE HISTORY</span>${day.history.map(h => `<br><span style="color:var(--muted)">${esc(h.at)} ${esc(h.by)}:</span> ${esc(h.question)} — ${h.notAnswered ? '<span style="color:var(--orange)">not answered</span>' : !h.cases ? 'never happened' : num(h.filledPct) ? `${esc(h.filledPct)}% of ${esc(h.cases)} gaps filled` : `${esc(h.cases)} cases, mean ${num(h.meanPct) ? (+h.meanPct).toFixed(2) + '%' : '—'}${num(h.everyDayPct) ? ` (every day ${(+h.everyDayPct).toFixed(2)}%)` : ''}${num(h.stdErrors) ? `, ${Math.abs(+h.stdErrors).toFixed(1)} standard errors apart` : ''}`}`).join('')}</div>` : ''}${day.lesson ? `<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)"><span style="color:var(--gold)">Its lesson from today:</span> ${esc(day.lesson)}</div>` : ''}</div>`
-    : none(live ? 'No plan was written today (the plan is made at 9:36 am ET; a session that starts later has none).' : 'No session yet today.'));
+  // ───── holding now ─────
+  if (!live) set('ag-now', sec('Holding now', '', none(day ? `Last session: ${day.day}.` : 'No session recorded yet.')));
+  else {
+    const held = (m) => !num(m) ? '' : +m < 60 ? `${Math.round(+m)} min` : `${Math.floor(+m / 60)} h ${Math.round(+m % 60)} min`;
+    const age = (sec) => !num(sec) ? '' : +sec < 90 ? `${Math.round(+sec)} s ago` : `${Math.round(+sec / 60)} min ago`;
+    const used = new Set();
+    // one position: name and prices | its stop and target on one line with the price between them | the result
+    const posRow = (p) => { const dirn = p.side === 'long' ? 1 : -1, E = +p.entryFill, P = +p.lastPrice, at = (x) => E > 0 ? dirn * (+x / E - 1) * 1e4 : null;
+      const ft = flatTrig(p).filter(g => g.watch === p.symbol), own = ft.map(g => ({ g, bp: at(g.price) }));
+      const tStop = own.filter(x => x.bp < 0).sort((a, b) => b.bp - a.bp)[0], tTgt = own.filter(x => x.bp >= 0).sort((a, b) => a.bp - b.bp)[0];
+      const stop = num(p.stop) ? { px: +p.stop, src: 'attached' } : tStop ? { px: +tStop.g.price, src: 'trigger order' } : null;
+      const target = num(p.target) ? { px: +p.target, src: 'attached' } : tTgt ? { px: +tTgt.g.price, src: 'trigger order' } : null;
+      if (!num(p.stop) && tStop) used.add(tStop.g); if (!num(p.target) && tTgt) used.add(tTgt.g);
+      const others = tg.filter(g => g.trade === p.symbol && (g.action === 'flat' || g.action === 'trim' || g.action === 'add') && !used.has(g)); others.forEach(g => used.add(g));
+      const nowBp = num(p.fillBp) ? +p.fillBp : at(P), sBp = stop ? at(stop.px) : null, tBp = target ? at(target.px) : null;
+      const span = Math.max(30, Math.abs(nowBp || 0) * 1.25, Math.abs(sBp || 0), Math.abs(tBp || 0));
+      const lo = Math.min(sBp != null ? sBp : -span, nowBp != null ? nowBp : 0), hi = Math.max(tBp != null ? tBp : span, nowBp != null ? nowBp : 0), pos = (v) => Math.max(0, Math.min(100, (v - lo) / (hi - lo) * 100));
+      const a = pos(0), b = pos(nowBp || 0);
+      const rail = `<div class="ag-rail" title="left: the stop; right: the target; the tick is the entry and the dot is the price now"><span class="ag-fill ${cls(nowBp)}" style="left:${Math.min(a, b).toFixed(1)}%;width:${Math.abs(b - a).toFixed(1)}%"></span><span class="ag-tick" style="left:${a.toFixed(1)}%"></span><span class="ag-mark ${cls(nowBp)}" style="left:${b.toFixed(1)}%"></span></div>`;
+      const ends = `<div class="ag-ends"><span>${stop ? `Stop <b>${px(stop.px)}</b> ${lvl(sBp)}` : hasExit(p) ? 'No stop price' : '<span class="ag-warn">No stop</span>'}</span><span>${target ? `Target <b>${px(target.px)}</b> ${lvl(tBp)}` : 'No target price'}</span></div>`;
+      const until = p.untilET ? `<div class="ag-also${num(p.minutesLeft) && +p.minutesLeft <= 5 ? ' ag-warn' : ''}">Closed at ${esc(p.untilET)} if still open${num(p.minutesLeft) ? `: ${esc(p.minutesLeft)} min left` : ''}</div>` : '';
+      const also = until + others.map(g => { const away = num(g.watchLast) && +g.watchLast > 0 ? Math.abs((+g.price / +g.watchLast - 1) * 100) : null;
+        return `<div class="ag-also">${g.action === 'flat' ? 'Exit' : g.action === 'trim' ? `Trim ${num(g.pct) ? esc(g.pct) + '%' : ''}` : 'Add'} if ${esc(g.watch)} trades at or ${g.when === 'above' ? 'above' : 'below'} ${px(g.price)}${away != null ? ` (${away.toFixed(2)}% from ${px(g.watchLast)} now)` : ''}</div>`; }).join('');
+      const facts = [`${d0(p.valueUsd)}${num(p.budgetPct) ? `, ${esc(p.budgetPct)}% of its budget` : ''}`, `Opened ${esc(p.since || '—')}${num(p.heldMin) ? ` (${held(p.heldMin)} ago)` : ''}${p.by ? ` by ${esc(p.by)}` : ''}`,
+        p.setup ? `Setup: ${words(p.setup)}` : '', num(p.confidence) ? `It said ${esc(p.confidence)}% to win` : '', p.adds ? `Added to ${esc(p.adds)}×` : '',
+        num(p.entryDecision) && +p.entryDecision !== +p.entryFill ? `Decided at ${px(p.entryDecision)}, filled at ${px(p.entryFill)}` : '', `Scored from the decision price: ${bp(p.openBp)}`,
+        num(p.bestBp) && num(p.worstBp) ? `Best ${bp(p.bestBp)}, worst ${bp(p.worstBp)} since entry` : '', stop ? `Stop is ${esc(stop.src)}${p.stopMoves ? `, moved ${pl(p.stopMoves, 'time')}` : ''}` : '', target ? `Target is ${esc(target.src)}` : '', p.lateConfirm ? 'The entry was confirmed late' : ''].filter(Boolean);
+      return `<div class="ag-pos">
+        <div class="ag-name"><div class="t"><span class="ag-side">${cap(esc(p.side))}</span> ${esc(p.shares)} ${esc(p.symbol)}</div><div class="ag-sm ag-dim">${px(p.entryFill)} → <b class="ag-flat">${px(p.lastPrice)}</b>${num(p.priceAgeSec) && +p.priceAgeSec > 60 ? ` <span${+p.priceAgeSec > 180 ? ' class="ag-warn"' : ''}>read ${age(p.priceAgeSec)}</span>` : ''}</div></div>
+        <div class="ag-trk">${rail}${ends}${also}</div>
+        <div class="ag-res"><div class="v">${usd(p.openUsd)}</div><div class="ag-sm">${bp(nowBp)}</div></div>
+        <div class="ag-more">${det('pos-' + p.symbol, p.why ? `Why: ${esc(String(p.why).length > 90 ? String(p.why).slice(0, 88) + '…' : p.why)}` : 'Details', `${p.why && String(p.why).length > 90 ? `<div class="ag-prose ag-sm" style="margin-top:6px">${esc(p.why)}</div>` : ''}<div class="ag-sm ag-dim" style="margin-top:6px">${facts.join('<br>')}</div>`, false)}</div>
+      </div>`; };
+    // paidUsd / valueUsd are signed: + money paid (an option or debit spread), - a credit received (a credit spread or condor)
+    const optRow = (o) => { const risk = num(o.openUsd) && num(o.maxLossUsd) && +o.maxLossUsd > 0 ? Math.round(+o.openUsd / +o.maxLossUsd * 100) : null;
+      return `<div class="ag-pos">
+        <div class="ag-name"><div class="t">${esc(o.underlying)} ${words(o.structure)}${o.shadow ? ' <span class="ag-side">(shadow)</span>' : ''}</div><div class="ag-sm ag-dim">${esc(o.legs)}${o.expiry ? `, expires ${dayName(o.expiry)}` : ''}</div></div>
+        <div class="ag-trk ag-sm">${num(o.paidUsd) ? `${+o.paidUsd >= 0 ? 'Paid' : 'Received'} <b>${d0(o.paidUsd)}</b>` : 'Price not known'}${num(o.valueUsd) ? (+o.valueUsd >= 0 ? `, worth <b>${d0(o.valueUsd)}</b> now` : `, <b>${d0(o.valueUsd)}</b> to close now`) : ''}<div class="ag-dim">${num(o.maxLossUsd) ? `Can lose ${d0(o.maxLossUsd)} at most. ` : ''}Opened ${esc(o.since || '—')}${o.by ? ` by ${esc(o.by)}` : ''}. Value as of its last decision.</div></div>
+        <div class="ag-res"><div class="v">${num(o.openUsd) ? usd(o.openUsd) : '—'}</div><div class="ag-sm ag-dim">${risk != null ? `${risk >= 0 ? '+' : '−'}${Math.abs(risk)}% of its risk` : ''}</div></div>
+      </div>`; };
+    const rows = ps.map(posRow).concat(os.map(optRow));
+    // orders that are waiting, and what wakes it early
+    const wait = [];
+    tg.filter(g => !used.has(g)).forEach(g => { const away = num(g.watchLast) && +g.watchLast > 0 ? Math.abs((+g.price / +g.watchLast - 1) * 100) : null;
+      wait.push(`<div class="ag-row"><span>If ${esc(g.watch)} trades at or ${g.when === 'above' ? 'above' : 'below'} ${px(g.price)}: <b>${esc(g.action)} ${esc(g.trade)}</b>${num(g.pct) ? `, ${esc(g.pct)}% of its budget` : ''}</span><span class="r">${away != null ? `${away.toFixed(2)}% away` : ''}</span></div>`); });
+    (day.optionTriggers || []).forEach(o => { const away = num(o.watchLast) && +o.watchLast > 0 ? Math.abs((+o.price / +o.watchLast - 1) * 100) : null;
+      wait.push(`<div class="ag-row"><span>If ${esc(o.watch)} trades at or ${o.when === 'above' ? 'above' : 'below'} ${px(o.price)}: open a <b>${esc(o.structure)}</b> on ${esc(o.underlying)} <span class="ag-dim">(${esc(o.expiry)} expiry, ${esc(o.width)})</span></span><span class="r">${away != null ? `${away.toFixed(2)}% away` : ''}</span></div>`); });
+    const a = day.alarm;
+    if (a) wait.push(`<div class="ag-row"><span>Wakes early if ${esc(a.symbol)} trades ${[a.above ? 'at or above ' + px(a.above) : '', a.below ? 'at or below ' + px(a.below) : ''].filter(Boolean).join(' or ')}</span><span class="r">alarm</span></div>`);
+    const ot = d.optTest;
+    if (ot) { const txt = ot.stage === 'waiting' ? `will open one SPY call spread in the next quiet minute${num(ot.tries) && +ot.tries > 0 ? ` (nothing sent yet after ${pl(ot.tries, 'try', 'tries')}: ${esc(ot.setup_note || '')})` : ''} and close it 5 minutes later`
+        : ot.stage === 'pending' ? `order accepted, not filled yet; watching the broker`
+        : ot.stage === 'opened' ? `open since ${esc(ot.opened_at)}: ${esc(ot.legs)}, paid ${d0(ot.paid_usd)}${ot.open_price_estimated ? ' (estimated)' : ''}, at most ${d0(ot.max_loss_usd)} at risk${ot.close_error ? `. <span class="ag-warn">Closing order not confirmed (try ${esc(ot.close_tries)}): ${esc(ot.close_error)}</span>` : '; it is closed 5 minutes after it opened'}`
+        : ot.stage === 'closed' ? `done ${esc(ot.finished || '')}: ${esc(ot.answer || '')}. Opened ${esc(ot.opened_at)} for ${d0(ot.paid_usd)}, closed ${esc(ot.closed_at)}, result ${num(ot.pnl_usd) ? usd(ot.pnl_usd) : 'unknown'}`
+        : `<span class="ag-warn">${esc(ot.stage)}: ${esc(ot.answer || '')}</span>`;
+      wait.push(`<div class="ag-row"><span>One-time option order test: ${txt} <span class="ag-dim">(a check of the order path, not the agent's trade; in no record or score)</span></span><span class="r">test</span></div>`); }
+    const counts = `${pl(ps.length, 'share position')}, ${pl(os.length, 'option position')}`;
+    set('ag-now', sec('Holding now', counts, (rows.length ? box(rows.join('')) : none('Flat: no shares and no options.'))
+      + (rows.length ? `<div class="ag-sm ag-dim" style="margin-top:6px">On each line the left end is the stop, the right end the target, the tick the entry and the dot the price now. Prices are read about every 15 seconds.</div>` : ''))
+      + sec('Waiting', wait.length ? pl(wait.length, 'item') : '', wait.length ? box(wait.join('')) : none('No waiting order and no alarm.'))
+      + (day.guidance ? `<div class="ag-sm" style="margin-top:8px"><span class="ag-dim">Its standing guidance to the fast model:</span> ${esc(day.guidance)}</div>` : ''));
+  }
 
-  // today's trades
-  let th = '';
-  if (live && day.trades.length) th += `<div class="card" style="padding:6px 10px;margin-bottom:8px;overflow-x:auto"><table><tr><th>FUND</th><th>SIDE</th><th>IN</th><th>OUT</th><th>FILL IN / OUT</th><th>P&amp;L</th><th>AT DECISION PRICES</th><th>SETUP</th><th>BEST / WORST WHILE HELD</th><th>WHY IT CLOSED</th></tr>${day.trades.map(t => `<tr><td>${esc(t.symbol)}</td><td>${esc(t.side)} ${esc(t.shares)}${t.trim ? ' <span style="color:var(--muted)">(trim)</span>' : ''}</td><td>${esc(t.in)}</td><td>${esc(t.out)}</td><td>${px(t.entryFill)} / ${px(t.exitFill)}</td><td>${usd(t.pnl)}</td><td>${bp(t.bp)}</td><td>${t.setup ? esc(String(t.setup).replace(/_/g, ' ')) : '—'}</td><td>${num(t.bestBp) && num(t.worstBp) ? `${bp(t.bestBp)} / ${bp(t.worstBp)}${num(t.after30Bp) ? ` <span style="color:var(--muted);font-size:10px">then ${bp(t.after30Bp)} in 30 min</span>` : ''}` : '—'}</td><td>${esc(t.reason)}${t.est ? ' (estimated)' : ''}</td></tr>`).join('')}</table></div>`;
-  if (live && day.optionTrades.length) th += `<div class="card" style="padding:6px 10px;overflow-x:auto"><table><tr><th>OPTION POSITION</th><th>IN</th><th>OUT</th><th>OPENED FOR</th><th>CLOSED FOR</th><th>P&amp;L</th><th>UNDERLYING, ITS WAY</th><th>WHY IT CLOSED</th></tr>${day.optionTrades.map(t => { const d0 = (v) => '$' + Math.abs(+v).toFixed(0);
-      return `<tr><td>${esc(t.underlying)} ${esc(t.type)}${t.legs ? ' <span style="color:var(--muted)">' + esc(t.legs) + '</span>' : ''}${t.expiry ? ' ' + esc(t.expiry) : ''}${t.shadow ? ' (shadow)' : ''}</td><td>${esc(t.in || '—')}</td><td>${esc(t.out || '—')}</td><td>${num(t.paidUsd) ? (+t.paidUsd >= 0 ? 'paid ' : 'received ') + d0(t.paidUsd) : '—'}</td><td>${num(t.outUsd) ? (+t.outUsd >= 0 ? 'sold for ' : 'paid ') + d0(t.outUsd) : '—'}</td><td>${num(t.pnl) ? usd(t.pnl) : '—'}${t.est ? ' <span style="color:var(--muted)">est.</span>' : ''}</td><td>${num(t.underlyingBp) ? bp(t.underlyingBp) : '—'}</td><td>${esc(t.reason)}</td></tr>`; }).join('')}</table></div>`;
-  set('ag-trades', th || none(live ? 'No closed trade yet today.' : 'No session yet today.'));
+  // ───── closed today ─────
+  const ENDED = { stop: ['stop', 'Stop'], target: ['target', 'Target'], time: ['time', 'Time limit'], trigger: ['code', 'Trigger order'], alarm: ['', 'Alarm'], fast: ['', 'Fast model'], close: ['', 'Day close'], model: ['', 'Decision'] };
+  if (!live) set('ag-trades', '');
+  else {
+    const ts = day.trades || [], ots = day.optionTrades || [], a30 = ts.some(t => num(t.after30Bp));
+    const mins = (a, b) => { const f = (x) => { const m = /^(\d+):(\d+)$/.exec(String(x || '')); return m ? +m[1] * 60 + +m[2] : null; }, x = f(a), y = f(b); return x == null || y == null ? '' : `${Math.max(0, y - x)} min`; };
+    let h = '';
+    if (ts.length) h += box(`<div class="ag-scroll"><table><tr><th>Trade</th><th>In, out</th><th class="r">Result, scored</th><th>Ended by</th><th class="ag-wide">Setup</th><th class="ag-wide r">Best, worst</th>${a30 ? '<th class="ag-wide r">30 min later</th>' : ''}</tr>${ts.map(t => { const e = ENDED[t.ended] || ['', cap(t.ended || '')];
+      return `<tr><td><b>${esc(t.symbol)}</b><div class="ag-sm ag-dim" style="white-space:nowrap">${esc(t.side)} ${esc(t.shares)}${t.trim ? ', trim' : ''}</div></td><td style="white-space:nowrap">${esc(t.in)}–${esc(t.out)} <span class="ag-dim ag-wide">${mins(t.in, t.out)}</span></td><td class="r"><b>${usd(t.pnl)}</b><div class="ag-sm">${bp(t.bp)}</div></td><td>${chip(e[0], e[1])}${t.est ? ' <span class="ag-dim">estimated</span>' : ''}${/not confirmed|corrected|outside/.test(t.reason || '') ? `<div class="ag-sm ag-dim">${esc(t.reason)}</div>` : ''}</td><td class="ag-wide">${t.setup ? words(t.setup) : '—'}${num(t.confidence) ? ` <span class="ag-dim">${esc(t.confidence)}%</span>` : ''}</td><td class="ag-wide r">${num(t.bestBp) && num(t.worstBp) ? `${lvl(t.bestBp)}, ${lvl(t.worstBp)}` : '—'}</td>${a30 ? `<td class="ag-wide r">${num(t.after30Bp) ? lvl(t.after30Bp) : '—'}</td>` : ''}</tr>`; }).join('')}</table></div>`);
+    if (ots.length) h += `<div style="height:8px"></div>` + box(`<div class="ag-scroll"><table><tr><th>Option position</th><th>In, out</th><th class="r">Result</th><th>Opened for, closed for</th><th class="ag-wide">Underlying, its way</th><th class="ag-wide">Why it closed</th></tr>${ots.map(t =>
+      `<tr><td><b>${esc(t.underlying)}</b> ${words(t.type)}${t.shadow ? ' (shadow)' : ''}<div class="ag-sm ag-dim">${esc(t.legs || '')}${t.expiry ? ', ' + dayName(t.expiry) : ''}</div></td><td style="white-space:nowrap">${esc(t.in || '—')}–${esc(t.out || '—')}</td><td class="r">${num(t.pnl) ? usd(t.pnl) : '—'}${t.est ? ' <span class="ag-dim">est.</span>' : ''}</td><td>${num(t.paidUsd) ? (+t.paidUsd >= 0 ? 'paid ' : 'received ') + d0(t.paidUsd) : '—'}, ${num(t.outUsd) ? (+t.outUsd >= 0 ? 'sold for ' : 'paid ') + d0(t.outUsd) : '—'}</td><td class="ag-wide">${num(t.underlyingBp) ? bp(t.underlyingBp) : '—'}</td><td class="ag-wide">${esc(t.reason)}</td></tr>`).join('')}</table></div>`);
+    const posN = day.pace ? day.pace.closed : ts.length;
+    set('ag-trades', sec('Closed today', ts.length ? `${pl(posN, 'share position')}${ts.length !== posN ? ` closed in ${esc(ts.length)} pieces` : ''}: ${usd(day.sharePnl)}, ${bp(day.shareBp)} scored` : '', h || none('No closed trade yet today.'))
+      + (ts.length ? `<div class="ag-sm ag-dim" style="margin-top:6px">The top figure is dollars from the fills. The figure under it is the same trade scored at the prices its decisions were made at, which is what its record counts.</div>` : ''));
+  }
 
-  // decisions
-  const log = live ? day.decisions.slice().reverse() : [];
-  set('ag-log', log.length ? `<div class="card" style="padding:6px 10px"><table>${log.map(l => { const bad = /no decision|not done|not opened|not confirmed|missed/.test(l), who = / fast: /.test(l) ? 'color:var(--blue)' : / trigger: /.test(l) ? 'color:var(--gold)' : ''; return `<tr><td style="${bad ? 'color:var(--orange)' : who}">${esc(l)}</td></tr>`; }).join('')}</table></div>` : none(live ? 'No decision yet today (the first is at 9:40 am ET).' : 'No session yet today.'));
+  // ───── its record ─────
+  if (!B.share_trades) set('ag-setup', sec('Its record', '', none('No closed share trade yet.')));
+  else {
+    const twin = R.twinPct == null || R.shareTrades < 10 ? null : R.twinPct * 100, pass = (R.passPct || 0) * 100;
+    const gauge = `<div class="ag-pad"><div><b>${twin == null ? 'The coin-flip test is shown from 10 trades.' : `Ahead of ${Math.round(twin)}% of its coin-flip twins`}</b> <span class="ag-dim">after ${esc(R.shareTrades)} of ${esc(R.judgedAt)} trades. A thousand twins trade at its times with the side chosen by a coin; no skill sits near 50%, and it must reach ${Math.round(pass)}%.</span></div>
+        <div class="ag-gauge"><span class="pass" style="left:${pass}%"></span><span class="at" style="left:50%"></span><span class="lbl" style="left:50%">coin flip</span><span class="at" style="left:${pass}%"></span><span class="lbl end" style="left:100%">pass line ${Math.round(pass)}%</span>${twin == null ? '' : `<span class="me" style="left:${Math.max(0, Math.min(100, twin)).toFixed(1)}%"></span>`}</div></div>`;
+    const x = B.exit_feedback, q = B.passed_trades, cf = B.by_confidence, st = B.stops, stp = Object.keys(d.stops || {});
+    const stat = (label, v, sub) => `<div class="ag-stat"><div class="s">${label}</div><div class="v">${v}</div><div class="s">${sub || '&nbsp;'}</div></div>`;
+    const stats = `<div class="ag-stats">
+        ${stat('Mean a trade', bp(R.meanBp), `${bp(R.netMeanBp)} after the assumed ${esc(R.costBp)} bp cost`)}
+        ${stat('Won', num(R.winRate) ? Math.round(R.winRate * 100) + '%' : '—', num(B.measured_cost_bp_per_round_trip) ? `fills have cost ${(+B.measured_cost_bp_per_round_trip).toFixed(1)} bp a round trip` : '')}
+        ${x ? stat('Best point kept', num(x.share_of_best_point_kept) ? `${x.share_of_best_point_kept < 0 ? '−' : ''}${Math.abs(Math.round(x.share_of_best_point_kept * 100))}%` : '—', `best ${lvl(x.mean_best_point_bp)}, result ${lvl(x.mean_result_bp)}, over ${pl(x.trades_measured, 'trade')}`) : ''}
+        ${stat('Option trades', esc(R.optionTrades || 0), R.optionTrades ? `${usd(R.optionPnl)}, ${esc(R.optionWon)} won; no pass line yet` : 'none closed yet; no pass line yet')}
+      </div>`;
+    const SPLITS = [['by_setup', 'Setup'], ['by_how_it_ended', 'Ended by'], ['by_side', 'Side'], ['by_who_opened', 'Opened by'], ['by_fund', 'Fund or stock'], ['by_time_of_entry', 'Entry time'], ['by_holding_time', 'Time held']].filter(s => B[s[0]] && Object.keys(B[s[0]]).length);
+    const cur = SPLITS.some(s => s[0] === _agUI.split) ? _agUI.split : (SPLITS[0] || [''])[0], grp = B[cur] || {};
+    const name = (k) => cur === 'by_how_it_ended' ? (ENDED[k] || ['', cap(k)])[1] : cap(String(k).replace(/_/g, ' '));
+    const keys = Object.keys(grp).sort((a, b) => (grp[b].trades || 0) - (grp[a].trades || 0));
+    const table = SPLITS.length ? `<div class="ag-pad" style="border-top:1px solid var(--ag-line)"><div class="ag-seg" role="group" aria-label="Split the record by">${SPLITS.map(s => `<button type="button" data-ag="split=${s[0]}" aria-pressed="${s[0] === cur}">${s[1]}</button>`).join('')}</div>
+        <div class="ag-scroll ag-narrow"><table><tr><th>${esc((SPLITS.find(s => s[0] === cur) || ['', ''])[1])}</th><th class="r">Trades</th><th class="r">Mean</th><th class="r">Won</th><th class="r ag-wide">Total</th></tr>${keys.map(k => `<tr${grp[k].trades < 5 ? ' class="ag-thin"' : ''}><td>${esc(name(k))}</td><td class="r">${esc(grp[k].trades)}</td><td class="r">${bp(grp[k].mean_bp)}</td><td class="r">${num(grp[k].win_rate) ? Math.round(grp[k].win_rate * 100) + '%' : '—'}</td><td class="r ag-wide">${bp(grp[k].total_bp)}</td></tr>`).join('')}</table></div>
+        <div class="ag-sm ag-dim" style="margin-top:6px">Share trades at decision prices. Groups of fewer than 5 trades are faded: they prove little.</div></div>` : '';
+    const notes = [];
+    if (x && num(x.after_exit_30min_mean_bp)) notes.push(`Thirty minutes after its exits the price had gone ${bp(x.after_exit_30min_mean_bp)} further its way on average.`);
+    if (cf && cf.bands) notes.push(`Stated chance against results (${pl(cf.trades_with_a_confidence, 'trade')}): ${Object.entries(cf.bands).map(([k, v]) => `said ${esc(k)}%, won ${esc(v.won_pct)}% of ${esc(v.trades)} (${bp(v.mean_bp)})`).join('; ')}.`);
+    if (st) notes.push(`Trades whose stop it moved: ${esc(st.trades_whose_stop_was_moved)}, mean ${bp(st.mean_bp)}.`);
+    if (q) notes.push(`Trades it named and passed on, ${esc(q.passed_and_measured)} measured: they would have made ${bp(q.mean_30min_bp)} in 30 minutes${num(q.would_have_won) ? `, ${Math.round(q.would_have_won * 100)}% winners` : ''}.`);
+    if (stp.length) notes.push(`<span class="ag-warn">Setups it has stopped trading:</span> ${stp.map(words).join(', ')}.${d.weekNote ? ' ' + esc(d.weekNote) : ''}`);
+    set('ag-setup', sec('Its record', `${esc(R.shareTrades)} of ${esc(R.judgedAt)} share trades`, box(gauge + stats + table) + (notes.length ? `<div class="ag-sm ag-dim" style="margin-top:6px">${notes.join('<br>')}</div>` : '')));
+  }
 
-  // record by kind of trade
-  const B = d.bySetup || {}, grp = (title, o) => Object.keys(o || {}).map((k, i) => `<tr><td style="color:var(--muted)">${i ? '' : esc(title)}</td><td>${esc(k)}</td><td>${esc(o[k].trades)}</td><td>${bp(o[k].mean_bp)}</td><td>${num(o[k].win_rate) ? Math.round(o[k].win_rate * 100) + '%' : '—'}</td><td>${bp(o[k].total_bp)}</td></tr>`).join('');
-  set('ag-setup', B.share_trades ? `<div class="card" style="padding:6px 10px"><table><tr><th>SPLIT BY</th><th>GROUP</th><th>TRADES</th><th>MEAN</th><th>WON</th><th>TOTAL</th></tr>${grp('Setup', B.by_setup)}${grp('Ended by', B.by_how_it_ended)}${grp('Fund', B.by_fund)}${grp('Side', B.by_side)}${grp('Time of day', B.by_time_of_entry)}${grp('Holding time', B.by_holding_time)}${grp('Opened by', B.by_who_opened)}</table></div>
-    <div style="font-size:10px;color:var(--muted);margin-top:4px">${num(B.measured_cost_bp_per_round_trip) ? `Its fills have cost ${(+B.measured_cost_bp_per_round_trip).toFixed(1)} bp a round trip against decision prices (the score assumes ${esc(R.costBp)}).` : ''} Small groups prove little.${(() => { const x = B.exit_feedback, q = B.passed_trades, stp = Object.keys(d.stops || {}); let o = '';
-      if (x) o += `<br>Exits, over ${esc(x.trades_measured)} measured trade${x.trades_measured === 1 ? '' : 's'}: best point ${bp(x.mean_best_point_bp)}, worst point ${bp(x.mean_worst_point_bp)}, result ${bp(x.mean_result_bp)}${num(x.share_of_best_point_kept) ? ` (${Math.round(x.share_of_best_point_kept * 100)}% of the best point kept)` : ''}${num(x.after_exit_30min_mean_bp) ? `; 30 minutes after the exit the price had gone ${bp(x.after_exit_30min_mean_bp)} further its way` : ''}.`;
-      const cf = B.by_confidence, st = B.stops;
-      if (cf && cf.bands) o += `<br>Stated confidence against results (${esc(cf.trades_with_a_confidence)} trades): ${Object.entries(cf.bands).map(([k, v]) => `said ${esc(k)}% → won ${esc(v.won_pct)}% of ${esc(v.trades)} (${bp(v.mean_bp)})`).join('; ')}.`;
-      if (st) o += `<br>Trades whose stop it moved: ${esc(st.trades_whose_stop_was_moved)}, mean ${bp(st.mean_bp)}.`;
-      if (q) o += `<br>Trades it named and passed on, ${esc(q.passed_and_measured)} measured: they would have made ${bp(q.mean_30min_bp)} in 30 minutes${num(q.would_have_won) ? `, ${Math.round(q.would_have_won * 100)}% winners` : ''}.`;
-      if (stp.length) o += `<br><span style="color:var(--orange)">Setups it has stopped trading:</span> ${stp.map(k => esc(String(k).replace(/_/g, ' '))).join(', ')}.${d.weekNote ? ' ' + esc(d.weekNote) : ''}`;
-      return o; })()}</div>` : none('No closed share trade yet.'));
+  // ───── what it decided ─────
+  const WHO = { 'fast model': ['', 'fast model'], 'trigger order': ['code', 'trigger order'], 'attached stop': ['stop', 'stop'], 'attached target': ['target', 'target'], 'time stop': ['time', 'time limit'] };
+  const badStep = (r) => !!r.err || /no decision|not done|not opened|not confirmed|missed|no call/.test(r.act || '');
+  // what it did, one action to a line: "[setup]" and "{exits}" inside the sentence are set off in grey
+  const actHtml = (a, tags) => String(a || '').split(/; | \| options?: /).filter(Boolean).map((x, i) => `<div><b>${esc(x.replace(/\s*\[[a-z_]+\]|\s*\{[^}]*\}/g, ''))}</b>${(x.match(/\[([a-z_]+)\]/) ? ` <span class="ag-dim">${words(x.match(/\[([a-z_]+)\]/)[1])}</span>` : '')}${(x.match(/\{([^}]*)\}/) ? ` <span class="ag-dim">with ${esc(x.match(/\{([^}]*)\}/)[1])}</span>` : '')}${i === 0 && tags ? ' ' + tags : ''}</div>`).join('');
+  if (!live) set('ag-log', '');
+  else {
+    let lastTrig = null, lastWake = null;
+    const items = steps.map(r => { const p = Object.assign({}, r); p.bad = badStep(r); p.hold = /^hold$/.test(String(r.act || '').trim()) && !p.bad;
+      p.newTrig = r.who !== 'trigger order' && r.trig != null && r.trig !== lastTrig ? r.trig : null; if (r.trig != null) lastTrig = r.trig;
+      p.newWake = r.wake != null && r.wake !== lastWake ? r.wake : null; if (r.wake != null) lastWake = r.wake; return p; }).reverse();
+    const nAct = items.filter(p => !p.hold).length, f = _agUI.log === 'all' || _agUI.log === 'bad' ? _agUI.log : 'acted';
+    const shown = items.filter(p => f === 'all' ? true : f === 'bad' ? p.bad : !p.hold);
+    const btn = (k, label, n) => `<button type="button" data-ag="log=${k}" aria-pressed="${f === k}">${label} ${n}</button>`;
+    const line = (p) => `<div class="ag-ln${p.hold ? ' hold' : ''}${p.bad ? ' bad' : ''}"><span class="tm">${esc(p.at)}</span><div><div class="act">${actHtml(p.act, (WHO[p.who] ? chip(WHO[p.who][0], WHO[p.who][1]) : '') + (p.woke ? ' ' + chip('', 'woken early: ' + p.woke) : ''))}</div>${p.err ? `<div class="why ag-warn">${esc(p.err)}</div>` : ''}${p.why ? `<div class="why">${esc(p.why)}</div>` : ''}${p.newTrig ? `<div class="x">Trigger orders now: ${esc(p.newTrig).replace(/-&gt;/g, '→')}</div>` : ''}${p.newWake ? `<div class="x">Wakes early at ${esc(p.newWake)}</div>` : ''}</div></div>`;
+    const nn = day.namedNotTaken || [];
+    const named = nn.length ? det('named', `Trades it named and did not take (${nn.length})`, box(nn.map(n => `<div class="ag-row"><span><b>${cap(esc(n.side))} ${esc(n.symbol)}</b> <span class="ag-dim">named ${pl(n.times_named, 'time')} since ${esc(n.first_named)}</span>${n.note ? ` <span class="ag-warn">${esc(n.note)}</span>` : ''}</span><span class="r">${num(n.since_first_named_bp) ? `${bp(n.since_first_named_bp)} its way since` : ''}</span></div>`).join('')), false) : '';
+    const keep = (() => { const root = $('tab-agent'), el = root && root.querySelector ? root.querySelector('.ag-logbox') : null; return el ? el.scrollTop : 0; })();
+    set('ag-log', sec('What it decided today', `${esc(day.orders)} share ${+day.orders === 1 ? 'order' : 'orders'}, ${pl(day.optionEntries, 'option entry', 'option entries')}, ${pl(day.triggersFired || 0, 'trigger order')} and ${pl(day.exitsFired || 0, 'attached exit')} fired, ${esc(day.wakes)} of ${esc(T.wakesPerDay)} early wakes`,
+      (items.length ? `<div class="ag-seg" role="group" aria-label="Which decisions to show">${btn('acted', 'Actions', nAct)}${btn('all', 'Everything', items.length)}${btn('bad', 'Not done', nBad)}</div>` + (shown.length ? box(`<div class="ag-logbox">${shown.map(line).join('')}</div>`) : none(f === 'bad' ? 'Nothing was refused, missed or left unanswered today.' : 'Nothing but holds so far.')) : none('No decision yet today (the first is at 9:40 am ET).')) + named
+      + `<div class="ag-sm ag-dim" style="margin-top:6px">Newest first. The fast model was called ${pl((day.fast || {}).calls || 0, 'time')} and acted ${pl((day.fast || {}).acts || 0, 'time')}.</div>`));
+    const root = $('tab-agent'), el = root && root.querySelector ? root.querySelector('.ag-logbox') : null; if (el && keep) el.scrollTop = keep;
+  }
 
-  // day by day
+  // ───── its plan ─────
+  if (!live) set('ag-plan', '');
+  else {
+    const hs = day.history || [], op = day.optionsPricing || [];
+    const hist = hs.length ? det('hist', `What it asked the history (${hs.length})`, box(hs.map(h => `<div class="ag-row ag-qa"><span><span class="ag-dim">${esc(h.at)} ${esc(h.by)}</span> ${esc(h.question)}</span><span class="ag-dim">${h.notAnswered ? `<span class="ag-warn">not answered: ${esc(h.notAnswered)}</span>` : !h.cases ? 'never happened' : num(h.filledPct) ? `${esc(h.filledPct)}% of ${esc(h.cases)} gaps filled` : `${esc(h.cases)} cases, mean ${num(h.meanPct) ? (+h.meanPct).toFixed(2) + '%' : '—'}${num(h.everyDayPct) ? ` (every day ${(+h.everyDayPct).toFixed(2)}%)` : ''}${num(h.stdErrors) ? `, ${Math.abs(+h.stdErrors).toFixed(1)} standard errors apart` : ''}`}</span></div>`).join('')), false) : '';
+    const price = op.length ? det('opx', 'What options cost now', box(`<div class="ag-scroll"><table><tr><th>Underlying</th><th>Expiry</th><th class="r">Days</th><th class="r">Strike</th><th class="r">Implied vol</th><th class="r">Straddle</th><th class="r">Move it implies</th><th class="r">Implied over forecast</th></tr>${op.map(u => (u.rows || []).map(r => `<tr><td><b>${esc(u.underlying)}</b> <span class="ag-dim">read ${esc(u.readAt)}</span></td><td>${esc(r[0])} <span class="ag-dim">${esc(r[1])}</span></td><td class="r">${esc(r[2])}</td><td class="r">${esc(r[3])}</td><td class="r">${num(r[4]) ? esc(r[4]) + '%' : '—'}</td><td class="r">${num(r[5]) ? '$' + money(r[5], 0) : '—'}</td><td class="r">${num(r[6]) ? esc(r[6]) + '%' : '—'}</td><td class="r">${num(r[7]) ? (+r[7]).toFixed(2) : '—'}</td></tr>`).join('')).join('')}</table></div>`), false) : '';
+    set('ag-plan', sec('Its plan for today', day.dayType ? `Day type it called: <b style="color:var(--ag-text)">${words(day.dayType)}</b>${day.pace ? `; ${esc(day.pace.closed)} of about ${esc(day.pace.expected)} trades expected` : ''}` : '',
+      (day.playbook ? box(`<div class="ag-pad ag-prose">${esc(day.playbook)}</div>`) : none('No plan was written today (the plan is made at 9:36 am ET; a session that starts later has none).')) + hist + price));
+  }
+
+  // ───── day by day ─────
   const days = (d.days || []).slice().reverse();
-  set('ag-days', days.length ? `<div class="card" style="padding:6px 10px"><table><tr><th>DAY</th><th>SHARE TRADES</th><th>SHARE P&amp;L</th><th>AT DECISION PRICES</th><th>OPTION TRADES</th><th>OPTION P&amp;L</th><th>MODEL CALLS</th><th>MODEL COST</th><th>NOTE</th></tr>${days.map(x => `<tr><td>${esc(x.day)}</td><td>${esc(x.trades)}</td><td>${usd(x.pnl)}</td><td>${bp(x.bp)}</td><td>${esc(x.optionTrades)}</td><td>${usd(x.optionPnl)}</td><td>${esc(x.calls)}</td><td>$${(+x.usd || 0).toFixed(2)}</td><td>${esc([x.mode === 'shadow' ? 'shadow' : '', x.halt ? 'stopped: ' + x.halt : '', x.thrift ? 'cheaper model part of the day' : ''].filter(Boolean).join('; '))}</td></tr>`).join('')}</table></div>` : none('No finished day yet. A day is added here after its close.'));
+  set('ag-days', sec('Day by day', '', days.length ? box(`<div class="ag-scroll ag-narrow"><table><tr><th>Day</th><th class="r ag-wide">Share trades</th><th class="r">Shares, scored</th><th class="r">Options</th><th class="r ag-wide">Model calls</th><th class="r">Model cost</th><th class="ag-wide">Note</th></tr>${days.map(x => `<tr><td style="white-space:nowrap">${dayName(x.day)}</td><td class="r ag-wide">${esc(x.trades)}</td><td class="r">${usd(x.pnl)}<div class="ag-sm">${bp(x.bp)}</div></td><td class="r">${x.optionTrades ? usd(x.optionPnl) : '<span class="ag-dim">none</span>'}${x.optionTrades ? `<div class="ag-sm ag-dim">${pl(x.optionTrades, 'trade')}</div>` : ''}</td><td class="r ag-wide">${esc(x.calls)}</td><td class="r">$${(+x.usd || 0).toFixed(2)}</td><td class="ag-wide ag-dim">${esc([x.mode === 'shadow' ? 'shadow' : '', x.halt ? 'stopped: ' + x.halt : '', x.thrift ? 'cheaper model part of the day' : ''].filter(Boolean).join('; '))}</td></tr>`).join('')}</table></div>`) : none('No finished day yet. A day is added here after its close.')));
 
-  // notebook and lessons
+  // ───── notebook and lessons ─────
   const ls = (d.lessons || []).slice().reverse();
-  set('ag-notes', `<div class="card" style="padding:10px 14px;font-size:12px;line-height:1.6"><div style="color:var(--muted);font-size:10px;letter-spacing:1px;margin-bottom:4px">NOTEBOOK (IT REWRITES THIS ITSELF)</div><div style="white-space:pre-wrap">${d.notebook ? esc(d.notebook) : '<span style="color:var(--muted)">Empty so far.</span>'}</div>${ls.length ? `<div style="color:var(--muted);font-size:10px;letter-spacing:1px;margin:10px 0 4px">LESSONS FROM ITS DAILY REVIEWS</div>${ls.map(x => `<div><span style="color:var(--muted)">${esc(x.day)}</span> ${esc(x.lesson)}</div>`).join('')}` : ''}</div>`);
+  set('ag-notes', sec('Its notebook and lessons', '', (ls.length ? box(ls.map(x => `<div class="ag-row"><span><span class="ag-dim">${dayName(x.day)}</span> ${esc(x.lesson)}</span></div>`).join('')) : '')
+    + det('notebook', 'Its notebook (it rewrites this itself)', box(`<div class="ag-pad ag-prose">${d.notebook ? esc(d.notebook) : '<span class="ag-dim">Empty so far.</span>'}</div>`), !ls.length)));
 }
 // ── AGENT TAB (end) ──
 
