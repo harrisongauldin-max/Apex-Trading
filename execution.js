@@ -1567,7 +1567,8 @@ async function _fetchGexChainV1(ticker, spot) {
 // opts.band (12/11): a wider strike window for the agent sleeve's spreads; the straddle's own callers pass nothing and get what they always got
 async function fetchStraddleRows(ticker, spot, opts) {
   const C = require('./constants');
-  const band = (opts && opts.band > 0 ? opts.band : null) || C.STRADDLE_STRIKE_BAND || 0.01, dMin = Math.max(1, C.STRADDLE_DTE_MIN || 1), dMax = C.STRADDLE_DTE_MAX || 7;
+  const sameDay = !!(opts && opts.sameDay);   // 12/15: the agent sleeve may ask for today's expiry as well; every other caller gets what it always got
+  const band = (opts && opts.band > 0 ? opts.band : null) || C.STRADDLE_STRIKE_BAND || 0.01, dMin = sameDay ? 0 : Math.max(1, C.STRADDLE_DTE_MIN || 1), dMax = C.STRADDLE_DTE_MAX || 7;
   const etToday = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
   const d0 = (k) => new Date(Date.parse(etToday + "T12:00:00Z") + k * 86400000).toISOString().slice(0, 10);
   const dte = (exp) => Math.round((Date.parse(exp + "T12:00:00Z") - Date.parse(etToday + "T12:00:00Z")) / 86400000);
@@ -1581,7 +1582,7 @@ async function fetchStraddleRows(ticker, spot, opts) {
       if (!pg || !pg.option_contracts) break;
       all = all.concat(pg.option_contracts); tok = pg.next_page_token || null; pages++;
     } while (tok && pages < 5);
-    all = all.filter(c => String(c.expiration_date) > etToday);   // never 0DTE
+    all = all.filter(c => String(c.expiration_date) > etToday || (sameDay && String(c.expiration_date) === etToday));   // never 0DTE, unless asked for
     const syms = all.map(c => c.symbol), snaps = {};
     for (let i = 0; i < syms.length; i += 25) {
       const r = await alpacaGet(`/options/snapshots?symbols=${syms.slice(i, i + 25).join(",")}&feed=${OPTION_FEED}`, ALPACA_OPT_SNAP).catch(() => null);

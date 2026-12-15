@@ -41,6 +41,9 @@ function world(opts = {}) {
       w.dataCalls = (w.dataCalls || 0) + 1;
       const syms = decodeURIComponent((p.match(/symbols=([^&]+)/) || [])[1] || "").split(",").filter(Boolean), one = (p.match(/^\/stocks\/([A-Z]+)\//) || [])[1];
       if (/trades\/latest/.test(p)) { (w.liveReads || (w.liveReads = [])).push({ at: w.now, syms: one ? [one] : syms }); if (w.tradeDown || (w.multiDown && !one)) return { status: 500, body: {} }; if (one) return { status: 200, body: { trade: { p: mkt(one) } } }; const trades = {}; for (const k of syms) trades[k] = { p: mkt(k) }; return { status: 200, body: { trades } }; }
+      if (/quotes\/latest/.test(p)) { (w.quoteReads || (w.quoteReads = [])).push({ at: w.now, syms }); if (w.quotesDown) return { status: 500, body: {} }; const quotes = {};   // 12/15: bid and ask around the price, 1 bp wide unless the test says otherwise
+        for (const k of syms) { const mp = mkt(k), sp = ((w.spreadBp && w.spreadBp[k] != null ? w.spreadBp[k] : 1) / 1e4) * mp; quotes[k] = w.noQuote && w.noQuote[k] ? { bp: 0, ap: 0 } : { bp: +(mp - sp / 2).toFixed(4), ap: +(mp + sp / 2).toFixed(4) }; }
+        return { status: 200, body: { quotes } }; }
       if (/timeframe=15Min/.test(p)) { (w.intraReqs || (w.intraReqs = [])).push(syms.join()); if (w.intraDown) return { status: 500, body: {} }; const ib = {}; for (const k of syms) ib[k] = w.intra ? w.intra(k) : []; return { status: 200, body: { bars: ib } }; }   // 12/15: the intraday history
       if (/adjustment=all/.test(p)) { (w.histPaths || (w.histPaths = [])).push(p); if (w.histDown) return { status: 500, body: {} }; const src = w.histDaily || dailyFor; if (one) return { status: 200, body: { bars: src(one) } }; const hb = {}; for (const k of syms) hb[k] = src(k); return { status: 200, body: { bars: hb } }; }
       if (w.dataDown || (w.multiDown && !one)) return { status: 400, body: { message: "unsupported" } };
@@ -56,6 +59,7 @@ function world(opts = {}) {
       return { status: 200, body: { news: all } }; },
     trade: async (p) => {
       if (p === "/account") return { status: 200, body: { equity: String(w.equity) } };
+      if (p.startsWith("/assets/")) { const k = p.slice(8); (w.assetReads || (w.assetReads = [])).push(k); if (w.assetsDown) return { status: 500, body: {} }; return { status: 200, body: Object.assign({ symbol: k, status: "active", tradable: true, shortable: true, easy_to_borrow: true }, (w.assets && w.assets[k]) || {}) }; }
       if (p === "/positions") return w.brokerDown ? { status: 500, body: {} } : { status: 200, body: Object.entries(w.brokers).filter(([, B]) => B.qty).map(([symbol, B]) => ({ symbol, asset_class: "us_equity", qty: String(B.qty), side: B.qty < 0 ? "short" : "long", avg_entry_price: String(B.avg) })).concat(w.otherPositions || []) };
       if (p.startsWith("/positions/")) { const B = bkOf(p.slice(11)); return w.brokerDown ? { status: 500, body: {} } : B.qty === 0 ? { status: 404, body: {} } : { status: 200, body: { qty: String(Math.abs(B.qty)), side: B.qty < 0 ? "short" : "long", avg_entry_price: String(B.avg) } }; }
       if (p.startsWith("/orders?status=open")) return { status: 200, body: Object.values(w.orders).filter(o => o.status === "new" && (o.type === "stop" || o.type === "limit")).concat(w.strayOrders || []) };
@@ -67,7 +71,8 @@ function world(opts = {}) {
     post: async (p, b) => {
       w.posts.push(b);
       if (w.rejectOrders) return { status: 403, body: { message: "rejected by test" } };
-      if (b.type === "stop" || b.type === "limit") {                      // 12/15: an order that rests at the broker until the test fills it (w.fillRest) or it is cancelled
+      if (b.extended_hours) (w.extPosts || (w.extPosts = [])).push(b);
+      if (b.type === "stop" || (b.type === "limit" && (!b.extended_hours || w.extNoFill))) {   // 12/15: an order that rests (a limit order in extended hours fills at once unless the test says not) at the broker until the test fills it (w.fillRest) or it is cancelled
         (w.restPosts || (w.restPosts = [])).push(b);
         if (w.rejectRest) return { status: 422, body: { message: w.rejectRest } };
         const ro = { id: "r" + w.posts.length, client_order_id: b.client_order_id, status: "new", symbol: b.symbol, side: b.side, qty: b.qty, type: b.type, stop_price: b.stop_price || null, limit_price: b.limit_price || null, filled_avg_price: null, filled_qty: "0" };
@@ -130,7 +135,7 @@ function world(opts = {}) {
     const mid = Math.max(0.03, intr + tv), sp = w.optSpread != null ? w.optSpread : 0.02; const bid = +(mid * (1 - sp)).toFixed(2), dc = Math.min(0.98, Math.max(0.02, 0.5 - (o.k - spot) * 0.04));
     return Object.assign({ bid, ask: Math.max(+(mid * (1 + sp)).toFixed(2), +(bid + 0.01).toFixed(2)), mid: +mid.toFixed(4) }, w.noGreeks ? {} : { delta: +(o.type === "call" ? dc : dc - 1).toFixed(4), gamma: 0.02, theta: -0.3, vega: 0.2 }); };
   w.rows = (und, spot) => { const k0 = Math.round(spot), out = [];
-    for (const dte of [1, 3, 7]) for (const type of ["call", "put"]) for (let k = k0 - 21; k <= k0 + 21; k++) { const sym = osym(und, dte, type, k), q = w.optQuote(sym), dc = Math.min(0.98, Math.max(0.02, 0.5 - (k - spot) * 0.04));
+    for (const dte of (w.dte0 ? [0, 1, 3, 7] : [1, 3, 7])) for (const type of ["call", "put"]) for (let k = k0 - 21; k <= k0 + 21; k++) { const sym = osym(und, dte, type, k), q = w.optQuote(sym), dc = Math.min(0.98, Math.max(0.02, 0.5 - (k - spot) * 0.04));
       out.push({ symbol: sym, type, strike: k, exp: `2026-12-${String(11 + dte).padStart(2, "0")}`, dte, bid: q.bid, ask: q.ask, iv: 0.2, delta: type === "call" ? dc : dc - 1, theta: -0.3, gamma: 0.02, vega: 0.2, oi: 100 }); }
     return out; };
   w.optIO = { forecast: async (state, und) => { (w.fcCalls || (w.fcCalls = [])).push(und); if (w.fcDown) throw new Error("no bars"); return { ok: true, forecast: w.fc != null ? w.fc : 0.16 }; },
