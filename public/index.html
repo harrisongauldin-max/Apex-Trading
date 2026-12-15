@@ -146,6 +146,7 @@ input[type=text]:focus{border-color:var(--blue)}
 #tab-agent .ag-up{color:var(--ag-up)}
 #tab-agent .ag-down{color:var(--ag-down)}
 #tab-agent .ag-flat{color:var(--ag-text)}
+#tab-agent .ag-up,#tab-agent .ag-down,#tab-agent .ag-flat{white-space:nowrap}
 #tab-agent .ag-dim{color:var(--ag-dim)}
 #tab-agent .ag-warn{color:var(--ag-warn)}
 #tab-agent .ag-sm{font-size:12px}
@@ -3949,9 +3950,13 @@ function renderAgent(d) {
       </div>`; };
     // paidUsd / valueUsd are signed: + money paid (an option or debit spread), - a credit received (a credit spread or condor)
     const optRow = (o) => { const risk = num(o.openUsd) && num(o.maxLossUsd) && +o.maxLossUsd > 0 ? Math.round(+o.openUsd / +o.maxLossUsd * 100) : null;
+      const far = (lv) => num(o.underlyingLast) && +o.underlyingLast > 0 ? ` (${Math.abs((+lv / +o.underlyingLast - 1) * 100).toFixed(2)}% from ${px(o.underlyingLast)} now)` : '';
+      const lv = [num(o.closeAbove) ? `at or above <b>${px(o.closeAbove)}</b>${far(o.closeAbove)}` : '', num(o.closeBelow) ? `at or below <b>${px(o.closeBelow)}</b>${far(o.closeBelow)}` : ''].filter(Boolean);
+      const oexit = (lv.length ? `<div class="ag-also">Closes if ${esc(o.underlying)} trades ${lv.join(' or ')}</div>` : '') + (o.untilET ? `<div class="ag-also${num(o.minutesLeft) && +o.minutesLeft <= 5 ? ' ag-warn' : ''}">Closed at ${esc(o.untilET)} if still open${num(o.minutesLeft) ? `: ${esc(o.minutesLeft)} min left` : ''}</div>` : '')
+        || '<div class="ag-also">No exit attached: held until a decision closes it, or 15:45.</div>';
       return `<div class="ag-pos">
         <div class="ag-name"><div class="t">${esc(o.underlying)} ${words(o.structure)}${o.shadow ? ' <span class="ag-side">(shadow)</span>' : ''}</div><div class="ag-sm ag-dim">${esc(o.legs)}${o.expiry ? `, expires ${dayName(o.expiry)}` : ''}</div></div>
-        <div class="ag-trk ag-sm">${num(o.paidUsd) ? `${+o.paidUsd >= 0 ? 'Paid' : 'Received'} <b>${d0(o.paidUsd)}</b>` : 'Price not known'}${num(o.valueUsd) ? (+o.valueUsd >= 0 ? `, worth <b>${d0(o.valueUsd)}</b> now` : `, <b>${d0(o.valueUsd)}</b> to close now`) : ''}<div class="ag-dim">${num(o.maxLossUsd) ? `Can lose ${d0(o.maxLossUsd)} at most. ` : ''}Opened ${esc(o.since || '—')}${o.by ? ` by ${esc(o.by)}` : ''}. Value as of its last decision.</div></div>
+        <div class="ag-trk ag-sm">${num(o.paidUsd) ? `${+o.paidUsd >= 0 ? 'Paid' : 'Received'} <b>${d0(o.paidUsd)}</b>` : 'Price not known'}${num(o.valueUsd) ? (+o.valueUsd >= 0 ? `, worth <b>${d0(o.valueUsd)}</b> now` : `, <b>${d0(o.valueUsd)}</b> to close now`) : ''}<div class="ag-dim">${num(o.maxLossUsd) ? `Can lose ${d0(o.maxLossUsd)} at most. ` : ''}Opened ${esc(o.since || '—')}${o.by ? ` by ${esc(o.by)}` : ''}. Value as of its last decision.${num(o.bestUsd) && num(o.worstUsd) ? ` Best ${usd(o.bestUsd)}, worst ${usd(o.worstUsd)} so far.` : ''}</div>${oexit}</div>
         <div class="ag-res"><div class="v">${num(o.openUsd) ? usd(o.openUsd) : '—'}</div><div class="ag-sm ag-dim">${risk != null ? `${risk >= 0 ? '+' : '−'}${Math.abs(risk)}% of its risk` : ''}</div></div>
       </div>`; };
     const rows = ps.map(posRow).concat(os.map(optRow));
@@ -3978,7 +3983,7 @@ function renderAgent(d) {
   }
 
   // ───── closed today ─────
-  const ENDED = { stop: ['stop', 'Stop'], target: ['target', 'Target'], time: ['time', 'Time limit'], trigger: ['code', 'Trigger order'], alarm: ['', 'Alarm'], fast: ['', 'Fast model'], close: ['', 'Day close'], model: ['', 'Decision'] };
+  const ENDED = { stop: ['stop', 'Stop'], target: ['target', 'Target'], time: ['time', 'Time limit'], level: ['code', 'Level'], trigger: ['code', 'Trigger order'], alarm: ['', 'Alarm'], fast: ['', 'Fast model'], close: ['', 'Day close'], model: ['', 'Decision'] };
   if (!live) set('ag-trades', '');
   else {
     const ts = day.trades || [], ots = day.optionTrades || [], a30 = ts.some(t => num(t.after30Bp));
@@ -3987,7 +3992,7 @@ function renderAgent(d) {
     if (ts.length) h += box(`<div class="ag-scroll"><table><tr><th>Trade</th><th>In, out</th><th class="r">Result, scored</th><th>Ended by</th><th class="ag-wide">Setup</th><th class="ag-wide r">Best, worst</th>${a30 ? '<th class="ag-wide r">30 min later</th>' : ''}</tr>${ts.map(t => { const e = ENDED[t.ended] || ['', cap(t.ended || '')];
       return `<tr><td><b>${esc(t.symbol)}</b><div class="ag-sm ag-dim" style="white-space:nowrap">${esc(t.side)} ${esc(t.shares)}${t.trim ? ', trim' : ''}</div></td><td style="white-space:nowrap">${esc(t.in)}–${esc(t.out)} <span class="ag-dim ag-wide">${mins(t.in, t.out)}</span></td><td class="r"><b>${usd(t.pnl)}</b><div class="ag-sm">${bp(t.bp)}</div></td><td>${chip(e[0], e[1])}${t.est ? ' <span class="ag-dim">estimated</span>' : ''}${/not confirmed|corrected|outside/.test(t.reason || '') ? `<div class="ag-sm ag-dim">${esc(t.reason)}</div>` : ''}</td><td class="ag-wide">${t.setup ? words(t.setup) : '—'}${num(t.confidence) ? ` <span class="ag-dim">${esc(t.confidence)}%</span>` : ''}</td><td class="ag-wide r">${num(t.bestBp) && num(t.worstBp) ? `${lvl(t.bestBp)}, ${lvl(t.worstBp)}` : '—'}</td>${a30 ? `<td class="ag-wide r">${num(t.after30Bp) ? lvl(t.after30Bp) : '—'}</td>` : ''}</tr>`; }).join('')}</table></div>`);
     if (ots.length) h += `<div style="height:8px"></div>` + box(`<div class="ag-scroll"><table><tr><th>Option position</th><th>In, out</th><th class="r">Result</th><th>Opened for, closed for</th><th class="ag-wide">Underlying, its way</th><th class="ag-wide">Why it closed</th></tr>${ots.map(t =>
-      `<tr><td><b>${esc(t.underlying)}</b> ${words(t.type)}${t.shadow ? ' (shadow)' : ''}<div class="ag-sm ag-dim">${esc(t.legs || '')}${t.expiry ? ', ' + dayName(t.expiry) : ''}</div></td><td style="white-space:nowrap">${esc(t.in || '—')}–${esc(t.out || '—')}</td><td class="r">${num(t.pnl) ? usd(t.pnl) : '—'}${t.est ? ' <span class="ag-dim">est.</span>' : ''}</td><td>${num(t.paidUsd) ? (+t.paidUsd >= 0 ? 'paid ' : 'received ') + d0(t.paidUsd) : '—'}, ${num(t.outUsd) ? (+t.outUsd >= 0 ? 'sold for ' : 'paid ') + d0(t.outUsd) : '—'}</td><td class="ag-wide">${num(t.underlyingBp) ? bp(t.underlyingBp) : '—'}</td><td class="ag-wide">${esc(t.reason)}</td></tr>`).join('')}</table></div>`);
+      `<tr><td><b>${esc(t.underlying)}</b> ${words(t.type)}${t.shadow ? ' (shadow)' : ''}<div class="ag-sm ag-dim">${esc(t.legs || '')}${t.expiry ? ', ' + dayName(t.expiry) : ''}</div></td><td style="white-space:nowrap">${esc(t.in || '—')}–${esc(t.out || '—')}</td><td class="r">${num(t.pnl) ? usd(t.pnl) : '—'}${t.est ? ' <span class="ag-dim">est.</span>' : ''}</td><td>${num(t.paidUsd) ? (+t.paidUsd >= 0 ? 'paid ' : 'received ') + d0(t.paidUsd) : '—'}, ${num(t.outUsd) ? (+t.outUsd >= 0 ? 'sold for ' : 'paid ') + d0(t.outUsd) : '—'}${num(t.bestUsd) && num(t.worstUsd) ? `<div class="ag-sm ag-dim">best ${usd(t.bestUsd)}, worst ${usd(t.worstUsd)} while held</div>` : ''}</td><td class="ag-wide">${num(t.underlyingBp) ? bp(t.underlyingBp) : '—'}</td><td class="ag-wide">${esc(t.reason)}</td></tr>`).join('')}</table></div>`);
     const posN = day.pace ? day.pace.closed : ts.length;
     set('ag-trades', sec('Closed today', ts.length ? `${pl(posN, 'share position')}${ts.length !== posN ? ` closed in ${esc(ts.length)} pieces` : ''}: ${usd(day.sharePnl)}, ${bp(day.shareBp)} scored` : '', h || none('No closed trade yet today.'))
       + (ts.length ? `<div class="ag-sm ag-dim" style="margin-top:6px">The top figure is dollars from the fills. The figure under it is the same trade scored at the prices its decisions were made at, which is what its record counts.</div>` : ''));
@@ -4017,14 +4022,21 @@ function renderAgent(d) {
     const notes = [];
     if (x && num(x.after_exit_30min_mean_bp)) notes.push(`Thirty minutes after its exits the price had gone ${bp(x.after_exit_30min_mean_bp)} further its way on average.`);
     if (cf && cf.bands) notes.push(`Stated chance against results (${pl(cf.trades_with_a_confidence, 'trade')}): ${Object.entries(cf.bands).map(([k, v]) => `said ${esc(k)}%, won ${esc(v.won_pct)}% of ${esc(v.trades)} (${bp(v.mean_bp)})`).join('; ')}.`);
+    const ye = B.your_exits, rx = B.other_exits_replayed;
+    if (ye) notes.push(`Its own exits over ${pl(ye.positions_with_attached_exits, 'position')}: targets reached ${esc(ye.targets_reached)} of ${esc(ye.targets_set)}, stops hit ${esc(ye.stops_hit)} of ${esc(ye.stops_set)}, ${esc(ye.ended_by_time_limit)} ended by the time limit. Its typical target is ${lvl(ye.median_target_distance_bp).replace(/^[+−]/, '')} away and its typical stop ${lvl(ye.median_stop_distance_bp).replace(/^[+−]/, '')} away; its trades' typical best point is ${lvl(ye.median_best_point_bp)}.`);
     if (st) notes.push(`Trades whose stop it moved: ${esc(st.trades_whose_stop_was_moved)}, mean ${bp(st.mean_bp)}.`);
     if (q) notes.push(`Trades it named and passed on, ${esc(q.passed_and_measured)} measured: they would have made ${bp(q.mean_30min_bp)} in 30 minutes${num(q.would_have_won) ? `, ${Math.round(q.would_have_won * 100)}% winners` : ''}.`);
     if (stp.length) notes.push(`<span class="ag-warn">Setups it has stopped trading:</span> ${stp.map(words).join(', ')}.${d.weekNote ? ' ' + esc(d.weekNote) : ''}`);
-    set('ag-setup', sec('Its record', `${esc(R.shareTrades)} of ${esc(R.judgedAt)} share trades`, box(gauge + stats + table) + (notes.length ? `<div class="ag-sm ag-dim" style="margin-top:6px">${notes.join('<br>')}</div>` : '')));
+    const rxRows = !rx ? [] : [['What it did', rx.what_it_did_mean_bp], ['Held to the end of the day, no exit', rx.held_to_the_end_of_day_mean_bp]]
+      .concat(Object.keys(rx.trailing_stop_added_to_its_exits_mean_bp || {}).map(k => [`A ${esc(k.replace('bp', ' bp'))} trailing stop added to its exits`, rx.trailing_stop_added_to_its_exits_mean_bp[k]]))
+      .concat(Object.keys(rx.trailing_stop_instead_of_its_exits_mean_bp || {}).map(k => [`A ${esc(k.replace('bp', ' bp'))} trailing stop instead of its exits`, rx.trailing_stop_instead_of_its_exits_mean_bp[k]]));
+    const replay = rx ? det('rx', `Other exits, replayed on the same entries (${pl(rx.positions_replayed, 'position')})`, box(`<div class="ag-scroll ag-narrow"><table><tr><th>Exit</th><th class="r">Mean a trade</th></tr>${rxRows.map(r => `<tr><td>${r[0]}</td><td class="r">${bp(r[1])}</td></tr>`).join('')}</table></div>`)
+      + `<div class="ag-sm ag-dim" style="margin-top:6px">A replay on 1-minute bars with every stop filled exactly at its level, so it is kinder than real fills. Nothing here is traded.</div>`, false) : '';
+    set('ag-setup', sec('Its record', `${esc(R.shareTrades)} of ${esc(R.judgedAt)} share trades`, box(gauge + stats + table) + (notes.length ? `<div class="ag-sm ag-dim" style="margin-top:6px">${notes.join('<br>')}</div>` : '') + replay));
   }
 
   // ───── what it decided ─────
-  const WHO = { 'fast model': ['', 'fast model'], 'trigger order': ['code', 'trigger order'], 'attached stop': ['stop', 'stop'], 'attached target': ['target', 'target'], 'time stop': ['time', 'time limit'] };
+  const WHO = { 'fast model': ['', 'fast model'], 'trigger order': ['code', 'trigger order'], 'attached stop': ['stop', 'stop'], 'attached target': ['target', 'target'], 'attached level': ['code', 'level'], 'time stop': ['time', 'time limit'] };
   const badStep = (r) => !!r.err || /no decision|not done|not opened|not confirmed|missed|no call/.test(r.act || '');
   // what it did, one action to a line: "[setup]" and "{exits}" inside the sentence are set off in grey
   const actHtml = (a, tags) => String(a || '').split(/; | \| options?: /).filter(Boolean).map((x, i) => `<div><b>${esc(x.replace(/\s*\[[a-z_]+\]|\s*\{[^}]*\}/g, ''))}</b>${(x.match(/\[([a-z_]+)\]/) ? ` <span class="ag-dim">${words(x.match(/\[([a-z_]+)\]/)[1])}</span>` : '')}${(x.match(/\{([^}]*)\}/) ? ` <span class="ag-dim">with ${esc(x.match(/\{([^}]*)\}/)[1])}</span>` : '')}${i === 0 && tags ? ' ' + tags : ''}</div>`).join('');

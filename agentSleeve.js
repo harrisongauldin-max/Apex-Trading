@@ -124,6 +124,14 @@ const CFG = {
   // by code every 15 seconds, take none of the six trigger slots, and stay as they are until the position closes or the model
   // changes them on purpose (`exits`). Every change of a stop is counted and kept with the trade.
   TIME_STOP_MIN: 5, TIME_STOP_MAX: 240,
+  // 12/15: an option position may carry exits too: a level on its underlying above and/or below, and a time limit (it is closed at 15:45 at the latest either way)
+  OPT_TIME_STOP_MAX: 360,
+  // 12/15 (Harrison: "why hold out on trailing stops?"): nothing here changes an order. After the close every closed position is
+  // replayed on 1-minute bars against trailing stops of these widths (bp behind the best point), each ADDED to the exit it used
+  // and INSTEAD of it, and against simply holding to the end of the day. The record keeps the result so the question is
+  // answered by data over 5-10 sessions. The widths are mine.
+  TRAIL_REPLAY: [20, 40, 80],
+  EXIT_REC_MIN: 5,                                    // positions with attached exits before the model is shown its exit record
   // CONFIDENCE (MG-1): each entry states the chance, 50 to 95, that it closes above its costs; the record is kept per band.
   CONF_MIN: 50, CONF_MAX: 95, CONF_BANDS: [[50, 59], [60, 69], [70, 79], [80, 95]], CONF_SHOW_MIN: 5,
   // HESITATION: on 12/14 it named the same short as "passed" 28 times and took it once, late. A trade named PASSED_SAME_MAX
@@ -424,6 +432,8 @@ function optionsView(s, m) {
   return (s.obook || []).filter(p => !p.test).map(p => ({ id: p.id, structure: p.kind, underlying: p.und, expiry: p.exp, legs: legsText(p.legs), opened: p.m != null ? hhmm(p.m) : null, minutes_held: p.m != null ? Math.round(m - p.m) : null,
     paid_usd: p.entryValue != null && p.entryValue >= 0 ? r2(p.entryValue * 100) : null, received_usd: p.entryValue != null && p.entryValue < 0 ? r2(-p.entryValue * 100) : null,
     value_now_usd: p.value != null ? r2(p.value * 100) : null, open_result_usd: p.value != null && p.entryValue != null ? r2((p.value - p.entryValue) * 100) : null, max_loss_usd: r2(p.maxLoss),
+    attached_exits: p.xa || p.xb || p.until != null ? { close_if_underlying_at_or_above: p.xa || undefined, close_if_underlying_at_or_below: p.xb || undefined, minutes_left: p.until != null ? Math.max(0, Math.round(p.until - m)) : undefined } : "none",
+    best_result_usd: p.bestUsd != null ? p.bestUsd : undefined, worst_result_usd: p.worstUsd != null ? p.worstUsd : undefined,
     setup: p.setup || undefined, acts_like_shares: p.gk && p.gk.d != null ? Math.round(p.gk.d * 100) : undefined, time_decay_usd_per_day: p.gk && p.gk.th != null ? r2(p.gk.th * 100) : undefined, per_vol_point_usd: p.gk && p.gk.v != null ? r2(p.gk.v * 100) : undefined,
     note: p.stale ? "carried from an earlier day: the system is closing it" : p.broken ? "a leg is missing at the broker: the system is closing the rest" : undefined }));
 }
@@ -541,7 +551,7 @@ function breakdown(trades, passed) {
   const tb = (m) => (m == null ? null : m < 630 ? "entered before 10:30" : m < 840 ? "entered 10:30-14:00" : "entered after 14:00");
   const hb = (x) => (x == null ? null : x < 10 ? "held under 10 min" : x <= 60 ? "held 10-60 min" : "held over 60 min");
   const fills = ts.filter(t => t.retBp != null);
-  return { share_trades: ts.length, all: ts.length ? stat(ts) : null, by_setup: group(t => t.setup || null), by_fund: group(t => t.sym || CFG.TICKER), by_side: group(t => dirWord(t.dir)), by_time_of_entry: group(t => tb(t.em)), by_holding_time: group(t => hb(t.mins)), by_who_opened: group(t => t.by || null), by_how_it_ended: group(t => t.why || null), by_confidence: confTable(ts),
+  return { share_trades: ts.length, all: ts.length ? stat(ts) : null, by_setup: group(t => t.setup || null), by_fund: group(t => t.sym || CFG.TICKER), by_side: group(t => dirWord(t.dir)), by_time_of_entry: group(t => tb(t.em)), by_holding_time: group(t => hb(t.mins)), by_who_opened: group(t => t.by || null), by_how_it_ended: group(t => t.why || null), by_confidence: confTable(ts), your_exits: exitRecord(ts), other_exits_replayed: exitReplay(ts),
            stops: (() => { const a = ts.filter(t => t.sm != null); return a.length ? { trades_whose_stop_was_moved: a.length, mean_bp: r2(_mean(a.map(t => t.refBp))), never_moved: ts.filter(t => t.why && t.sm == null).length } : null; })(),
            measured_cost_bp_per_round_trip: fills.length ? r2(_mean(fills.map(t => t.refBp - t.retBp))) : null, exit_feedback: exitFeedback(ts), passed_trades: passedStats(passed) };
 }
@@ -580,7 +590,33 @@ const allPassed = (s, mem) => ((mem && mem.passed) || []).concat(s && !s.final &
 const exitKind = (reason) => { const r = String(reason || ""); return /attached stop/.test(r) ? "stop" : /attached target/.test(r) ? "target" : /time stop/.test(r) ? "time" : /trigger order/.test(r) ? "trigger" : /alarm/.test(r) ? "alarm" : /fast model/.test(r) ? "fast" : /close|flatten|15:5/.test(r) ? "close" : "model"; };
 const recOf = (s, t) => ({ day: s.day, rev: s.rev, sym: t.sym || CFG.TICKER, dir: t.dir, mins: Math.round(t.exitM - t.entryM), refBp: t.refBp, retBp: t.retBp, est: t.est || undefined, em: t.entryM, by: t.by || undefined,
   setup: t.setup || undefined, conf: t.conf || undefined, why: exitKind(t.reason), sm: t.stopMoves || undefined, pieces: t.pieces > 1 ? t.pieces : undefined, adds: t.adds || undefined, best: t.best != null ? t.best : undefined, worst: t.worst != null ? t.worst : undefined,
-  a15: t.fb && t.fb.a15 != null ? t.fb.a15 : undefined, a30: t.fb && t.fb.a30 != null ? t.fb.a30 : undefined, aC: t.fb && t.fb.aC != null ? t.fb.aC : undefined });
+  a15: t.fb && t.fb.a15 != null ? t.fb.a15 : undefined, a30: t.fb && t.fb.a30 != null ? t.fb.a30 : undefined, aC: t.fb && t.fb.aC != null ? t.fb.aC : undefined,
+  // its attached exits as distances from the entry (bp; the stop negative), the time limit in minutes, and the nightly replay of other exits
+  sd: t.stop0 > 0 && t.entryRef > 0 ? r2(t.dir * (t.stop0 / t.entryRef - 1) * 1e4) : undefined, td: t.targetAt > 0 && t.entryRef > 0 ? r2(t.dir * (t.targetAt / t.entryRef - 1) * 1e4) : undefined,
+  tl: t.until != null && t.entryM != null ? Math.round(t.until - t.entryM) : undefined, rx: t.rx ? REPLAY_KEYS().map(k => (t.rx[k] != null ? t.rx[k] : null)) : undefined });
+const REPLAY_KEYS = () => CFG.TRAIL_REPLAY.flatMap(w => ["a" + w, "o" + w]).concat(["hold"]);
+const _median = (v) => { const x = (v || []).filter(n => n != null && Number.isFinite(+n)).map(Number).sort((a, b) => a - b); return x.length ? r2(x.length % 2 ? x[(x.length - 1) / 2] : (x[x.length / 2 - 1] + x[x.length / 2]) / 2) : null; };
+// its own exits, measured (12/15): how often the target, the stop and the time limit ended a trade, and how far away it set them
+// against how far its trades usually run. A measurement for it to act on, not a rule. null until EXIT_REC_MIN positions carry exits.
+function exitRecord(ts) {
+  const a = (ts || []).filter(t => t && t.refBp != null && (t.sd != null || t.td != null || t.tl != null));
+  if (a.length < CFG.EXIT_REC_MIN) return null;
+  const T = a.filter(t => t.td != null), S = a.filter(t => t.sd != null), L = a.filter(t => t.tl != null), win = a.filter(t => t.refBp > 0), lose = a.filter(t => t.refBp <= 0);
+  return { positions_with_attached_exits: a.length, targets_set: T.length, targets_reached: T.filter(t => t.why === "target").length, stops_set: S.length, stops_hit: S.filter(t => t.why === "stop").length, ended_by_time_limit: a.filter(t => t.why === "time").length,
+           median_target_distance_bp: _median(T.map(t => Math.abs(t.td))), median_stop_distance_bp: _median(S.map(t => Math.abs(t.sd))), median_time_limit_min: _median(L.map(t => t.tl)), median_best_point_bp: _median(a.map(t => t.best)),
+           mean_winner_bp: win.length ? r2(_mean(win.map(t => t.refBp))) : null, mean_loser_bp: lose.length ? r2(_mean(lose.map(t => t.refBp))) : null,
+           read_it_as: "a target further away than your trades usually run is rarely reached before the time limit; a stop wider than what your winners make needs a high win rate. Measurements, not rules." };
+}
+// the nightly replay, summed up: what the exits it did NOT use would have made on the same entries
+function exitReplay(ts) {
+  const a = (ts || []).filter(t => t && t.refBp != null && Array.isArray(t.rx)), K = REPLAY_KEYS();
+  if (!a.length) return null;
+  const mean = (i) => { const v = a.map(t => t.rx[i]).filter(x => x != null); return v.length ? r2(_mean(v)) : null; };
+  const added = {}, only = {};
+  CFG.TRAIL_REPLAY.forEach((w) => { added[w + "bp"] = mean(K.indexOf("a" + w)); only[w + "bp"] = mean(K.indexOf("o" + w)); });
+  return { positions_replayed: a.length, what_it_did_mean_bp: r2(_mean(a.map(t => t.refBp))), held_to_the_end_of_day_mean_bp: mean(K.indexOf("hold")), trailing_stop_added_to_its_exits_mean_bp: added, trailing_stop_instead_of_its_exits_mean_bp: only,
+           read_it_as: "same entries, other exits, on 1-minute bars with the stop filled at its level: a replay, kinder than real fills. A trail is measured from the best point; 'instead' holds until the trail is hit or the day ends." };
+}
 const todayTrades = (s) => posTrades(s).map(t => recOf(s, t));
 const allTrades = (s, mem) => ((mem && mem.trades) || []).concat(s && !s.final && !((mem && mem.days) || []).some(x => x.day === s.day) ? todayTrades(s) : []);
 // where it stands against the pace it is asked to keep
@@ -622,7 +658,7 @@ const shownLine = (l) => clip(String(l).replace(/ \[(?:\d+ trigger orders?:|wake
 const FIXED_TOP = ["notebook", "recent_lessons", "funds_you_can_hold", "premarket"];
 const FIXED_TODAY = ["day_type_you_called", "playbook"], FIXED_OPTS = ["on", "structures", "size", "positions_limit", "max_loss_per_position_usd", "entries_limit", "system_closes_at"];
 const FIXED_TICKER = ["tracks", "prior_close", "prior_day", "daily_closes_last_20", "avg_day_range_pct"], FIXED_CONTEXT = ["note", "daily_closes_last_5"], FIXED_FUND = ["tracks", "daily_closes_last_5", "avg_day_range_pct"];
-const FIXED_RECORD = ["closed_trades", "mean_bp_per_trade", "win_rate", "beat_share_of_coin_flip_twins", "judged_at_trades", "assumed_cost_bp_round_trip", "last_10_trades", "setups_you_stopped", "options", "confidence"];
+const FIXED_RECORD = ["closed_trades", "mean_bp_per_trade", "win_rate", "beat_share_of_coin_flip_twins", "judged_at_trades", "assumed_cost_bp_round_trip", "last_10_trades", "setups_you_stopped", "options", "confidence", "your_exits"];
 function splitPacket(pk) {
   const now = JSON.parse(JSON.stringify(pk)), fixed = {};
   const move = (from, to, keys) => { if (!from || typeof from !== "object") return; for (const k of keys) if (k in from) { to[k] = from[k]; delete from[k]; } };
@@ -674,7 +710,7 @@ function buildPacket(x) {
     record: { closed_trades: sc.n, mean_bp_per_trade: r2(sc.meanBp), win_rate: sc.n ? +(sc.win).toFixed(2) : null,
               beat_share_of_coin_flip_twins: sc.n >= 10 ? +sc.twinPct.toFixed(2) : null, judged_at_trades: CFG.REVIEW_TRADES, assumed_cost_bp_round_trip: 2 * CFG.COST_BP,
               last_10_trades: ((mem && mem.trades) || []).slice(-10).map(t => ({ day: t.day, side: dirWord(t.dir), symbol: t.sym || CFG.TICKER, setup: t.setup || undefined, minutes: t.mins, result_bp: t.refBp })),
-              by_setup: setupTable(allTrades(s, mem)), exits: exitLine(allTrades(s, mem)), confidence: confTable((mem && mem.trades) || []) || undefined, setups_you_stopped: Object.keys(stopsOf(mem)).length ? stopsOf(mem) : undefined,
+              by_setup: setupTable(allTrades(s, mem)), exits: exitLine(allTrades(s, mem)), confidence: confTable((mem && mem.trades) || []) || undefined, your_exits: exitRecord((mem && mem.trades) || []) || undefined, setups_you_stopped: Object.keys(stopsOf(mem)).length ? stopsOf(mem) : undefined,
               options: optRecord(mem) },
     notebook: (mem && mem.notebook) || "",
     recent_lessons: ((mem && mem.lessons) || []).slice(-3),
@@ -777,6 +813,12 @@ const OPTION_HELP = [
   "`max_loss_usd`. Every option you sell is covered by one you buy. Two positions cannot use the same contract: a structure that would is not",
   "opened, and the decision line says why. `options_close` lists the ids to close. Every leg costs its bid-ask spread on the way in and on the",
   "way out, so a four-leg condor is the dearest to trade. The system closes every option position at 15:45.",
+  "EXITS ON AN OPTION POSITION. `close_above` and `close_below` are prices of the UNDERLYING and `time_stop_min` is a clock. Give them when",
+  "you open a position, or later in `option_exits` by id. Code checks them every 15 seconds and closes the position when one is reached;",
+  "they stay with it until it closes and you do not resend them. Which level is your stop depends on the structure: for a bear put spread",
+  "or a long put the upper level is the stop and the lower one takes the gain; for a bull call spread or a long call the reverse; for a",
+  "credit spread or a condor both are stops. A position with none is held until you close it or 15:45. `option_positions` shows each",
+  "one's `attached_exits` and its best and worst result so far.",
   "`options_pricing` (a table, read every 30 minutes; `read_at` says when) shows what options cost: for each underlying and each expiry you",
   "can choose, the implied volatility, what the at-the-money straddle costs and the move it implies (`move_it_implies_pct`), and from 10:00",
   "`implied_over_forecast`: implied volatility against this system's forecast of today's realized volatility. Under 1 options are cheap",
@@ -798,6 +840,9 @@ const SYSTEM = {
     "you can state in your `reason`: on 12/14 your trades reached +35 bp at their best point on average and closed at -3, and your own review",
     "put that down to stops pulled to breakeven within a decision or two. To bank part of a winner use a `trim` trigger at a level, not a tighter stop. Every move",
     "of a stop is counted (`stop_moved_times`) and kept with the trade.",
+    "`record.your_exits` (shown once 5 positions have carried exits) is the measurement of your own exits: how often a target, a stop and a",
+    "time limit ended a trade, and how far away you set them against how far your trades usually run (`median_best_point_bp`). Read it",
+    "before you choose the next stop and target. It is a measurement, not a rule.",
     "TRIGGER ORDERS. `triggers` is the list of orders you want standing. Each says: if `watch_symbol` trades at or above / at or below `price`,",
     "then go long, short or flat in `trade_symbol`. Code carries it out within about 15 seconds, without calling you, once. `triggers_keep`:",
     "true leaves the standing ones exactly as they are (do not resend a list you are not changing); false replaces them with `triggers` (an",
@@ -935,7 +980,15 @@ const OPTION_FIELDS = {
     underlying: { type: "string", enum: CFG.OPT_ON },
     expiry: { type: "string", enum: ["near", "far"] },
     width: { type: "string", enum: ["narrow", "wide"], description: "Distance between the strikes of a spread or condor. Ignored for the other structures." },
-    setup: { type: "string", enum: CFG.SETUPS, description: "The kind of trade this is." } }) },
+    setup: { type: "string", enum: CFG.SETUPS, description: "The kind of trade this is." },
+    close_above: { type: "number", description: "Close this position when its UNDERLYING trades at or above this price. It stays with the position until it closes. 0 = none." },
+    close_below: { type: "number", description: "Close this position when its UNDERLYING trades at or below this price. 0 = none." },
+    time_stop_min: { type: "integer", description: `Close it this many minutes after it opens if it is still open, ${CFG.TIME_STOP_MIN} to ${CFG.OPT_TIME_STOP_MAX}. 0 = none.` } }) },
+  option_exits: { type: "array", description: "Change the attached exits of option positions you HOLD. Leave empty to leave them as they are.", items: _obj({
+    id: { type: "integer", description: "The position's id (from option_positions)." },
+    close_above: { type: "number", description: "A new upper level on the underlying; 0 = leave as it is; -1 = remove." },
+    close_below: { type: "number", description: "A new lower level on the underlying; 0 = leave as it is; -1 = remove." },
+    time_stop_min: { type: "integer", description: "Minutes from now; 0 = leave as it is; -1 = remove." } }) },
   options_close: { type: "array", items: { type: "integer" }, description: "Ids (from option_positions) of the option positions to close now. Empty = none." } };
 const OPTION_TRIGGER_ITEM = _obj({
   watch_symbol: { type: "string", enum: TRADABLE(), description: "The fund or stock whose price is watched." },
@@ -1050,6 +1103,24 @@ const _conf = (v) => { const n = Math.round(+v); return Number.isFinite(n) && n 
 const _extra = (o) => ({ stop: _level(o.stop_price), target: _level(o.target_price), mins: _mins(o.time_stop_min), conf: _conf(o.confidence_pct) });
 // a change to a held position's exits: number = set, null = leave, false = remove
 const _chg = (v, f) => (+v < 0 ? false : f(v));
+// ---------- exits attached to an OPTION position (12/15; Harrison: "Build exits for options") ----------
+// A level on the UNDERLYING above and/or below, and a time limit. Which level is the stop depends on the structure (for a
+// bear put spread the upper one, for a condor both), so they are named by direction, not by purpose. Checked every 15
+// seconds in watch(); the position is closed through closeOptionPos like any other close.
+const _omins = (v) => { const n = Math.round(+v); return Number.isFinite(n) && n > 0 ? Math.max(CFG.TIME_STOP_MIN, Math.min(CFG.OPT_TIME_STOP_MAX, n)) : null; };
+const _oexit = (o, chg) => ({ above: chg ? _chg(o.close_above, _level) : _level(o.close_above), below: chg ? _chg(o.close_below, _level) : _level(o.close_below), mins: chg ? _chg(o.time_stop_min, _omins) : _omins(o.time_stop_min) });
+const optExitsText = (p) => [p.xa ? `closes at or above ${p.xa}` : "", p.xb ? `closes at or below ${p.xb}` : "", p.until != null ? `until ${hhmm(p.until)}` : ""].filter(Boolean).join(", ");
+// set or change them. e: { above, below, mins } where a number sets, null leaves and false removes. -> what was done, in words
+function setOptExits(p, e, at, m) {
+  const did = [];
+  if (e.above === false) { if (p.xa) { delete p.xa; did.push("upper level removed"); } }
+  else if (e.above && e.above !== p.xa) { if (!(at > 0) || e.above <= at) did.push(`close_above ${e.above} refused: the price is already at or above it`); else { p.xa = e.above; did.push(`closes at or above ${e.above}`); } }
+  if (e.below === false) { if (p.xb) { delete p.xb; did.push("lower level removed"); } }
+  else if (e.below && e.below !== p.xb) { if (!(at > 0) || e.below >= at) did.push(`close_below ${e.below} refused: the price is already at or below it`); else { p.xb = e.below; did.push(`closes at or below ${e.below}`); } }
+  if (e.mins === false) { if (p.until != null) { delete p.until; did.push("time limit removed"); } }
+  else if (e.mins) { p.until = Math.min(m + e.mins, CFG.OPT_FLAT_MIN); did.push(`until ${hhmm(p.until)}`); }
+  return did.join(", ");
+}
 function cleanExits(list) {
   const out = {};
   for (const x of Array.isArray(list) ? list : []) if (x && TRADABLE().includes(x.symbol)) out[x.symbol] = { symbol: x.symbol, stop: _chg(x.stop_price, _level), target: _chg(x.target_price, _level), mins: _chg(x.time_stop_min, _mins) };
@@ -1098,7 +1169,7 @@ function _optFields(inp) {
   const open = [], close = [];
   for (const o of Array.isArray(inp.options_open) ? inp.options_open : []) {
     if (!o || !(o.structure in OPT_KINDS) || !CFG.OPT_ON.includes(o.underlying)) continue;
-    open.push({ structure: o.structure, underlying: o.underlying, expiry: o.expiry === "far" ? "far" : "near", width: o.width === "wide" ? "wide" : "narrow", setup: _setup(o.setup) });
+    open.push({ structure: o.structure, underlying: o.underlying, expiry: o.expiry === "far" ? "far" : "near", width: o.width === "wide" ? "wide" : "narrow", setup: _setup(o.setup), x: _oexit(o, false) });
     if (open.length >= CFG.OPT_MAX_POS) break;
   }
   for (const id of Array.isArray(inp.options_close) ? inp.options_close : []) if (Number.isInteger(+id) && +id > 0 && !close.includes(+id)) close.push(+id);
@@ -1106,7 +1177,9 @@ function _optFields(inp) {
   let closeAllOpts = false;
   if (!Array.isArray(inp.options_open) && (inp.option === "buy_call" || inp.option === "buy_put")) open.push({ structure: inp.option === "buy_call" ? "long_call" : "long_put", underlying: CFG.OPT_ON.includes(inp.option_underlying) ? inp.option_underlying : CFG.OPT_ON[0], expiry: inp.option_expiry === "far" ? "far" : "near", width: "narrow" });
   if (!Array.isArray(inp.options_close) && inp.option === "close") closeAllOpts = true;
-  return { optOpen: open, optClose: close, optCloseAll: closeAllOpts };
+  const ex = {};
+  for (const e of Array.isArray(inp.option_exits) ? inp.option_exits : []) if (e && Number.isInteger(+e.id) && +e.id > 0) ex[+e.id] = Object.assign({ id: +e.id }, _oexit(e, true));
+  return { optOpen: open, optClose: close, optCloseAll: closeAllOpts, optExits: Object.values(ex) };
 }
 // a Messages API response -> { orders, flatAll, option…, triggers, guidance, reason, notebook, wake… } | null (anything else is "no decision")
 function parseDecision(body) {
@@ -1335,7 +1408,7 @@ function applyExit(s, sym, px, ref, m, reason, est, part) {
   const t = { sym, dir: p.dir, qty: q, entryM: p.entryM, exitM: m, entryPx: r4(p.entryPx), exitPx: px, entryRef: r4(p.entryRef), exitRef: ref,
               pnl: +(p.dir * (px - p.entryPx) * q).toFixed(2), retBp: est ? null : r2(p.dir * (px / p.entryPx - 1) * 1e4),
               refBp, reason, est: !!est || p.note === "adopted", by: p.by || null, pid: p.pid || null, setup: p.setup || null, best: r2(p.best || 0), worst: r2(p.worst || 0), part: whole ? undefined : true, adds: p.adds || undefined,
-              conf: p.conf || undefined, stop0: p.stop0 != null ? p.stop0 : undefined, stopAt: p.stop || undefined, targetAt: p.target || undefined, stopMoves: p.stopMoves || undefined, stopTightened: p.stopTightened || undefined };
+              conf: p.conf || undefined, stop0: p.stop0 != null ? p.stop0 : undefined, stopAt: p.stop || undefined, targetAt: p.target || undefined, stopMoves: p.stopMoves || undefined, stopTightened: p.stopTightened || undefined, until: p.until != null ? p.until : undefined };
   s.trades.push(t);
   if (whole) delete s.book[sym]; else p.qty -= q;
   mirror(s);
@@ -1348,6 +1421,22 @@ const r4 = (v) => (v == null || !Number.isFinite(+v) ? null : +(+v).toFixed(4));
 //                                                       price to 15 and 30 minutes later and to the last bar (null if the day ended first)
 //   passed.bp30 / bpC: what the trade it did not take would have made 30 minutes on and at the last bar
 // -> pieces measured. A failed bar read measures nothing (the live best / worst from decision prices stay).
+// One closed position against other exits, on the day's 1-minute bars. For each width W: aW = a stop W bp behind the best point
+// ADDED to what it did (its own exit still ends the trade if the trail has not); oW = that trail INSTEAD of its exits, held until
+// hit or FLAT_MIN; hold = held to FLAT_MIN with no exit. The trail starts W below the entry. A bar's adverse extreme is tested
+// against the best point of the bars before it, and a hit is filled at the stop level: no slippage, so this is kinder than a fill.
+function replayExits(bars, dir, ref, entryM, exitM, actual) {
+  const run = (W, until) => { let best = 0;
+    for (const b of bars) { if (!(b.m > entryM && b.m <= until)) continue;
+      const adv = dir * ((dir > 0 ? b.l : b.h) / ref - 1) * 1e4, fav = dir * ((dir > 0 ? b.h : b.l) / ref - 1) * 1e4;
+      if (adv <= best - W) return r2(best - W);
+      if (fav > best) best = fav; }
+    return null; };
+  const end = bars.filter(b => b.m <= CFG.FLAT_MIN).pop(), held = end && end.m > entryM ? r2(dir * (end.c / ref - 1) * 1e4) : null, out = {};
+  for (const W of CFG.TRAIL_REPLAY) { const a = run(W, Math.ceil(exitM)), o = run(W, CFG.FLAT_MIN); out["a" + W] = a != null ? a : r2(actual); out["o" + W] = o != null ? o : held; }
+  out.hold = held;
+  return out;
+}
 async function addFeedback(s, now) {
   const want = [...new Set([...(s.trades || []).map(t => t.sym || CFG.TICKER), ...(s.passed || []).map(x => x.sym)])];
   if (!want.length) return 0;
@@ -1370,6 +1459,12 @@ async function addFeedback(s, now) {
     t.fb = { best: r2(best), worst: r2(worst), bestMin, a15: after(15), a30: after(30), aC: lastM > t.exitM + 1 ? r2(t.dir * (d.bars[d.bars.length - 1].c / out - 1) * 1e4) : null };
     t.best = t.fb.best; t.worst = t.fb.worst;
     n++;
+  }
+  // each closed position against the exits it did not use (see TRAIL_REPLAY): kept on the position's last piece
+  for (const t of posTrades(s)) {
+    const d = days[t.sym || CFG.TICKER], last = (s.trades || []).filter(z => (t.pid != null ? z.pid === t.pid : z.sym === t.sym && z.entryM === t.entryM)).pop();
+    if (!d || !last || !(t.entryRef > 0) || t.refBp == null) continue;
+    last.rx = replayExits(d.bars, t.dir, t.entryRef, t.entryM, t.exitM, t.refBp);
   }
   for (const x of s.passed || []) {
     const d = days[x.sym];
@@ -1401,7 +1496,7 @@ function posTrades(s) {
     out.push({ sym: first.sym || CFG.TICKER, dir: first.dir, qty: g.reduce((x, t) => x + t.qty, 0), entryM: Math.min(...g.map(t => t.entryM)), exitM: Math.max(...g.map(t => t.exitM)),
                refBp: wavg(t => t.refBp), retBp: g.some(t => t.retBp == null) ? null : wavg(t => t.retBp), pnl: r2(g.reduce((x, t) => x + (t.pnl || 0), 0)), by: first.by || null, setup: first.setup || null,
                reason: last.reason, est: g.some(t => t.est), pieces: g.length, adds: last.adds || 0, pid: first.pid != null ? first.pid : null,
-               conf: first.conf || null, stopMoves: last.stopMoves || 0, stopTightened: last.stopTightened || 0, hadStop: g.some(t => t.stop0 != null), hadTarget: g.some(t => t.targetAt != null),
+               conf: first.conf || null, stopMoves: last.stopMoves || 0, stopTightened: last.stopTightened || 0, hadStop: g.some(t => t.stop0 != null), hadTarget: g.some(t => t.targetAt != null), entryRef: first.entryRef || null, stop0: (g.find(t => t.stop0 != null) || {}).stop0 || null, targetAt: last.targetAt || null, until: last.until != null ? last.until : null, rx: last.rx || null,
                best: Math.max(...g.map(t => t.best != null ? t.best : -Infinity)), worst: Math.min(...g.map(t => t.worst != null ? t.worst : Infinity)),
                fb: last.fb ? { a15: last.fb.a15, a30: last.fb.a30, aC: last.fb.aC } : null });
   }
@@ -1983,6 +2078,8 @@ async function optionPricing(s, px, m, now, state) {
   }
   return rows.length ? { read_at: read, forecast_realized_vol_today_pct: Object.keys(fcs).length ? fcs : null, columns: PRICING_COLS, rows } : null;
 }
+// the pricing view a decision was sent, in one cell of the decisions file (12/15: no file showed whether the model received it)
+const opxText = (v) => (v && Array.isArray(v.rows) && v.rows.length ? v.rows.map(r => `${r[0]} ${r[1]} iv ${r[5]}% move ${r[7]}%${r[8] != null ? ` implied/forecast ${r[8]}` : ""}`).join("; ") + ` (read ${Object.entries(v.read_at || {}).map(([k, t]) => `${k} ${t}`).join(", ")})` : "");
 const optCapHit = (s) => CFG.OPT_MAX_ENTRIES > 0 && ((s && s.optChanges) || 0) >= CFG.OPT_MAX_ENTRIES;
 const optHeld = (state) => ((state && state.positions) || []).find(p => p && p._agentHold) || null;      // a position opened through executeTrade by the 12/11 build
 const obookOf = (s) => s.obook || (s.obook = []);
@@ -2053,7 +2150,9 @@ function pushOptTrade(s, p, exitValue, m, px, reason, est) {
   const pnl = exitValue != null && p.entryValue != null ? +((exitValue - p.entryValue) * 100).toFixed(2) : null;
   const t = { id: p.id, und: p.und, type: p.kind.replace(/_/g, " "), kind: p.kind, strike: legsText(p.legs), exp: p.exp, entryM: p.m != null ? p.m : null, exitM: m, entryRef: p.ref || null, exitRef,
               dirBp: p.bias && p.ref > 0 && exitRef > 0 ? r2(p.bias * (exitRef / p.ref - 1) * 1e4) : null, premIn: p.entryValue, premOut: exitValue, pnl, pct: pnl != null && p.maxLoss > 0 ? r2(pnl / p.maxLoss * 100) : null,
-              maxLoss: p.maxLoss, reason: String(reason || ""), by: p.by || null, shadow: !!p.shadow, est: !!(est || p.est), setup: p.setup || null };
+              maxLoss: p.maxLoss, reason: String(reason || ""), by: p.by || null, shadow: !!p.shadow, est: !!(est || p.est), setup: p.setup || null,
+              best: [p.bestUsd, pnl].some(v => v != null) ? Math.max(...[p.bestUsd, pnl].filter(v => v != null)) : null, worst: [p.worstUsd, pnl].some(v => v != null) ? Math.min(...[p.worstUsd, pnl].filter(v => v != null)) : null,
+              xa: p.xa || null, xb: p.xb || null, until: p.until != null ? p.until : null };
   if (p.test) { s.otestDone = Object.assign({}, t, { fill: p.fillOut || null }); return t; }   // the plumbing test: in no record or score
   if (!s.optTrades) s.optTrades = [];
   s.optTrades.push(t);
@@ -2078,6 +2177,7 @@ async function markOptions(s) {
     const sn = await optIO().snaps([...new Set(book.flatMap(p => p.legs.map(l => l.sym)))]);
     for (const p of book) {
       if (p.legs.every(l => sn && sn[l.sym] && sn[l.sym].mid > 0)) p.value = +p.legs.reduce((a, l) => a + l.side * sn[l.sym].mid, 0).toFixed(4);
+      if (p.value != null && p.entryValue != null) { const g = r2((p.value - p.entryValue) * 100); if (p.bestUsd == null || g > p.bestUsd) p.bestUsd = g; if (p.worstUsd == null || g < p.worstUsd) p.worstUsd = g; }   // best and worst open result, as shares have
       // the position's greeks per share = sum over legs of side x greek (x100 for one contract). Kept only when every leg has them.
       const sum = (f) => (p.legs.every(l => sn && sn[l.sym] && sn[l.sym][f] != null) ? +p.legs.reduce((a, l) => a + l.side * sn[l.sym][f], 0).toFixed(4) : null);
       const g = { d: sum("delta"), g: sum("gamma"), th: sum("theta"), v: sum("vega") };
@@ -2131,11 +2231,12 @@ async function openOption(s, req, m, px, log, kind, state) {
   const id = (s.oseq = (s.oseq || 0) + 1);
   const pos = { id, kind: req.structure, und, exp: b.exp, dte: b.dte, legs: b.legs.map(l => ({ sym: l.sym, type: l.type, strike: l.strike, side: l.side })), entryValue: null, value: null, maxLoss: b.maxLoss, bias: b.bias, m, ref: px[und], by: WHO(kind), setup: req.setup || "other" };
   if (req.test) pos.test = true;
+  const xnote = req.x ? setOptExits(pos, req.x, px[und], m) : "", xtxt = xnote ? ` {${xnote}}` : "";
   const said = (v) => `${v >= 0 ? "paid" : "received"} $${Math.abs(v * 100).toFixed(0)}; the most it can lose is $${Math.round(b.maxLoss)}`;
   if (s.mode !== "live") {
     Object.assign(pos, { entryValue: b.worst, value: b.mid, shadow: true }); book.push(pos); if (!pos.test) s.optChanges = (s.optChanges || 0) + 1;
     log("trade", `[AGENT-SLEEVE] SHADOW OPTION #${id} ${label} ${b.exp} [${legsText(pos.legs)}] — ${said(b.worst)} (nothing sent)`);
-    return `${label} #${id} opened (shadow)`;
+    return `${label} #${id} opened (shadow)${xtxt}`;
   }
   s.oflight = pos.legs.map(l => l.sym);                               // owned from before the order goes out, so no other book picks the contracts up
   const r = await sendOrder(optOrderBody(pos.legs, true, `agopt-${s.day.replace(/-/g, "")}-${m}-${kind}o${id}`));
@@ -2152,7 +2253,7 @@ async function openOption(s, req, m, px, log, kind, state) {
   if (pos.test) pos.fillIn = fillShape(r.order, pos.legs);
   book.push(pos); s.oflight = []; if (!pos.test) s.optChanges = (s.optChanges || 0) + 1;
   log("trade", `[AGENT-SLEEVE] OPTION #${id} ${label} ${b.exp} (${b.dte}DTE) [${legsText(pos.legs)}] — ${said(f.v)}${f.est ? " (price estimated from the quotes)" : ""}`);
-  return `${label} #${id} opened`;
+  return `${label} #${id} opened${xtxt}`;
 }
 // close one position (the legs the broker still holds). -> true when it is out of the book
 async function closeOptionPos(s, p, m, px, reason, log, kind) {
@@ -2238,6 +2339,12 @@ async function applyOptionOrders(s, dec, m, px, log, kind, state) {
     notes.push((await closeOptionPos(s, p, m, px, "agent" + (WHO(kind) && WHO(kind) !== "strong model" ? ` (${WHO(kind)})` : ""), log, kind)) ? `option #${id} closed` : `option #${id} (close not confirmed)`);
   }
   for (const o of dec.optOpen || []) notes.push(await openOption(s, o, m, px, log, kind, state));
+  for (const e of dec.optExits || []) {
+    const p = book.find(x => x.id === e.id && !x.test);
+    if (!p) { notes.push(`exits option #${e.id} (no such position)`); continue; }
+    const did = setOptExits(p, e, px[p.und], m);
+    if (did) notes.push(`exits option #${e.id}: ${did}`);
+  }
   return notes.length ? " | options: " + notes.join("; ") : "";
 }
 // close every option position (15:45, a stop, the end of the day, a carried-over book). -> true when none is left
@@ -2361,7 +2468,7 @@ async function runDecision(s, m, px, days, now, state, log, wokenBy, deps) {
   if ((up || dn) && m < CFG.LAST) s.wake = { sym: dec.wakeSym, above: up, below: dn, setM: m };
   const line = `${hhmm(m)}${wokenBy ? " (woken: " + wokenBy + ")" : ""} ${done.note || "hold"}${optNote}${trig.length ? (keptTrig ? ` [${trig.length} trigger order${trig.length > 1 ? "s" : ""} kept]` : ` [${trig.length} trigger order${trig.length > 1 ? "s" : ""}: ${trig.map(t => `${t.watch} ${t.when} ${t.price} → ${t.action} ${t.trade}`).join(", ")}]`) : ""}${(s.otrig || []).length ? ` [${s.otrig.length} option trigger${s.otrig.length > 1 ? "s" : ""}${keptOpt ? " kept" : ": " + s.otrig.map(o => `${o.watch} ${o.when} ${o.price} → ${o.structure} ${o.und}`).join(", ")}]` : ""}${dropped ? ` (${dropped} trigger order${dropped > 1 ? "s" : ""} dropped: already true or no price)` : ""}${s.wake ? ` [wake ${s.wake.sym} ${s.wake.below || "–"} / ${s.wake.above || "–"}]` : ""}: ${dec.reason}`;
   s.log.push(clip(line, 320)); if (s.log.length > 220) s.log.shift();
-  note(s, Object.assign({ m, who: whoD, model, px, act: (done.note || "hold") + optNote, why: dec.reason, woke: wokenBy || undefined,
+  note(s, Object.assign({ m, who: whoD, model, px, act: (done.note || "hold") + optNote, why: dec.reason, woke: wokenBy || undefined, opx: opxText(optPricing) || undefined,
     trig: trig.length ? trig.map(t => `${t.watch} ${t.when} ${t.price} -> ${t.action} ${t.trade}${t.action === "flat" ? "" : " " + t.pct + "%"}${t.action === "trim" ? " of the position" : ""}`).join("; ") : undefined,
     wake: s.wake ? `${s.wake.sym} below ${s.wake.below || "-"} / above ${s.wake.above || "-"}` : undefined, guid: s.guidance !== guidWas ? s.guidance : undefined, nn: newsFresh || undefined }, before, meta));
   if (!done.acted) log("scan", `[AGENT-SLEEVE] ${line}`);
@@ -2435,11 +2542,12 @@ async function watch(s, p, now, state, log, deps) {
   const heldStocks = CFG.NEWS_WAKE && (s.newsWakes || 0) < CFG.NEWS_WAKE_MAX ? Object.keys(peekBook(s)).filter(k => STOCKS().includes(k) && !(p.min - ((s.newsWakeAt || {})[k] || -1e9) < CFG.NEWS_WAKE_GAP_MIN)) : [], newsOn = heldStocks.length > 0 && canWake;
   const held = Object.keys(peekBook(s));                              // what it holds is read too: fresher prices on the tab, and best/worst points measured every 15 s
   const otrig = CFG.OPT_ENABLED ? s.otrig || [] : [];
-  if (s.halt || (!trig.length && !otrig.length && !wakeOn && !newsOn && !held.length) || p.min < CFG.FIRST || p.min >= CFG.FLAT_MIN) return false;
+  const oex = CFG.OPT_ENABLED ? (s.obook || []).filter(o => !o.test && !o.stale && (o.xa || o.xb || o.until != null) && (o.tries || 0) < 6) : [];   // option positions with an exit attached
+  if (s.halt || (!trig.length && !otrig.length && !oex.length && !wakeOn && !newsOn && !held.length) || p.min < CFG.FIRST || p.min >= CFG.FLAT_MIN) return false;
   if (now - _lastPoll < CFG.WAKE_POLL_S * 1000) return false;
   _lastPoll = now;
   const wk = wakeOn ? s.wake.sym || CFG.TICKER : null;
-  const want = [...new Set([...(wk ? [wk] : []), ...trig.flatMap(t => [t.watch, t.trade]), ...otrig.flatMap(o => [o.watch, o.und]), ...held])];
+  const want = [...new Set([...(wk ? [wk] : []), ...trig.flatMap(t => [t.watch, t.trade]), ...otrig.flatMap(o => [o.watch, o.und]), ...oex.map(o => o.und), ...held])];
   const live = want.length ? await lastTrades(want) : {};
   trackBook(s, live);
   if (Object.keys(live).length) { s.lastPx = Object.assign({}, s.lastPx, live); stampPx(s, live, now); }
@@ -2470,6 +2578,28 @@ async function watch(s, p, now, state, log, deps) {
         log("scan", `[AGENT-SLEEVE] ${line}`);
       }
       s.lastPx = px; did = true;
+    }
+  }
+  // the same for option positions: a level on the underlying, or the time limit
+  const odue = oex.map(o => { const lp = live[o.und], why = lp > 0 && o.xa && lp >= o.xa ? "above" : lp > 0 && o.xb && lp <= o.xb ? "below" : o.until != null && p.min >= o.until ? "time" : null; return why ? { o, why, lp } : null; }).filter(Boolean);
+  if (odue.length) {
+    const px = Object.assign({}, s.lastPx, live);
+    if (await syncOptions(s, mm, log)) {                              // never act on a book that cannot be checked; tried again at the next read
+      for (const d of odue) {
+        const o = d.o;
+        if (!obookOf(s).includes(o)) continue;
+        const label = `option #${o.id} (${o.und} ${o.kind.replace(/_/g, " ")})`, reason = d.why === "time" ? "time stop" : "attached level";
+        const whyTxt = d.why === "time" ? `${label} was still open at its time limit ${hhmm(o.until)}` : `${o.und} traded ${d.lp.toFixed(2)} (${label} closes ${d.why === "above" ? "at or above " + o.xa : "at or below " + o.xb})`;
+        const before = snapBefore(s, px);
+        const ok = await closeOptionPos(s, o, mm, px, reason, log, d.why === "time" ? "xm" : "xl");
+        if (ok) s.exitsFired = (s.exitsFired || 0) + 1;
+        const act = ok ? `option #${o.id} closed` : `option #${o.id} (close not confirmed)`;
+        note(s, Object.assign({ m: +(+p.min).toFixed(2), who: reason, model: null, px, act, why: whyTxt }, before));
+        const line = `${hhmm(p.min)} ${reason}: ${whyTxt} → ${act}`;
+        s.log.push(clip(line, 220)); if (s.log.length > 220) s.log.shift();
+        log("scan", `[AGENT-SLEEVE] ${line}`);
+      }
+      did = true;
     }
   }
   const hits = trig.filter(t => live[t.watch] > 0 && (t.when === "above" ? live[t.watch] >= t.price : live[t.watch] <= t.price));
@@ -2567,6 +2697,15 @@ function summarize(s) {
            orders: s.changes, wakes: s.wakes || 0, fastActs: s.fastActs || 0, triggers: s.trigFired || 0, calls: s.calls, usd: +s.usd.toFixed(4), halt: s.halt || null, thrift: !!s.thrift,
            optTrades: (s.optTrades || []).length, optPnl: +((s.optTrades || []).reduce((a, t) => a + (t.pnl || 0), 0)).toFixed(2) };
 }
+// One-time, for a day that was filed by a build older than 12/15's: its record rows lack the stop and target distances. They are
+// rebuilt from that day's own trades (same order as filed) while its state is still held. -> rows changed
+function backfillExitFields(state, s) {
+  const mem = memOf(state), rows = (mem.trades || []).filter(r => r.day === s.day), pos = posTrades(s);
+  if (!rows.length || rows.length !== pos.length) return 0;
+  let n = 0;
+  rows.forEach((r, i) => { const x = recOf(s, pos[i]); if (r.sym !== x.sym || r.em !== x.em) return; for (const k of ["sd", "td", "tl"]) if (r[k] == null && x[k] != null) { r[k] = x[k]; n++; } });
+  return n;
+}
 function finalize(state, s, log) {
   if (s.final) return;
   const mem = memOf(state), sum = summarize(s);
@@ -2596,6 +2735,7 @@ async function tick(deps) {
   try {
     _blk = stockBlocks(state, p.day);
     let s = state._agentSleeve;
+    if (s && s.final && !s.exBack) { s.exBack = true; if (backfillExitFields(state, s)) markDirty(); }
     if (!s || s.day !== p.day) {
       if (p.min < 9 * 60) return;                                     // roll at 9:00 ET
       if (s && !s.final && s.trades && s.trades.length) finalize(state, s, log);
@@ -2748,7 +2888,9 @@ function dashboard(state, now = Date.now()) {
         return { openUsd: r2(open + opt), sharesOpenUsd: r2(open), optionsOpenUsd: r2(opt), longUsd: sumIf(1), shortUsd: sumIf(-1), budgetUsd: eq ? Math.round(CFG.NOTIONAL_PCT * eq) : null, closedUsd: r2((s.trades || []).reduce((a, t) => a + (+t.pnl || 0), 0) + (s.optTrades || []).reduce((a, t) => a + (+t.pnl || 0), 0)), count: ps.length + (s.obook || []).filter(p => !p.test).length }; })(),
       guidance: s.guidance || "", fast: { on: CFG.FAST_ENABLED && !s.fastOff, off: s.fastOff || null, calls: s.fastCalls || 0, acts: s.fastActs || 0 },
       options: (s.obook || []).map(p => ({ test: !!p.test, id: p.id, structure: p.kind.replace(/_/g, " "), underlying: p.und, legs: legsText(p.legs), expiry: p.exp, since: p.m != null ? hhmm(p.m) : null, shadow: !!p.shadow, stale: !!p.stale,
-                 paidUsd: p.entryValue != null ? r2(p.entryValue * 100) : null, valueUsd: p.value != null ? r2(p.value * 100) : null, openUsd: p.value != null && p.entryValue != null ? r2((p.value - p.entryValue) * 100) : null, maxLossUsd: p.maxLoss != null ? r2(p.maxLoss) : null, by: p.by || null, broken: !!p.broken })),
+                 paidUsd: p.entryValue != null ? r2(p.entryValue * 100) : null, valueUsd: p.value != null ? r2(p.value * 100) : null, openUsd: p.value != null && p.entryValue != null ? r2((p.value - p.entryValue) * 100) : null, maxLossUsd: p.maxLoss != null ? r2(p.maxLoss) : null, by: p.by || null, broken: !!p.broken,
+        closeAbove: p.xa || null, closeBelow: p.xb || null, untilET: p.until != null ? hhmm(p.until) : null, minutesLeft: p.until != null && nowMin != null ? Math.max(0, Math.round(p.until - nowMin)) : null,
+        bestUsd: p.bestUsd != null ? p.bestUsd : null, worstUsd: p.worstUsd != null ? p.worstUsd : null, underlyingLast: s.lastPx && s.lastPx[p.und] > 0 ? r2(s.lastPx[p.und]) : null })),
       alarm: s.wake ? { symbol: s.wake.sym || CFG.TICKER, above: s.wake.above || null, below: s.wake.below || null } : null,
       risk, history: (s.hist || []).map(x => ({ at: hhmm(x.m), by: x.who, question: x.q, cases: x.n, meanPct: x.mean, filledPct: x.filled, everyDayPct: x.base, stdErrors: x.se, notAnswered: x.err || null })),
       passed: (s.passed || []).length, cacheOff: s.cacheOff || null,
@@ -2759,7 +2901,7 @@ function dashboard(state, now = Date.now()) {
       trades: (s.trades || []).map(t => ({ symbol: t.sym || CFG.TICKER, side: dirWord(t.dir), shares: t.qty, in: hhmm(t.entryM), out: hhmm(t.exitM), entryFill: r2(t.entryPx), exitFill: r2(t.exitPx), pnl: t.pnl, bp: t.refBp, reason: t.reason || "", est: !!t.est,
                                              setup: t.setup || null, confidence: t.conf || null, ended: exitKind(t.reason), stopMoves: t.stopMoves || 0, trim: !!t.part, bestBp: t.best != null ? r2(t.best) : null, worstBp: t.worst != null ? r2(t.worst) : null, after30Bp: t.fb && t.fb.a30 != null ? t.fb.a30 : null })),
       // premIn / premOut are per share, signed: + what a position cost, - a credit it brought in (a record from before 12/11 pm is one long option: always +)
-      optionTrades: (s.optTrades || []).map(t => ({ id: t.id != null ? t.id : null, underlying: t.und, type: t.type, legs: typeof t.strike === "string" && /[CP]/.test(t.strike) ? t.strike : (t.strike != null ? `$${t.strike}` : ""), expiry: t.exp, by: t.by || null,
+      optionTrades: (s.optTrades || []).map(t => ({ bestUsd: t.best != null ? t.best : null, worstUsd: t.worst != null ? t.worst : null, id: t.id != null ? t.id : null, underlying: t.und, type: t.type, legs: typeof t.strike === "string" && /[CP]/.test(t.strike) ? t.strike : (t.strike != null ? `$${t.strike}` : ""), expiry: t.exp, by: t.by || null,
         in: t.entryM != null ? hhmm(t.entryM) : null, out: t.exitM != null ? hhmm(t.exitM) : null, paidUsd: t.premIn != null ? r2(t.premIn * 100) : null, outUsd: t.premOut != null ? r2(t.premOut * 100) : null, maxLossUsd: t.maxLoss != null ? r2(t.maxLoss) : null,
         pnl: t.pnl, pct: t.pct, underlyingBp: t.dirBp, reason: t.reason || "", shadow: !!t.shadow, est: !!t.est })),
       decisions: (s.log || []).slice(-80),
@@ -2803,11 +2945,11 @@ function eodCSV(s) {
   if (!s || !s.trades || !s.trades.length) return "";
   return csv(["day", "mode", "model", "side", "shares", "entryET", "exitET", "entryFill", "exitFill", "entryBar", "exitBar", "pnl", "fillBp", "barBp", "reason", "estimated", "symbol", "openedBy", "minutesHeld", "entryCostBp", "exitCostBp",
        "positionId", "piece", "setup", "timesAddedTo", "bestPointBp", "worstPointBp", "minutesToBest", "after15minBp", "after30minBp", "afterToCloseBp",
-       "confidencePct", "howItEnded", "stopAtEntry", "stopAtExit", "targetAtExit", "stopMoves", "stopTightened"],
+       "confidencePct", "howItEnded", "stopAtEntry", "stopAtExit", "targetAtExit", "stopMoves", "stopTightened", "timeLimitET", ...REPLAY_KEYS().map(k => k === "hold" ? "replayHeldToEndBp" : `replayTrail${k.slice(1)}${k[0] === "a" ? "AddedBp" : "InsteadBp"}`)],
     s.trades.map(t => [s.day, s.mode, s.model, dirWord(t.dir), t.qty, hhmm(t.entryM), hhmm(t.exitM), t.entryPx, t.exitPx, t.entryRef, t.exitRef, t.pnl, t.retBp, t.refBp, t.reason || "", t.est ? 1 : 0, t.sym || CFG.TICKER,
                        t.by || "", t.entryM != null && t.exitM != null ? Math.round(t.exitM - t.entryM) : "", slipIn(t), slipOut(t),
                        t.pid, t.part ? "trim" : "final", t.setup || "", t.adds || 0, t.best, t.worst, t.fb ? t.fb.bestMin : null, t.fb ? t.fb.a15 : null, t.fb ? t.fb.a30 : null, t.fb ? t.fb.aC : null,
-                       t.conf != null ? t.conf : "", exitKind(t.reason), t.stop0 != null ? t.stop0 : "", t.stopAt != null ? t.stopAt : "", t.targetAt != null ? t.targetAt : "", t.stopMoves || 0, t.stopTightened || 0]));
+                       t.conf != null ? t.conf : "", exitKind(t.reason), t.stop0 != null ? t.stop0 : "", t.stopAt != null ? t.stopAt : "", t.targetAt != null ? t.targetAt : "", t.stopMoves || 0, t.stopTightened || 0, t.until != null ? hhmm(t.until) : "", ...REPLAY_KEYS().map(k => (t.rx && t.rx[k] != null ? t.rx[k] : ""))]));
 }
 // one row per trade it named and did not take, with what it would have made (bp in that trade's direction)
 function eodPassedCSV(s) {
@@ -2819,16 +2961,16 @@ function eodPassedCSV(s) {
 function eodOptionsCSV(s) {
   if (!s || !(s.optTrades || []).length) return "";
   const d = (v) => (v == null ? null : r2(v * 100));
-  return csv(["day", "mode", "id", "underlying", "structure", "legs", "expiry", "openedBy", "entryET", "exitET", "openedForUsd", "closedForUsd", "pnl", "maxLossUsd", "pnlPctOfMaxLoss", "underlyingIn", "underlyingOut", "underlyingBpItsWay", "reason", "shadow", "estimated"],
-    s.optTrades.map(t => [s.day, s.mode, t.id, t.und, t.type, t.strike, t.exp, t.by || "", t.entryM != null ? hhmm(t.entryM) : "", t.exitM != null ? hhmm(t.exitM) : "", d(t.premIn), d(t.premOut), t.pnl, t.maxLoss, t.pct, t.entryRef, t.exitRef, t.dirBp, t.reason || "", t.shadow ? 1 : 0, t.est ? 1 : 0]));
+  return csv(["day", "mode", "id", "underlying", "structure", "legs", "expiry", "openedBy", "entryET", "exitET", "openedForUsd", "closedForUsd", "pnl", "maxLossUsd", "pnlPctOfMaxLoss", "underlyingIn", "underlyingOut", "underlyingBpItsWay", "reason", "shadow", "estimated", "bestUsd", "worstUsd", "closeAbove", "closeBelow", "timeLimitET"],
+    s.optTrades.map(t => [s.day, s.mode, t.id, t.und, t.type, t.strike, t.exp, t.by || "", t.entryM != null ? hhmm(t.entryM) : "", t.exitM != null ? hhmm(t.exitM) : "", d(t.premIn), d(t.premOut), t.pnl, t.maxLoss, t.pct, t.entryRef, t.exitRef, t.dirBp, t.reason || "", t.shadow ? 1 : 0, t.est ? 1 : 0, t.best, t.worst, t.xa || "", t.xb || "", t.until != null ? hhmm(t.until) : ""]));
 }
 // one row per decision or action: every 5-minute decision (and each early wake), each ACTION of the fast model (its
 // do-nothing minutes are counted in the day file, not listed), each trigger order that fired, each missed bar
 function eodDecisionsCSV(s) {
   if (!s || !(s.decs || []).length) return "";
   const cols = PX_COLS();
-  return csv(["day", "timeET", "who", "model", "action", "reason", "positionsBefore", "optionsBefore", "budgetUsedPctBefore", "openUsdBefore", "triggerOrdersSet", "alarmSet", "newGuidance", ...cols, "tokensIn", "tokensOut", "costUsd", "answerMs", "problem", "wokenBy", "headlinesFirstShown"],
-    s.decs.map(r => [s.day, hhmm(r.m), r.who, r.model || "", r.act || "", r.why || "", r.pos || "", r.opt || "", r.used, r.open, r.trig || "", r.wake || "", r.guid || "", ...cols.map(k => (r.px || {})[k]), r.tin, r.tout, r.usd, r.ms, r.err || "", r.woke || "", r.nn || 0]));
+  return csv(["day", "timeET", "who", "model", "action", "reason", "positionsBefore", "optionsBefore", "budgetUsedPctBefore", "openUsdBefore", "triggerOrdersSet", "alarmSet", "newGuidance", ...cols, "tokensIn", "tokensOut", "costUsd", "answerMs", "problem", "wokenBy", "headlinesFirstShown", "optionsPricingSent"],
+    s.decs.map(r => [s.day, hhmm(r.m), r.who, r.model || "", r.act || "", r.why || "", r.pos || "", r.opt || "", r.used, r.open, r.trig || "", r.wake || "", r.guid || "", ...cols.map(k => (r.px || {})[k]), r.tin, r.tout, r.usd, r.ms, r.err || "", r.woke || "", r.nn || 0, r.opx || ""]));
 }
 // one row per headline the models were shown, the first time it was shown. For a single-stock headline: the stock's price then
 // and at the last decision of the day, so the question "do these headlines carry anything" can be put to the data later.
@@ -2924,6 +3066,6 @@ function eodSection(s, mem) {
   return h;
 }
 
-module.exports = { CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
+module.exports = { replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
   buildDay, barAt, buildPacket, modelRequest, parseDecision, hardError, plan, etParts, freshDay, memOf, summarize,
   _setIO: (x) => { _io = x; }, _setBlocks: (x) => { _blk = x || {}; }, _setOptIO: (x) => { _optIO = x; }, _reset: () => { _busy = false; _blk = {}; _news = { day: "", at: 0, seeded: false, map: new Map() }; _vol = { day: "", at: 0, prof: null }; _cacheOff = false; _cacheTried = false; _strictOff = false; _strictTried = false; _oview = {}; _hist = { day: "", bars: {} }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };
