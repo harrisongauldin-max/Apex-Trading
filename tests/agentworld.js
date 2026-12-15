@@ -41,6 +41,7 @@ function world(opts = {}) {
       w.dataCalls = (w.dataCalls || 0) + 1;
       const syms = decodeURIComponent((p.match(/symbols=([^&]+)/) || [])[1] || "").split(",").filter(Boolean), one = (p.match(/^\/stocks\/([A-Z]+)\//) || [])[1];
       if (/trades\/latest/.test(p)) { (w.liveReads || (w.liveReads = [])).push({ at: w.now, syms: one ? [one] : syms }); if (w.tradeDown || (w.multiDown && !one)) return { status: 500, body: {} }; if (one) return { status: 200, body: { trade: { p: mkt(one) } } }; const trades = {}; for (const k of syms) trades[k] = { p: mkt(k) }; return { status: 200, body: { trades } }; }
+      if (/timeframe=15Min/.test(p)) { (w.intraReqs || (w.intraReqs = [])).push(syms.join()); if (w.intraDown) return { status: 500, body: {} }; const ib = {}; for (const k of syms) ib[k] = w.intra ? w.intra(k) : []; return { status: 200, body: { bars: ib } }; }   // 12/15: the intraday history
       if (/adjustment=all/.test(p)) { (w.histPaths || (w.histPaths = [])).push(p); if (w.histDown) return { status: 500, body: {} }; const src = w.histDaily || dailyFor; if (one) return { status: 200, body: { bars: src(one) } }; const hb = {}; for (const k of syms) hb[k] = src(k); return { status: 200, body: { bars: hb } }; }
       if (w.dataDown || (w.multiDown && !one)) return { status: 400, body: { message: "unsupported" } };
       if (one) { w.singleCalls = (w.singleCalls || 0) + 1; return { status: 200, body: { bars: w.noBars && w.noBars[one] ? [] : /timeframe=1Day/.test(p) ? dailyFor(one) : barsFor(one, /timeframe=1Min/.test(p) ? 1 : 5, startMin(p)) } }; }
@@ -103,7 +104,7 @@ function world(opts = {}) {
       if (w.modelFail) return w.modelFail;
       if (body.messages.length === 3) (w.lookRounds || (w.lookRounds = [])).push({ body, packet, at: w.now });
       const lk = w.lookScript && body.tools.some(x => x.name === "look_closer") && body.messages.length === 1 ? w.lookScript(packet, w) : null;
-      if (lk) return { status: 200, body: { content: [{ type: "thinking", thinking: "let me look", signature: "sig-l" }, { type: "tool_use", id: "look1", name: "look_closer", input: { charts: lk } }], usage: { input_tokens: 2000, output_tokens: 60 } } };
+      if (lk) return { status: 200, body: { content: [{ type: "thinking", thinking: "let me look", signature: "sig-l" }, { type: "tool_use", id: "look1", name: "look_closer", input: Array.isArray(lk) ? { charts: lk, base_rates: [] } : lk }], usage: { input_tokens: 2000, output_tokens: 60 } } };
       const d = w.script(packet, w);
       if (d === "text") return { status: 200, body: { content: [{ type: "thinking", thinking: "", signature: "x" }, { type: "text", text: "I would go long." }], usage: { input_tokens: 2000, output_tokens: 150 } } };
       return { status: 200, body: { content: [{ type: "thinking", thinking: "", signature: "x" }, { type: "tool_use", name: "decide", input: Object.assign({ symbol: "SPY", option: "hold", option_underlying: "SPY", option_expiry: "near", wake_symbol: "SPY", notebook: "", wake_above: 0, wake_below: 0 }, d) }], usage: { input_tokens: 2000, output_tokens: 150 } } };
@@ -115,7 +116,11 @@ function world(opts = {}) {
   w.fillRest = (id, px, qty) => { const o = w.orders[id], q = qty != null ? qty : +o.qty, B = bkOf(o.symbol), sg = o.side === "buy" ? 1 : -1; o.filled_qty = String(q); o.filled_avg_price = String(px); o.status = q >= +o.qty ? "filled" : "partially_filled"; B.avg = px; B.qty += sg * q; return o; };
   w.restOrders = () => Object.values(w.orders).filter(o => o.type === "stop" || o.type === "limit");
   w.run = async (fromMin, toMin, stepSec = 30) => {
-    for (let t = at(fromMin); t <= at(toMin); t += stepSec * 1000) { w.now = t; await A.tick({ state: w.state, logEvent: w.log, now: () => w.now, closePosition: w.closePosition }); }
+    for (let t = at(fromMin); t <= at(toMin); t += stepSec * 1000) { w.now = t;
+      if (w.autoRest) for (const o of w.restOrders()) if (o.status === "new") {   // an order resting at the broker fills when its level trades
+        const px = mkt(o.symbol), lvl = +(o.stop_price || o.limit_price), hit = o.type === "stop" ? (o.side === "buy" ? px >= lvl : px <= lvl) : (o.side === "buy" ? px <= lvl : px >= lvl);
+        if (hit) w.fillRest(o.id, o.type === "stop" ? +(lvl + (o.side === "buy" ? 0.02 : -0.02)).toFixed(2) : lvl); }
+      await A.tick({ state: w.state, logEvent: w.log, now: () => w.now, closePosition: w.closePosition }); }
   };
   // options: OCC symbols, a smooth price model that follows the underlying, fills at the bid (sells) and the ask (buys)
   w.optPos = {}; w.optPosts = [];

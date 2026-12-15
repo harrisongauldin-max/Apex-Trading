@@ -6,6 +6,9 @@
 // Same fake world as agentsleeve.test.js (tests/agentworld.js); that file keeps testing everything else on the old switches.
 "use strict";
 const H = require("./helpers"); H.quiet();
+// These sections were written when the plan came at 9:36 and the first decision at 9:40; they keep that clock (it is a switch).
+// The deployed clock (the plan before the open, opening orders, the first decision at 9:35) is tested in agentopen.test.js.
+Object.assign(require(H.R("constants.js")), { AGENT_SLEEVE_FIRST_MIN: 580, AGENT_SLEEVE_PLAN_FROM: 576 });
 const A = require(H.R("agentSleeve.js")), C = require(H.R("constants.js")), SIP = require(H.R("stocksInPlay.js"));
 A.CFG._pollMs = 0; A.CFG.OPT_TEST = null;
 const DAY = "2026-12-11";
@@ -32,7 +35,7 @@ const readCsv = (text) => { const rows = text.split("\n").map(r => r.split(","))
       "the decide tool: size_pct in place of budget_pct, a stop that is required, a list of alarms, no guidance for a fast model; a symbol is a plain string checked by code", A.TOOL.input_schema.required.join());
     H.ok(/SIZE COMES FROM THE STOP/.test(A.SYSTEM.decide) && /THE DAY'S LOSS LIMIT/.test(A.SYSTEM.decide) && /RESTING ORDERS\. A trigger order that opens a NEW position/.test(A.SYSTEM.decide) && /ALARMS\. `alarms` holds up to 4/.test(A.SYSTEM.decide) && /A CLOSER LOOK\. Before you decide you may call `look_closer` once/.test(A.SYSTEM.decide) && /STOCKS IN PLAY\. `stocks_in_play`/.test(A.SYSTEM.decide) && !/THE FAST MODEL/.test(A.SYSTEM.decide) && !/write guidance/.test(A.SYSTEM.decide) && !/Sizes are fixed by the system/.test(A.SYSTEM.decide) && !/budget_pct/.test(A.SYSTEM.decide.replace(/positions\[\]\.budget_pct/g, "")),
       "instructions: size from the stop, the day's loss limit, resting orders, alarms, the closer look and stocks in play are explained; the fast model and budget_pct are gone");
-    H.ok(A.TOOLS.look.name === "look_closer" && A.TOOLS.look.strict === true && A.TOOLS.look.input_schema.required.join() === "charts", "the look tool takes a list of symbols");
+    H.ok(A.TOOLS.look.name === "look_closer" && A.TOOLS.look.strict === true && A.TOOLS.look.input_schema.required.join() === "charts,base_rates", "the look tool takes a list of symbols and a list of questions");
 
     // ---------- 2. the size, worked out from the stop (pure) ----------
     { const s = { day: DAY, eq: 80000, book: {}, trig: [] }, z = (ref, dir, stop, pct, pos) => A.sizeFromStop(s, 80000, ref, dir, stop, pct, pos);
@@ -220,11 +223,11 @@ const readCsv = (text) => { const rows = text.split("\n").map(r => r.split(","))
         "the look is one extra round: the model's own turn goes back unchanged, then the answer, then the instruction to decide", JSON.stringify(r1.body.tools.map(t => t.name)));
       H.ok(res.charts.length === 2 && ch.symbol === "AAPL" && res.charts[1].symbol === "XLK" && ch.as_of === "9:45" && ch.bars_1min.columns.join() === "time,open,high,low,close,volume,vwap" && ch.bars_1min.rows.length === 15 && ch.bars_1min.rows[14][0] === "9:45" && ch.closes_5min_today.rows.length === 3 && ch.levels.rows.some(r => r[0] === "day_high") && ch.levels.rows.some(r => r[0] === "prior_close") && ch.levels.rows.some(r => r[0] === "opening_range_high") && ch.levels.rows.every((r, i, a) => i === 0 || a[i - 1][1] >= r[1]) && typeof ch.vs_vwap_pct === "number" && ch.last === ch.bars_1min.rows[14][4],
         "the answer: up to two symbols it is shown (case ignored, unknown names dropped); one-minute bars since the open with VWAP and volume, the day's 5-minute closes, and the levels sorted by price with their distance", JSON.stringify([res.charts.map(c => c.symbol), ch.levels.rows.slice(0, 3), ch.bars_1min.rows.length]));
-      H.ok(s.looks === 1 && s.book.AAPL && row.look === "AAPL XLK" && Math.abs(row.usd - 2 * r1AndCost(w)) < 1e-9 && row.tin === 4000 && w.modelCalls[0].packet.today.closer_looks_left === 8 && w.modelCalls[1].packet.today.closer_looks_left === 8 && w.logs.some(l => /9:45 a closer look at AAPL, XLK \(1 of 8 today\)/.test(l)) && A.eodDecisionsCSV(s).split("\n")[2].endsWith(",AAPL XLK") && A.dashboard(w.state, w.now).day.looks === 1,
+      H.ok(s.looks === 1 && s.book.AAPL && row.look === "AAPL XLK" && Math.abs(row.usd - 2 * r1AndCost(w)) < 1e-9 && row.tin === 4000 && w.modelCalls[0].packet.today.closer_looks_left === 8 && w.modelCalls[1].packet.today.closer_looks_left === 8 && w.logs.some(l => /9:45 a closer look at AAPL, XLK \(1 of 8 today\)/.test(l)) && A.eodDecisionsCSV(s).split("\n")[2].endsWith(",AAPL XLK,") && A.dashboard(w.state, w.now).day.looks === 1,
         "the decision that follows is carried out; its row has what was looked at and the cost of both rounds", JSON.stringify([row.look, row.usd, row.tin]));
       await w.run(586.5, 596);
       const r3 = w.lookRounds[1], res3 = JSON.parse(r3.body.messages[2].content[0].content);
-      H.ok(/no symbol you are shown was named/.test(res3.error) && S(w).looks === 2 && w.modelCalls.find(c => c.packet.time_et === "9:55").packet.today.closer_looks_left === 7, "a look that names nothing it is shown is answered with the reason and still counts");
+      H.ok(/nothing you are shown was named/.test(res3.error) && S(w).looks === 2 && w.modelCalls.find(c => c.packet.time_et === "9:55").packet.today.closer_looks_left === 7, "a look that names nothing it is shown is answered with the reason and still counts");
       S(w).looks = A.CFG.LOOK_MAX_PER_DAY; w.lookScript = () => ["AAPL"];
       await w.run(596.5, 601);
       const last = w.modelCalls[w.modelCalls.length - 1];

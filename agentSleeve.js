@@ -204,10 +204,22 @@ const CFG = {
   MODEL:          C.AGENT_SLEEVE_MODEL || "claude-opus-5-5",          EFFORT: C.AGENT_SLEEVE_EFFORT || "medium",   MAX_TOKENS: 6000,       TIMEOUT_MS: 60000,
   PLAN_MODEL:     C.AGENT_SLEEVE_PLAN_MODEL || "claude-fable-5-2",    PLAN_EFFORT: "high",                         PLAN_MAX_TOKENS: 16000, PLAN_TIMEOUT_MS: 170000,
   FALLBACK_MODEL: "claude-sonnet-5-5",                                FALLBACK_EFFORT: "low",
-  STEP: 5, FIRST: 580, LAST: 950,                    // decisions on every 5-minute bar from 9:40 to 15:50 ET
+  // THE OPEN (12/15, the day-trader list, item 6). The plan was written at 9:36 and the first decision came at 9:40, so the
+  // first ten minutes, when a day trader makes much of the day, went untraded. Now the plan is written before the open
+  // (from 9:20, on the pre-market), it may leave up to OPEN_ORDERS_MAX trigger orders that stand from the bell, standing
+  // orders and exits are watched from 9:30:30, and the first decision is at 9:35 on the first bar. Only the six funds can be
+  // traded that early: the stocks stay closed until the other sleeve's 9:35 scan has picked its names.
+  STEP: 5, FIRST: C.AGENT_SLEEVE_FIRST_MIN > 0 ? C.AGENT_SLEEVE_FIRST_MIN : 575, LAST: 950,   // decisions on every 5-minute bar from 9:35 to 15:50 ET
+  OPEN_ORDERS_MAX: 3, WATCH_OPEN: 570.5,
+  // THE EVENT CLOCK (item 7). It did not know when a release lands or which of its stocks report. EVENT_AT: the scheduled
+  // releases APEX's calendar holds (dayContext: CPI, jobs, FOMC, options expiry), with their usual times; one within
+  // EVENT_SOON_MIN minutes is counted down. EARNINGS: from the daily "Earnings Scheduled For <date>" list in the news feed
+  // (Benzinga, through Alpaca), read with the plan and again when the day's stocks in play are known: which of its stocks
+  // report today before the open or after the close, and which reported last night. A published list, not a guarantee.
+  EVENTS_ENABLED: C.AGENT_SLEEVE_EVENTS !== false, EVENT_SOON_MIN: 60, EARN_PAGES: 4,
   NO_ENTRY_FROM: 945, FLAT_MIN: 955,                 // no new position from 15:45; flat from 15:55
   GRACE_MIN: 0.2, WINDOW_MIN: 3,                     // act 12 s to 3 min after the bar closes; later = missed
-  PLAN_FROM: 576, PLAN_TRIES: 3,                     // the day's plan from 9:36 ET, once the first bar exists
+  PLAN_FROM: C.AGENT_SLEEVE_PLAN_FROM > 0 ? C.AGENT_SLEEVE_PLAN_FROM : 560, PLAN_TRIES: 3,   // the day's plan from 9:20 ET, on the pre-market (it was 9:36, once the first bar existed)
   REVIEW_FROM: 961.25, REVIEW_UNTIL: 1020, REVIEW_TRIES: 3,   // the day's review from 16:01:15 ET, so its lesson is in the 16:05 EOD email
   MAX_WAKES: 12, WAKE_GAP_S: 45, WAKE_POLL_S: 15,    // early calls when a level the agent named is crossed
   // 12/15 (the day-trader list, item 2). ALARMS: up to MAX_ALARMS at once, each on its own symbol (there was one). RESTING
@@ -222,6 +234,11 @@ const CFG = {
   // the levels around the price. One extra round (about the cost of one more decision), at most LOOK_MAX_PER_DAY a day,
   // never on the cheaper model.
   LOOK_ENABLED: C.AGENT_SLEEVE_LOOK !== false, LOOK_MAX_SYMS: 2, LOOK_MAX_PER_DAY: 8, LOOK_BARS_1MIN: 30,
+  // INTRADAY BASE RATES (item 5). The history tool knows daily bars only, and the day type was called "range" on two
+  // trend-down days running. In the same extra round as the closer look the model may put up to INTRA_MAX_Q questions to
+  // about a year of INTRA_TF-minute bars: on days when a condition held at a time of day, what did this symbol do from
+  // then on, against every day at that time. One read per symbol per day, kept in memory.
+  INTRA_ENABLED: C.AGENT_SLEEVE_INTRA !== false, INTRA_MAX_Q: 2, INTRA_TF: 15, INTRA_DAYS: 400, INTRA_MIN_SESSIONS: 60, INTRA_SMALL_N: 20,
   // STOCKS IN PLAY (item 4): see playList. Up to PLAY_MAX names a day from the other sleeve's 9:35 scan (the ones it does not
   // trade itself), with a price of PLAY_MIN_PRICE or more and PLAY_MIN_AVG_VOL shares a day on average.
   PLAY_ENABLED: C.AGENT_SLEEVE_PLAY !== false, PLAY_MAX: 6, PLAY_MIN_PRICE: 10, PLAY_MIN_AVG_VOL: 2e6,
@@ -266,6 +283,8 @@ const CFG = {
 // the option structures it may open, and which way each leans (+1 up, -1 down, 0 neither)
 const OPT_KINDS = { long_call: 1, long_put: -1, bull_call_spread: 1, bear_put_spread: -1, bull_put_spread: 1, bear_call_spread: -1, iron_condor: 0, long_straddle: 0, long_strangle: 0 };
 const CHECKS = []; for (let m = CFG.FIRST; m <= CFG.LAST; m += CFG.STEP) CHECKS.push(m);
+const PRE_OPEN = () => CFG.PLAN_FROM < 570;                            // the plan is written before the bell
+const watchFrom = () => (PRE_OPEN() ? Math.min(CFG.WATCH_OPEN, CFG.FIRST) : CFG.FIRST);   // from when standing orders and exits are watched
 
 // ───────────────────────── time, text ─────────────────────────
 const _fmt = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
@@ -459,6 +478,17 @@ function buildDay(bars, day, step = CFG.STEP) {
   for (const b of bs) { const tp = (b.h + b.l + b.c) / 3; pv += tp * b.v; vv += b.v; b.vwap = vv > 0 ? pv / vv : b.c; hi = Math.max(hi, b.h); lo = Math.min(lo, b.l); b.hi = hi; b.lo = lo; b.cv = vv; }
   return bs.length ? { date: day, bars: bs, open: bs[0].o, pre: pre ? { hi: pre.hi, lo: pre.lo, vol: Math.round(pre.vol), last: pre.last } : null } : null;
 }
+// the pre-market of one symbol from its raw bars (4:00 to 9:30 ET), for the plan written before the open -> { hi, lo, vol, last } | null
+function preOf(bars, day) {
+  let pre = null;
+  for (const b of bars || []) {
+    const p = etParts(Date.parse(b.t)), sm = Math.round(p.min);
+    if (p.day !== day || sm < 240 || sm >= 570 || !(+b.h > 0) || !(+b.l > 0)) continue;
+    pre = pre || { hi: -Infinity, lo: Infinity, vol: 0, last: null, lastM: -1 };
+    pre.hi = Math.max(pre.hi, +b.h); pre.lo = Math.min(pre.lo, +b.l); pre.vol += +b.v || 0; if (sm > pre.lastM) { pre.lastM = sm; pre.last = +b.c; }
+  }
+  return pre ? { hi: pre.hi, lo: pre.lo, vol: Math.round(pre.vol), last: pre.last } : null;
+}
 // the pre-market (4:00 to 9:30 ET) of each symbol: high, low, last trade before the open, volume. Fixed for the day.
 function premarketView(days, syms) {
   const rows = [];
@@ -561,6 +591,79 @@ function lastCloseMs(day) {
   for (let i = 1; i <= 10; i++) { const d = new Date(Date.parse(day + "T12:00:00Z") - i * 86400000).toISOString().slice(0, 10); if (TT.sessionMinutes(d) > 0) return Date.parse(d + "T20:00:00Z"); }
   return Date.parse(day + "T12:00:00Z") - 20 * 3600000;
 }
+// ---------- the event clock (12/15, the day-trader list, item 7) ----------
+const EVENT_AT = { CPI: [510, "consumer prices (CPI)"], NFP: [510, "the monthly jobs report"], FOMC: [840, "the FOMC rate decision (press conference 14:30)"], preFOMC: [null, "the day before an FOMC decision (tomorrow 14:00)"], OPEX: [960, "monthly options expiry at the close"], QOPEX: [960, "quarterly options expiry at the close"] };
+// today's scheduled releases from APEX's calendar -> [{ what, at (minute ET, or null for a note) }]
+function eventsOn(day) {
+  let tags = ""; try { tags = String(require("./dayContext").eventTags(day) || ""); } catch (_) { tags = ""; }
+  return tags.split("+").map(t => EVENT_AT[t]).filter(Boolean).map(([at, what]) => ({ what, at }));
+}
+// what the models are shown of it at minute m; undefined when there is nothing to show
+function eventClock(s, m) {
+  if (!CFG.EVENTS_ENABLED) return undefined;
+  const ev = eventsOn(s.day), out = {};
+  if (ev.length) out.scheduled_today = ev.map(e => (e.at != null ? `${hhmm(e.at)} ${e.what}` : e.what));
+  const next = ev.filter(e => e.at != null && e.at > m && e.at - m <= CFG.EVENT_SOON_MIN).sort((a, b) => a.at - b.at)[0];
+  if (next) out.next = { what: next.what, at: hhmm(next.at), in_minutes: Math.round(next.at - m) };
+  const by = s.earn && s.earn.by ? Object.fromEntries(Object.entries(s.earn.by).filter(([k]) => NAMES().includes(k))) : {};
+  if (Object.keys(by).length) out.earnings = by;
+  else if (s.earn && s.earn.known === false) out.earnings = "the earnings list could not be read today";
+  return Object.keys(out).length ? out : undefined;
+}
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+const _dateOf = (t) => { const m = /^([A-Za-z]+)\s+(\d{1,2}),\s*(\d{4})/.exec(String(t || "").trim()), i = m ? MONTHS.indexOf(m[1].toLowerCase()) : -1; return i < 0 ? null : `${m[3]}-${String(i + 1).padStart(2, "0")}-${String(+m[2]).padStart(2, "0")}`; };
+const prevSession = (day) => { for (let i = 1; i <= 10; i++) { const d = new Date(Date.parse(day + "T12:00:00Z") - i * 86400000).toISOString().slice(0, 10); if (TT.sessionMinutes(d) > 0) return d; } return null; };
+// one "Earnings Scheduled For <date>" article -> { day, before: [SYM], after: [SYM], untimed: [SYM] } for the symbols asked about | null.
+// The article lists companies under "Companies Reporting Before The Bell" and "... After The Bell", each as Name (EXCHANGE:TICKER).
+function earningsFrom(article, syms) {
+  const m = /^Earnings Scheduled For\s+(.+)$/i.exec(String((article && article.headline) || "").trim()), day = m ? _dateOf(m[1]) : null;
+  if (!day) return null;
+  const txt = String(article.content || "").replace(/<[^>]*>/g, " ").replace(/&nbsp;|&#160;/g, " ").replace(/&amp;/g, "&").replace(/\s+/g, " ");
+  const cut = txt.search(/Companies Reporting After The Bell/i), b4 = cut < 0 ? txt : txt.slice(0, cut), aft = cut < 0 ? "" : txt.slice(cut);
+  const tagged = Array.isArray(article.symbols) ? article.symbols : [], out = { day, before: [], after: [], untimed: [] };
+  for (const k of syms) {
+    const re = new RegExp(`\\(\\s*[A-Za-z]{2,12}\\s*:\\s*${k.replace(/[.]/g, "\\.")}\\s*\\)`);
+    if (re.test(aft)) out.after.push(k); else if (re.test(b4)) out.before.push(k); else if (tagged.includes(k)) out.untimed.push(k);
+  }
+  return out;
+}
+// who among `syms` reports today or reported last night -> { known, by: { SYM: words } }. known false = the feed could not be read.
+// The list for one date is published between the close before it and its open. It is looked for forward in time from that
+// close (the night's news is thin, so it is found in a page or two) and the read stops at it.
+// -> { read (the feed answered), list: what earningsFrom gives | null }
+async function earningsList(forDay, syms, untilISO) {
+  const from = prevSession(forDay);
+  let tok = null, read = false;
+  for (let i = 0; i < CFG.EARN_PAGES; i++) {
+    let r = null;
+    try { r = await io().news(`symbols=${syms.join(",")}&start=${encodeURIComponent((from || forDay) + "T21:00:00Z")}${untilISO ? "&end=" + encodeURIComponent(untilISO) : ""}&limit=50&sort=asc&include_content=true${tok ? "&page_token=" + encodeURIComponent(tok) : ""}`); } catch (_) { r = null; }
+    if (!ok2(r) || !r.body || !Array.isArray(r.body.news)) break;
+    read = true;
+    for (const a of r.body.news) { const e = earningsFrom(a, syms); if (e && e.day === forDay) return { read, list: e }; }
+    tok = r.body.next_page_token;
+    if (!tok) break;
+  }
+  return { read, list: null };
+}
+async function earningsNow(day, syms) {
+  const by = {}, prev = prevSession(day);
+  if (!syms.length) return { known: true, by };
+  const today = await earningsList(day, syms, null);
+  if (today.list) { for (const k of today.list.before) by[k] = "reports today before the open (it is out: today's move is the reaction)"; for (const k of today.list.after) by[k] = "reports today after the close"; for (const k of today.list.untimed) if (!by[k]) by[k] = "reports today (time not given)"; }
+  const last = prev ? await earningsList(prev, syms, prev + "T14:30:00Z") : { read: true, list: null };
+  if (last.list) for (const k of last.list.after) if (!by[k]) by[k] = "reported last night after the close (today's move is the reaction)";
+  return { known: today.read, by };
+}
+// read it for the stocks not read yet today, and keep it with the day. Never throws.
+async function readEarnings(s, log) {
+  if (!CFG.EVENTS_ENABLED) return;
+  const have = (s.earn && s.earn.syms) || [], need = NAMES().filter(k => !have.includes(k));
+  if (!need.length) return;
+  let e = null; try { e = await earningsNow(s.day, need); } catch (_) { e = { known: false, by: {} }; }
+  s.earn = { known: e.known && (!s.earn || s.earn.known !== false), syms: have.concat(need), by: Object.assign({}, s.earn && s.earn.by, e.by) };
+  const names = Object.entries(e.by).map(([k, v]) => `${k} ${v.replace(/ \(.*$/, "")}`);
+  log("scan", `[AGENT-SLEEVE] earnings among ${need.length} stock(s): ${e.known ? (names.join("; ") || "none on today's published list") : "the list could not be read"}`);
+}
 // the dates a desk would have on the wall
 function calendarView(day) {
   let DCm = null; try { DCm = require("./dayContext"); } catch (_) {}
@@ -568,7 +671,7 @@ function calendarView(day) {
   let next = day;
   for (let i = 1; i <= 7; i++) { const d = new Date(Date.parse(day + "T12:00:00Z") + i * 86400000).toISOString().slice(0, 10); if (TT.sessionMinutes(d) > 0) { next = d; break; } }
   let opex = null; try { opex = DCm && DCm.monthlyOpex(+day.slice(0, 4), +day.slice(5, 7)); } catch (_) {}
-  return { weekday: ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][new Date(day + "T12:00:00Z").getUTCDay()], scheduled_events_today: tags(day) || "none", next_session: next, scheduled_events_next_session: tags(next) || "none",
+  return { weekday: ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][new Date(day + "T12:00:00Z").getUTCDay()], releases_today: CFG.EVENTS_ENABLED && eventsOn(day).length ? eventsOn(day).map(e => (e.at != null ? `${hhmm(e.at)} ${e.what}` : e.what)) : undefined, releases_next_session: CFG.EVENTS_ENABLED && next !== day && eventsOn(next).length ? eventsOn(next).map(e => (e.at != null ? `${hhmm(e.at)} ${e.what}` : e.what)) : undefined, scheduled_events_today: tags(day) || "none", next_session: next, scheduled_events_next_session: tags(next) || "none",
            next_session_is_short: TT.sessionMinutes(next) > 0 && TT.sessionMinutes(next) < 390, monthly_options_expiry: opex ? (opex === day ? "today" : opex) : null };
 }
 // breadth and the internals basket, as APEX's scan last computed them (blank when stale)
@@ -738,7 +841,7 @@ function buildPacket(x) {
                  last_6_closes_5min: b.slice(-6).map(z => r2(z.c)), daily_closes_last_5: c ? c.closes.slice(-5) : [] } : { symbol: k, tracks: CFG.FUND_NOTE[k], last: null };
   });
   return {
-    time_et: hhmm(m), day, minutes_to_close: Math.round(960 - m), woken_by: wokenBy || null,
+    time_et: hhmm(m), day, minutes_to_close: Math.round(960 - m), woken_by: wokenBy || null, events: eventClock(s, m),
     funds_you_can_hold: CFG.UNIVERSE, stocks_you_can_hold: stocksView(days, ctx, px, m), stocks_in_play: playView(s, days, ctx, px, m) || undefined,
     [CFG.TICKER]: { tracks: CFG.FUND_NOTE[CFG.TICKER], last: r2(P), prior_close: r2(c1 && c1.prevClose), open: r2(d && d.open), day_pct: pct(P, c1 && c1.prevClose), from_open_pct: pct(P, d && d.open),
                     vwap: r2(last && last.vwap), day_high: r2(last && Math.max(last.hi, P)), day_low: r2(last && Math.min(last.lo, P)), rel_volume: relVol(days, CFG.TICKER, m), avg_day_range_pct: (fundStats(c1) || {}).avg_daily_range_pct,
@@ -968,6 +1071,13 @@ const SYSTEM = {
     "twice the usual. A break on high relative volume has more behind it than one on thin volume. `avg_day_range_pct` is how far that symbol",
     "usually travels in a day: judge stops, targets and size against it. `market_state` is breadth and an internals basket as of the last",
     "scan. `premarket` is each symbol's high, low, last trade and volume between 4:00 and 9:30: levels that often matter in the first hours.",
+    ...(CFG.EVENTS_ENABLED ? [
+    "THE CLOCK. `events` is present when there is something on it. `scheduled_today` lists today's scheduled releases with their usual",
+    "times; `next` appears when one is within " + CFG.EVENT_SOON_MIN + " minutes, with the minutes left: the price can jump at the release, a stop is not a",
+    "guaranteed price there, and the minutes before are usually quiet. `earnings` names the stocks you can hold that report today (before",
+    "the open: the report is out and today's move is the reaction; after the close: tonight) or reported last night. It comes from a",
+    "published daily list and can be incomplete: no entry is not proof that a stock does not report.",
+    ] : []),
     "RISK. `portfolio.risk` is your whole book as one number: `if_spy_moves_1pct_usd` is what you make or lose if SPY rises 1% and every",
     "position follows its 20-day beta (shares and options together). Each share position shows its `typical_day_swing_usd`: size positions so",
     "a quiet fund and a jumpy stock carry the swing you intend, not the same dollars. Options show the shares they act like, their daily time",
@@ -993,6 +1103,15 @@ const SYSTEM = {
     "range, pre-market and prior-day levels) with their distance in basis points. Then you decide. It costs a second round and",
     "`today.closer_looks_left` are left today: use it before opening a position in a name you have only seen as one table row, or to place a",
     "stop and target against real levels; not as a habit, and not for a position you are only holding.",
+    ...(CFG.INTRA_ENABLED ? [
+    "BASE RATES. In the same call you may put up to " + CFG.INTRA_MAX_Q + " questions to about a year of " + CFG.INTRA_TF + "-minute history (`base_rates`): on the days when a",
+    "condition held at a time of day (the gap, the move from the open or from the prior close, above or below the opening range, near the",
+    "day's high or low; two conditions can be combined), what did this symbol do from then to the close, or over the next 30 or 60 minutes,",
+    "and how often was the day's high or low already in? Each answer gives the number of days (`n`), the mean and median move, the share",
+    "that rose, the same figures for every day at that time (`all_days`, the base rate) and `std_errors_from_all_days` (under 2 is not",
+    "distinguishable from an ordinary day). Use it to test a belief about today before you trade on it: a gap up that is red after half an",
+    "hour, how often does it trend down from there? is the low usually in by 10:30 on a gap-down day? Fewer than " + CFG.INTRA_SMALL_N + " cases is an anecdote.",
+    ] : []),
     ] : []),
     "`notebook`: send an empty string to keep it unchanged. `reason`: one short sentence.",
   ].join("\n"),
@@ -1010,8 +1129,21 @@ const SYSTEM = {
     "`cancel_triggers`: true removes the strong model's standing trigger orders (only if they are now clearly wrong). `reason`: one short sentence.",
   ].join("\n"),
   plan: RULES + "\n\n" + [
+    ...(PRE_OPEN() ? [
+    "NOW: the plan for today, written a few minutes BEFORE the open. You are shown the last 20 daily closes, yesterday's levels, the pre-market",
+    "(`premarket`: each symbol's high, low, last trade and volume since 4:00, and its last trade against yesterday's close), your record,",
+    "your notebook and your recent lessons. There are no opening bars yet: your first decision, at " + hhmm(CFG.FIRST) + ", will see the first one.",
+    "Call the `write_plan` tool exactly once. Do not answer in plain text.",
+    "OPENING ORDERS. `opening_orders` may hold up to " + CFG.OPEN_ORDERS_MAX + " trigger orders that stand from the opening bell until your first decision (which keeps or",
+    "replaces them): an idea you want taken the moment its level trades, not five minutes later. They work like any trigger order: one that",
+    "opens a new position in the fund it watches rests at the broker as a stop or limit order, each needs a `stop_price` because the size is",
+    "worked out from it, and the stop, target and time limit you give stay with the position. Only the six funds can be traded this early;",
+    "the stocks open at about 9:40. The first minutes are the widest and fastest of the day, and a level from the pre-market can be run",
+    "through and reversed: leave an order only at a level you would defend, and none at all if you have no such level.",
+    ] : [
     "NOW: the plan for today, before your first decision. You are shown the last 20 daily closes, yesterday's levels, the opening bars, your record,",
     "your notebook and your recent lessons. Call the `write_plan` tool exactly once. Do not answer in plain text.",
+    ]),
     "You are also shown what a desk would have on the wall: `calendar`, `market_state` (breadth and an internals basket), 20-day figures for every",
     "fund (`fund_stats`), how the funds move together (`correlation_20d`), what the rest of the system holds, and `record_by_setup`: your own",
     "results split by fund, side, time of day, holding time and who opened the trade, with what your fills have really cost.",
@@ -1124,6 +1256,9 @@ const OPTION_TRIGGER_ITEM = _obj({
 const HIST_WHEN = ["any_day", "gap_up", "gap_down", "day_up", "day_down", "up_streak", "down_streak", "n_day_high", "n_day_low"];
 const HIST_THEN = ["same_day_open_to_close", "gap_filled_same_day", "next_day", "next_day_open_to_close", "next_3_days", "next_5_days"];
 const HIST_AT_CLOSE = ["day_up", "day_down", "up_streak", "down_streak", "n_day_high", "n_day_low"];   // conditions only known once that day has closed
+// the intraday questions' two lists (the engine is beside the daily one)
+const INTRA_WHEN = ["any_day", "gap_up", "gap_down", "up_from_open", "down_from_open", "up_from_prior_close", "down_from_prior_close", "above_opening_range", "below_opening_range", "near_day_high", "near_day_low"];
+const INTRA_THEN = ["to_close", "next_30min", "next_60min", "day_high_already_made", "day_low_already_made"];
 const TOOLS = {
   decide: _tool("decide", "State what you want changed now and what should stand until your next decision. Call this exactly once for every packet.", Object.assign({
     orders: { type: "array", items: ORDER_ITEM, description: "Share positions to change now. Empty = change nothing." } }, OPTION_FIELDS, {
@@ -1150,6 +1285,7 @@ const TOOLS = {
   plan: _tool("write_plan", "Record today's day type and playbook. Call this exactly once.", {
     day_type: { type: "string", enum: ["trend_up", "trend_down", "range", "event_driven", "unclear"], description: "What kind of day you expect." },
     playbook: { type: "string", description: `Today's plan: what to look for, the levels that matter, the trades you intend. At most ${CFG.PLAYBOOK_MAX.toLocaleString("en-US")} characters.` },
+    ...(PRE_OPEN() ? { opening_orders: { type: "array", items: TRIGGER_ITEM, description: `Up to ${CFG.OPEN_ORDERS_MAX} trigger orders in the six funds, to stand from the opening bell until your first decision at ${hhmm(CFG.FIRST)}. Each needs its stop_price. Empty = none.` } } : {}),
     notebook: { type: "string", description: "Your full new notebook, or an empty string to keep it unchanged. " + NOTE_LIMIT() } }),
   review: _tool("write_review", "Record today's review. Call this exactly once.", {
     notebook: { type: "string", description: "Your full rewritten notebook. " + NOTE_LIMIT() },
@@ -1161,8 +1297,16 @@ const TOOLS = {
     setups_to_stop: { type: "array", items: { type: "string", enum: CFG.SETUPS.filter(x => !CFG.STOP_NEVER.includes(x)) }, description: `The COMPLETE list of setups you will not trade from now until next week's review (it replaces last week's list; empty = trade them all). Code refuses entries labelled with a stopped setup. A stop is accepted only for a setup with at least ${CFG.STOP_MIN_TRADES} closed trades in your record and a mean below zero.` },
     week_note: { type: "string", description: `What this week showed about which setups pay, in two or three sentences (at most ${CFG.WEEK_NOTE_MAX} characters).` } }),
   // a closer look before a decision (the day-trader list, item 3)
-  look: _tool("look_closer", `Optional, at most once, before you decide: a closer look at up to ${CFG.LOOK_MAX_SYMS} symbols. Code answers with one-minute bars, the day's 5-minute closes and the levels around the price. Then you must call decide.`, {
-    charts: { type: "array", items: { type: "string" }, description: `Up to ${CFG.LOOK_MAX_SYMS} symbols you are shown (a fund, a stock, a stock in play, a sector fund); more are ignored.` } }),
+  look: _tool("look_closer", `Optional, at most once, before you decide: a closer look at up to ${CFG.LOOK_MAX_SYMS} symbols (one-minute bars, the day's 5-minute closes, the levels around the price)${CFG.INTRA_ENABLED ? ` and up to ${CFG.INTRA_MAX_Q} questions to about a year of ${CFG.INTRA_TF}-minute history` : ""}. Then you must call decide.`, Object.assign({
+    charts: { type: "array", items: { type: "string" }, description: `Up to ${CFG.LOOK_MAX_SYMS} symbols you are shown (a fund, a stock, a stock in play, a sector fund); more are ignored. Empty = none.` } }, CFG.INTRA_ENABLED ? {
+    base_rates: { type: "array", description: `Up to ${CFG.INTRA_MAX_Q} questions about what a symbol has done from a time of day on days like today. Empty = none.`, items: _obj({
+      symbol: { type: "string", description: "A symbol you are shown." },
+      at_time: { type: "string", description: `The time of day the condition is checked at and the move is measured from: HH:MM ET on a quarter hour from 09:45 to 15:45, or now for the time of this decision (rounded down to the quarter hour).` },
+      when: { type: "string", enum: INTRA_WHEN, description: "The condition that picks the days, as it stood at that time. gap_up / gap_down: the open against the prior close. up_from_open / down_from_open: the price then against the open. up_from_prior_close / down_from_prior_close: the price then against the prior close. above_opening_range / below_opening_range: beyond the high / low of the first 15 minutes. near_day_high / near_day_low: within `value` percent of the day's high / low so far. any_day: every day." },
+      value: { type: "number", description: "For the gap and up / down conditions: the least size in percent (0.3 = at least 0.3%; 0 = any size). For near_day_high / near_day_low: the distance in percent (0 = 0.1). 0 otherwise." },
+      and_when: { type: "string", enum: INTRA_WHEN.filter(x => x !== "any_day").concat(["none"]), description: "A second condition that must hold as well, or none." },
+      and_value: { type: "number", description: "The value for the second condition; 0 if none." },
+      then: { type: "string", enum: INTRA_THEN, description: "What to measure from that time. to_close, next_30min, next_60min: the percent move. day_high_already_made / day_low_already_made: how often the day's high / low was already in by then." } }) } } : {})),
   history: _tool("ask_history", `Optional, at most once, before you write: put up to ${CFG.HISTORY_MAX_Q} questions to about two years of daily history. Code answers each with how often it happened, the mean and median move, the share of cases that rose, the same figures for every day, and how far apart the two means are.`, {
     queries: { type: "array", description: `Up to ${CFG.HISTORY_MAX_Q} questions; more are ignored.`, items: _obj({
       symbol: { type: "string", enum: DATASYMS() },
@@ -1341,7 +1485,8 @@ function parseAct(body) {
   if (!inp || !Array.isArray(inp.orders)) return null;
   return Object.assign({ orders: cleanOrders(inp.orders) }, _optFields(inp), { cancelTriggers: inp.cancel_triggers === true, reason: clip(inp.reason, 160) });
 }
-function parsePlan(body) { const inp = toolInput(body, "write_plan"); return inp && typeof inp.playbook === "string" && inp.playbook.trim() ? { playbook: clip(inp.playbook, CFG.PLAYBOOK_MAX), notebook: _note(inp.notebook), dayType: ["trend_up", "trend_down", "range", "event_driven", "unclear"].includes(inp.day_type) ? inp.day_type : null } : null; }
+function parsePlan(body) { const inp = toolInput(body, "write_plan"); return inp && typeof inp.playbook === "string" && inp.playbook.trim() ? { playbook: clip(inp.playbook, CFG.PLAYBOOK_MAX), notebook: _note(inp.notebook), dayType: ["trend_up", "trend_down", "range", "event_driven", "unclear"].includes(inp.day_type) ? inp.day_type : null,
+  opening: PRE_OPEN() ? cleanTriggers(inp.opening_orders) : [] } : null; }
 function parseReview(body) {
   const inp = toolInput(body, "write_review");
   if (!inp || !_note(inp.notebook)) return null;
@@ -2144,6 +2289,82 @@ function historyAnswer(bars, q) {
     std_errors_from_all_days: q.when !== "any_day" && ys.length >= 5 && sd > 0 ? +((m - mAll) / (sd / Math.sqrt(ys.length))).toFixed(1) : null,
     most_recent: sel.slice(-3).map(([d, y]) => [d, r3(y)]) }, cautions.length ? { caution: cautions.join("; ") } : {});
 }
+// ---------- intraday base rates (12/15, the day-trader list, item 5) ----------
+// a question as sent -> { symbol, T (the minute the condition is checked at), when, value, and, andValue, then }
+function cleanIntra(inp, mNow) {
+  const out = [];
+  const val = (w, v) => { let x = Math.abs(+v); if (!Number.isFinite(x)) x = 0; return /^near_day/.test(w) ? (x > 0 ? Math.min(2, +x.toFixed(2)) : 0.1) : /range$|^any_day$|^none$/.test(w) ? 0 : Math.min(10, +x.toFixed(2)); };
+  for (const q of (inp && Array.isArray(inp.base_rates) ? inp.base_rates : [])) {
+    const sym = String((q && q.symbol) || "").toUpperCase().trim();
+    if (!q || !DATASYMS().includes(sym) || !INTRA_WHEN.includes(q.when) || !INTRA_THEN.includes(q.then)) continue;
+    const tm = /^(\d{1,2}):(\d{2})$/.exec(String(q.at_time || "").trim()), raw = tm ? +tm[1] * 60 + +tm[2] : mNow;
+    const T = Math.max(570 + CFG.INTRA_TF, Math.min(960 - CFG.INTRA_TF, Math.floor(raw / CFG.INTRA_TF) * CFG.INTRA_TF));
+    const w2 = INTRA_WHEN.includes(q.and_when) && q.and_when !== "any_day" && q.and_when !== q.when ? q.and_when : "none";
+    out.push({ symbol: sym, T, when: q.when, value: val(q.when, q.value), and: w2, andValue: val(w2, q.and_value), then: q.then });
+    if (out.length >= CFG.INTRA_MAX_Q) break;
+  }
+  return out;
+}
+const _intraCond = (w, v) => (w === "any_day" ? "any day" : /^near_day/.test(w) ? `within ${v}% of the day's ${w.slice(9)}` : /range$/.test(w) ? w.replace(/_/g, " ") : `${w.replace(/_/g, " ")}${v > 0 ? ` ${v}%+` : ""}`);
+const intraLabel = (q) => `${q.symbol} at ${hhmm(q.T)}: ${_intraCond(q.when, q.value)}${q.and !== "none" ? ` and ${_intraCond(q.and, q.andValue)}` : ""} -> ${q.then}`;
+// 15-minute bars (oldest first) -> the full sessions before `day`: [{ d, o (the open), pc (the prior session's close), bs: [{ m (closing minute), h, l, c }] }]
+function intraTable(bars, day) {
+  const by = {};
+  for (const b of bars || []) {
+    const p = etParts(Date.parse(b.t)), sm = Math.round(p.min);
+    if (p.day >= day || sm < 570 || sm >= 960 || !(+b.o > 0 && +b.h > 0 && +b.l > 0 && +b.c > 0)) continue;
+    (by[p.day] || (by[p.day] = [])).push({ m: sm + CFG.INTRA_TF, o: +b.o, h: +b.h, l: +b.l, c: +b.c });
+  }
+  const out = []; let pc = null;
+  for (const d of Object.keys(by).sort()) {
+    const bs = by[d].sort((a, b) => a.m - b.m);
+    const sm = TT.sessionMinutes(d), reg = bs.filter(z => z.m <= 570 + sm);
+    if (sm === 390 && bs[0].m === 570 + CFG.INTRA_TF && bs.length >= 390 / CFG.INTRA_TF - 1) out.push({ d, o: bs[0].o, pc, bs });   // full sessions with their first bar; a half day is not a normal day
+    if (reg.length) pc = reg[reg.length - 1].c;                         // the close of the session as it was traded (a half day closes at 13:00)
+  }
+  return out;
+}
+// one question, answered from a symbol's sessions. Pure: no clock, no network. Moves are percentages from the price at T.
+function intraAnswer(tab, q) {
+  const question = intraLabel(q);
+  if (!tab || tab.length < CFG.INTRA_MIN_SESSIONS) return { question, error: `only ${tab ? tab.length : 0} full sessions of ${CFG.INTRA_TF}-minute bars for ${q.symbol}: not enough history to answer` };
+  if (/opening_range/.test(q.when + q.and) && q.T <= 570 + CFG.INTRA_TF) return { question, error: `the opening range is the first ${CFG.INTRA_TF} minutes: ask from ${hhmm(570 + 2 * CFG.INTRA_TF)} or later` };
+  const at = (S, m) => { const b = S.bs.find(z => z.m === m); return b ? b.c : null; };
+  const rowOf = (S) => {
+    const i = S.bs.findIndex(z => z.m === q.T);
+    if (i < 0) return null;
+    const so = S.bs.slice(0, i + 1), rest = S.bs.slice(i + 1), p = S.bs[i].c, hiSo = Math.max(...so.map(z => z.h)), loSo = Math.min(...so.map(z => z.l)), mv = (x) => (x > 0 ? (x / p - 1) * 100 : null);
+    return { p, hiSo, loSo, orH: S.bs[0].h, orL: S.bs[0].l, gap: S.pc > 0 ? (S.o / S.pc - 1) * 100 : null, fromOpen: (p / S.o - 1) * 100, fromPc: S.pc > 0 ? (p / S.pc - 1) * 100 : null,
+             out: q.then === "to_close" ? (rest.length ? mv(S.bs[S.bs.length - 1].c) : null) : q.then === "next_30min" ? mv(at(S, q.T + 30)) : q.then === "next_60min" ? mv(at(S, q.T + 60))
+                : !rest.length ? null : q.then === "day_high_already_made" ? (Math.max(...rest.map(z => z.h)) <= hiSo ? 100 : 0) : (Math.min(...rest.map(z => z.l)) >= loSo ? 100 : 0) };
+  };
+  const up = (x, v) => x != null && (v > 0 ? x >= v : x > 0), dn = (x, v) => x != null && (v > 0 ? x <= -v : x < 0);
+  const cond = (r, w, v) => (w === "any_day" || w === "none" ? true : w === "gap_up" ? up(r.gap, v) : w === "gap_down" ? dn(r.gap, v) : w === "up_from_open" ? up(r.fromOpen, v) : w === "down_from_open" ? dn(r.fromOpen, v)
+    : w === "up_from_prior_close" ? up(r.fromPc, v) : w === "down_from_prior_close" ? dn(r.fromPc, v) : w === "above_opening_range" ? r.p > r.orH : w === "below_opening_range" ? r.p < r.orL
+    : w === "near_day_high" ? r.p >= r.hiSo * (1 - v / 100) : w === "near_day_low" ? r.p <= r.loSo * (1 + v / 100) : false);
+  const all = [], sel = [];
+  for (const S of tab) { const r = rowOf(S); if (!r || r.out == null) continue; all.push(r.out); if (cond(r, q.when, q.value) && cond(r, q.and, q.andValue)) sel.push([S.d, r.out]); }
+  const covers = { from: tab[0].d, to: tab[tab.length - 1].d, sessions: tab.length }, ys = sel.map(z => z[1]), mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null), cautions = [];
+  if (!ys.length) return { question, covers, n: 0, caution: "this never happened in the history shown" };
+  if (ys.length < CFG.INTRA_SMALL_N) cautions.push(`fewer than ${CFG.INTRA_SMALL_N} cases: an anecdote, not a rate`);
+  if (/already_made$/.test(q.then)) return Object.assign({ question, covers, n: ys.length, pct_of_cases: Math.round(mean(ys)), all_days: { n: all.length, pct_of_cases: Math.round(mean(all)) }, most_recent: sel.slice(-3).map(([d, y]) => [d, y > 0 ? "yes" : "no"]) }, cautions.length ? { caution: cautions.join("; ") } : {});
+  const srt = ys.slice().sort((a, b) => a - b), med = srt.length % 2 ? srt[(srt.length - 1) / 2] : (srt[srt.length / 2 - 1] + srt[srt.length / 2]) / 2, m = mean(ys), mAll = mean(all);
+  const sd = ys.length > 1 ? Math.sqrt(ys.reduce((x, y) => x + (y - m) * (y - m), 0) / (ys.length - 1)) : 0;
+  return Object.assign({ question, covers, n: ys.length, mean_pct: r3(m), median_pct: r3(med), pct_of_cases_up: Math.round(100 * ys.filter(y => y > 0).length / ys.length), worst_pct: r3(srt[0]), best_pct: r3(srt[srt.length - 1]),
+    all_days: { n: all.length, mean_pct: r3(mAll), pct_up: Math.round(100 * all.filter(y => y > 0).length / all.length) },
+    std_errors_from_all_days: !(q.when === "any_day" && q.and === "none") && ys.length >= 5 && sd > 0 ? +((m - mAll) / (sd / Math.sqrt(ys.length))).toFixed(1) : null,
+    most_recent: sel.slice(-3).map(([d, y]) => [d, r3(y)]) }, cautions.length ? { caution: cautions.join("; ") } : {});
+}
+// about a year of 15-minute bars per symbol asked about (split-adjusted), read once a day per symbol and kept as sessions
+let _intra = { day: "", tab: {} };
+async function intraTables(syms, day) {
+  if (_intra.day !== day) _intra = { day, tab: {} };
+  for (const k of syms.filter(x => !_intra.tab[x])) {
+    const raw = await fetchBarsMulti([k], new Date(Date.parse(day + "T00:00:00Z") - CFG.INTRA_DAYS * 86400000).toISOString(), day + "T00:00:00Z", `${CFG.INTRA_TF}Min`, "split");
+    _intra.tab[k] = intraTable(raw[k] || [], day);
+  }
+  return _intra.tab;
+}
 // about two years of adjusted daily bars for the symbols asked about, read once a day per symbol. Today's bar is left out.
 let _hist = { day: "", bars: {} };
 async function historyBars(syms, day) {
@@ -2270,26 +2491,40 @@ async function callDecide(packet, s, mem, now, over, x) {
   const uses = body && !toolInput(body, TOOLS.decide.name) && Array.isArray(body.content) ? body.content.filter(z => z && z.type === "tool_use" && z.name === TOOLS.look.name && z.id) : [];
   if (!uses.length) return first;
   s.looks = (s.looks || 0) + 1;
-  const results = [], looked = [];
+  const results = [], looked = [], asked = [];
   for (const u of uses) {
     const syms = cleanLook(u.input).filter(k => !looked.includes(k)).slice(0, CFG.LOOK_MAX_SYMS - looked.length);
-    let out = null;
-    if (!syms.length) out = { error: "no symbol you are shown was named (or the limit for one look was reached)" };
-    else {
+    const qs = CFG.INTRA_ENABLED ? cleanIntra(u.input, x.m).slice(0, CFG.INTRA_MAX_Q - asked.length) : [];
+    const out = {};
+    if (!syms.length && !qs.length) out.error = "nothing you are shown was named (or the limit for one look was reached)";
+    if (syms.length) {
       try {
         const raw = await fetchBarsMulti(syms, `${s.day}T13:00:00Z`, new Date(now).toISOString(), "1Min");
-        out = { charts: syms.map(k => chartOf(k, buildDay(raw[k] || [], s.day, 1), x.days && x.days[k], s.ctx && s.ctx[k], x.m, x.days)) };
+        out.charts = syms.map(k => chartOf(k, buildDay(raw[k] || [], s.day, 1), x.days && x.days[k], s.ctx && s.ctx[k], x.m, x.days));
         looked.push(...syms);
-      } catch (_) { out = { error: "the bars could not be read just now; decide without them" }; }
+      } catch (_) { out.charts_error = "the bars could not be read just now; decide without them"; }
+    }
+    if (qs.length) {
+      let ans = null;
+      try { const tabs = await intraTables([...new Set(qs.map(q => q.symbol))], s.day); ans = qs.map(q => intraAnswer(tabs[q.symbol], q)); } catch (_) { ans = null; }
+      if (!ans) out.base_rates_error = "the history could not be read just now; decide without it";
+      else {
+        out.base_rates = ans; out.read_them_as = `base rates from one sample of about a year of ${CFG.INTRA_TF}-minute bars; a question asked because today looks unusual will often show a stray result by chance`;
+        for (const a of ans) {
+          const txt = a.error ? `${a.question}: not answered` : a.n === 0 ? `${a.question}: never happened` : a.pct_of_cases != null ? `${a.question}: ${a.pct_of_cases}% of ${a.n} (every day ${a.all_days.pct_of_cases}%)` : `${a.question}: n=${a.n}, mean ${a.mean_pct}% (every day ${a.all_days.mean_pct}%)`;
+          asked.push(txt);
+          if ((s.hist || (s.hist = [])).length < CFG.HISTORY_LOG_MAX) s.hist.push({ m: Math.floor(x.m), who: "decide", q: a.question, n: a.n != null ? a.n : null, mean: a.mean_pct != null ? a.mean_pct : null, up: a.pct_of_cases_up != null ? a.pct_of_cases_up : null, filled: null, base: a.all_days ? (a.all_days.mean_pct != null ? a.all_days.mean_pct : a.all_days.pct_of_cases != null ? a.all_days.pct_of_cases : null) : null, se: a.std_errors_from_all_days != null ? a.std_errors_from_all_days : null, share: a.pct_of_cases != null ? a.pct_of_cases : null, err: a.error ? clip(a.error, 80) : null });
+        }
+      }
     }
     results.push({ type: "tool_result", tool_use_id: u.id, content: JSON.stringify(out) });
   }
-  x.log("scan", `[AGENT-SLEEVE] ${hhmm(x.m)} a closer look at ${looked.join(", ") || "nothing readable"} (${s.looks} of ${CFG.LOOK_MAX_PER_DAY} today)`);
+  x.log("scan", `[AGENT-SLEEVE] ${hhmm(x.m)} a closer look at ${looked.join(", ") || (asked.length ? "no chart" : "nothing readable")}${asked.length ? `; asked: ${asked.join("; ")}` : ""} (${s.looks} of ${CFG.LOOK_MAX_PER_DAY} today)`);
   const more = [{ role: "assistant", content: body.content }, { role: "user", content: results.concat([{ type: "text", text: `Now answer by calling the \`${TOOLS.decide.name}\` tool exactly once. Do not ask for another look.` }]) }];
   const second = await callModel("decide", packet, s, mem, now, Object.assign({}, over, { look: true, more }));
   const a = first.meta || {}, b = second.meta || {}, add = (f) => (a[f] == null && b[f] == null ? null : (a[f] || 0) + (b[f] || 0));
   second.meta = { tin: add("tin"), tout: add("tout"), usd: add("usd") != null ? +add("usd").toFixed(5) : null, ms: add("ms"), read: add("read") || undefined };
-  second.looked = looked;
+  second.looked = looked; second.asked = asked;
   return second;
 }
 function budgetCheck(s, mem, log) {
@@ -2304,22 +2539,26 @@ async function runPlan(s, now, state, log) {
   if (!s.ctx) s.ctx = await dailyContext(s.day);
   if (!(s.eq > 0)) { try { s.eq = await equityNow(state); } catch (_) {} }
   fixUnit(s);
-  let daysP = null; try { daysP = await daysNow(s.day, now); } catch (_) { daysP = null; }
+  await readEarnings(s, log);
+  let daysP = null, preP = null;
+  try { const rawP = await fetchBarsMulti(DATASYMS(), `${s.day}T09:00:00Z`, new Date(now).toISOString()); daysP = {}; preP = {}; for (const k of DATASYMS()) { daysP[k] = buildDay(rawP[k] || [], s.day); preP[k] = (daysP[k] && daysP[k].pre) || preOf(rawP[k], s.day); } } catch (_) { daysP = null; preP = null; }
   const d = daysP ? daysP[CFG.TICKER] : buildDay(await fetchBars(CFG.TICKER, `${s.day}T09:00:00Z`, new Date(now).toISOString()), s.day);
+  const beforeOpen = !d && etParts(now).min < 570;                        // no bar of the session yet: the plan is written on the pre-market
+  const preRows = () => { const rows = []; for (const k of TRADABLE()) { const p = preP && preP[k], c = s.ctx[k]; if (p) rows.push([k, r2(p.hi), r2(p.lo), r2(p.last), p.vol, pct(p.last, c && c.prevClose)]); } return rows.length ? { columns: ["symbol", "high", "low", "last_trade", "volume", "last_vs_prior_close_pct"], rows } : null; };
   try { await volProfile(s.day, now); } catch (_) {}
   const mP = Math.floor(etParts(now).min);
   const openRow = (k) => { const x = daysP && daysP[k], c = s.ctx[k], l = x && x.bars.length ? x.bars[x.bars.length - 1] : null; return l ? [k, pct(x.open, c && c.prevClose), pct(l.c, x.open), relVol(daysP, k, mP)] : null; };
   const c1 = s.ctx[CFG.TICKER] || {}, c2 = s.ctx[CFG.CONTEXT] || {}, sc = scorecard(mem), first = d && d.bars[0];
-  const packet = { day: s.day, time_et: hhmm(etParts(now).min),
+  const packet = { day: s.day, time_et: hhmm(etParts(now).min), minutes_to_the_open: beforeOpen ? Math.round(570 - etParts(now).min) : undefined,
     [CFG.TICKER]: { prior_day: { high: r2(c1.prevHigh), low: r2(c1.prevLow), close: r2(c1.prevClose) }, daily_closes_last_20: c1.closes || [], today_open: r2(d && d.open), gap_pct: pct(d && d.open, c1.prevClose),
                     first_bars_5min: d ? d.bars.slice(0, 3).map(z => ({ high: r2(z.h), low: r2(z.l), close: r2(z.c) })) : [], last: r2(first && d.bars[d.bars.length - 1].c) },
     [CFG.CONTEXT]: { daily_closes_last_20: c2.closes || [] },
     funds_you_can_hold: CFG.UNIVERSE.map(k => ({ symbol: k, tracks: CFG.FUND_NOTE[k], daily_closes_last_10: ((s.ctx[k] || {}).closes || []).slice(-10) })),
     vix: r2(state.vix), dealer_gamma: gammaOf(state),
-    the_open: { columns: ["symbol", "gap_pct", "from_open_pct", "rel_volume_so_far"], rows: TRADABLE().map(openRow).filter(Boolean) },
-    premarket: premarketView(daysP, TRADABLE()),
+    the_open: beforeOpen ? undefined : { columns: ["symbol", "gap_pct", "from_open_pct", "rel_volume_so_far"], rows: TRADABLE().map(openRow).filter(Boolean) },
+    premarket: beforeOpen ? preRows() : premarketView(daysP, TRADABLE()),
     sectors_and_macro: WATCH().length ? { columns: ["symbol", "return_5d_pct", "return_20d_pct", "gap_pct", "from_open_pct"], rows: WATCH().map(k => { const f = fundStats(s.ctx[k]), o = openRow(k); return f || o ? [k, f ? f.return_5d_pct : null, f ? f.return_20d_pct : null, o ? o[1] : null, o ? o[2] : null] : null; }).filter(Boolean) } : null,
-    calendar: calendarView(s.day), market_state: marketState(state),
+    calendar: Object.assign(calendarView(s.day), CFG.EVENTS_ENABLED ? { earnings_among_your_stocks: s.earn && Object.keys(s.earn.by || {}).length ? s.earn.by : s.earn && s.earn.known === false ? "the list could not be read" : "none on today's published list" } : {}), market_state: marketState(state),
     fund_stats: Object.fromEntries(CFG.UNIVERSE.map(k => [k, fundStats(s.ctx[k])])),
     stocks_you_can_hold: STOCKS().length ? { not_today: byReason(_blk), stats_20d: Object.fromEntries(STOCKS().map(k => { const f = fundStats(s.ctx[k]), cr = correlations(s.ctx, [CFG.TICKER, k])[`${CFG.TICKER}/${k}`];
       return [k, f ? { last_close: r2((s.ctx[k] || {}).prevClose), return_5d_pct: f.return_5d_pct, return_20d_pct: f.return_20d_pct, avg_daily_range_pct: f.avg_daily_range_pct, pct_below_20d_high_close: f.pct_below_20d_high_close, correlation_with_SPY: cr != null ? cr : null } : null]; })) } : null,
@@ -2328,7 +2567,7 @@ async function runPlan(s, now, state, log) {
     record_by_setup: breakdown(allTrades(s, mem), allPassed(s, mem)), setups_you_stopped: stopsOf(mem), last_week_note: (mem.stops && mem.stops.note) || null,
     record: { closed_trades: sc.n, mean_bp_per_trade: r2(sc.meanBp), win_rate: sc.n ? +sc.win.toFixed(2) : null, beat_share_of_coin_flip_twins: sc.n >= 10 ? +sc.twinPct.toFixed(2) : null, judged_at_trades: CFG.REVIEW_TRADES,
               last_days: ((mem.days) || []).slice(-5).map(x => ({ day: x.day, trades: x.trades, result_bp: x.refBp })) },
-    limits: { decisions_every_minutes: CFG.STEP, fast_model_acts_every_minute: CFG.FAST_ENABLED, trigger_orders_standing: CFG.MAX_TRIGGERS, expected_share_trades_per_day: CFG.TRADES_PER_DAY, share_positions_at_once: CFG.UNIVERSE.length, positions_share_a_budget_of_pct_of_account: Math.round(CFG.NOTIONAL_PCT * 100), risk_per_share_trade_usd: riskUnit(s) || undefined, day_loss_limit_usd: dayLossLimit(s) ? -dayLossLimit(s) : undefined, one_position_at_most_pct_of_budget: CFG.RISK_SIZING ? CFG.POS_MAX_PCT : undefined, orders_per_day: CFG.MAX_CHANGES > 0 ? CFG.MAX_CHANGES : "no limit", early_wakes_per_day: CFG.MAX_WAKES, no_new_position_from: hhmm(CFG.NO_ENTRY_FROM), flat_from: hhmm(CFG.FLAT_MIN),
+    limits: { first_decision_at: hhmm(CFG.FIRST), opening_orders: PRE_OPEN() ? CFG.OPEN_ORDERS_MAX : undefined, decisions_every_minutes: CFG.STEP, fast_model_acts_every_minute: CFG.FAST_ENABLED, trigger_orders_standing: CFG.MAX_TRIGGERS, expected_share_trades_per_day: CFG.TRADES_PER_DAY, share_positions_at_once: CFG.UNIVERSE.length, positions_share_a_budget_of_pct_of_account: Math.round(CFG.NOTIONAL_PCT * 100), risk_per_share_trade_usd: riskUnit(s) || undefined, day_loss_limit_usd: dayLossLimit(s) ? -dayLossLimit(s) : undefined, one_position_at_most_pct_of_budget: CFG.RISK_SIZING ? CFG.POS_MAX_PCT : undefined, orders_per_day: CFG.MAX_CHANGES > 0 ? CFG.MAX_CHANGES : "no limit", early_wakes_per_day: CFG.MAX_WAKES, no_new_position_from: hhmm(CFG.NO_ENTRY_FROM), flat_from: hhmm(CFG.FLAT_MIN),
               options: CFG.OPT_ENABLED ? { on: CFG.OPT_ON, structures: Object.keys(OPT_KINDS), positions_at_once: CFG.OPT_MAX_POS, max_loss_per_position_usd: optMaxLoss(s), entries_per_day: CFG.OPT_MAX_ENTRIES > 0 ? CFG.OPT_MAX_ENTRIES : "no limit", no_new_option_from: hhmm(CFG.OPT_NO_ENTRY_FROM), system_closes_at: "15:45" } : null },
     notebook: mem.notebook || "", recent_lessons: (mem.lessons || []).slice(-5), headlines_untrusted: null };
   { const since = lastCloseMs(s.day), nv = newsView(await newsNow(now), s, now, { all: true, windowMin: Math.ceil((now - since) / 60000) + 1, perStock: CFG.NEWS_PLAN_PER_STOCK, market: CFG.NEWS_PLAN_MARKET });
@@ -2346,6 +2585,23 @@ async function runPlan(s, now, state, log) {
   }
   s.playbook = out.playbook; s.dayType = out.dayType; s.planDone = true; if (out.notebook != null) mem.notebook = out.notebook;
   log("scan", `[AGENT-SLEEVE] plan for ${s.day} (${model}): day type ${out.dayType || "not given"} — ${clip(out.playbook, 300)}`);
+  if ((out.opening || []).length && mP < CFG.FIRST && !(s.trig || []).length && !s.halt) {   // its opening orders: standing trigger orders from the bell until the first decision
+    const kept = [], notes = [];
+    for (const t of out.opening) {
+      const last = preP && preP[t.watch] ? preP[t.watch].last : null, text = `${t.watch} ${t.when} ${t.price} → ${t.action} ${t.trade}`;
+      if (!CFG.UNIVERSE.includes(t.watch) || !CFG.UNIVERSE.includes(t.trade)) { notes.push(`${text} (not set: only the funds can be traded before ${hhmm(CFG.FIRST + CFG.STEP)})`); continue; }
+      if (last > 0 && (t.when === "above" ? last >= t.price : last <= t.price)) { notes.push(`${text} (not set: already true at the last pre-market trade ${r2(last)})`); continue; }
+      if (kept.length >= CFG.OPEN_ORDERS_MAX) { notes.push(`${text} (not set: at most ${CFG.OPEN_ORDERS_MAX} opening orders)`); continue; }
+      kept.push(Object.assign({ id: (s.trigSeq = (s.trigSeq || 0) + 1), setM: mP }, t));
+    }
+    s.trig = kept;
+    const set = [];
+    for (const t of kept) { await placeRest(s, t, mP, state, log); set.push(`${t.watch} ${t.when} ${t.price} → ${t.action} ${t.trade}${t.oid ? " (resting)" : ""}`); }
+    notes.unshift(...set);                                              // what stands first, then what was not set and why
+    const line = `${hhmm(mP)} plan: opening orders: ${notes.join(", ")}`;
+    s.log.push(clip(line, 320)); note(s, { m: mP, who: "plan", model, px: {}, act: `opening orders: ${notes.join("; ")}`, why: "set with the morning plan, to stand from the bell until the first decision", trig: kept.length ? kept.map(t => `${t.watch} ${t.when} ${t.price} -> ${t.action} ${t.trade}${t.oid ? ` (resting ${t.okind}, ${t.qty} sh)` : ""}`).join("; ") : undefined });
+    log("scan", `[AGENT-SLEEVE] ${line}`);
+  }
   budgetCheck(s, mem, log);
 }
 // the day's review, once, from the top model: it rewrites the notebook from what actually happened.
@@ -2787,6 +3043,7 @@ async function runDecision(s, m, px, days, now, state, log, wokenBy, deps) {
   if (!s.ctx) { try { s.ctx = await dailyContext(s.day); } catch (_) { s.ctx = {}; } }
   if (!(s.eq > 0)) s.eq = await equityNow(state);
   fixUnit(s);
+  if (!s.earn) await readEarnings(s, log);
   await lossCheck(s, px, m, log);
   await volProfile(s.day, now);
   const nv = newsView(await newsNow(now), s, now, { markNew: true });
@@ -2799,7 +3056,7 @@ async function runDecision(s, m, px, days, now, state, log, wokenBy, deps) {
   setAlarms(s, []);                                                   // alarms last until the next decision
   const cheap = s.thrift || s.decideAlt;
   const before = snapBefore(s, px), whoD = wokenBy ? "alarm (strong model)" : "strong model";
-  const { resp, model, meta, looked } = await callDecide(packet, s, mem, now, cheap ? { model: CFG.FALLBACK_MODEL, effort: CFG.FALLBACK_EFFORT } : {}, { days, m, log });
+  const { resp, model, meta, looked, asked } = await callDecide(packet, s, mem, now, cheap ? { model: CFG.FALLBACK_MODEL, effort: CFG.FALLBACK_EFFORT } : {}, { days, m, log });
   const dec = ok2(resp) ? parseDecision(resp.body) : null;
   if (!dec && !cheap && hardError(resp) && !accountError(resp) && CFG.FALLBACK_MODEL !== CFG.MODEL) {
     s.decideAlt = true; setAlarms(s, kept);
@@ -2863,7 +3120,7 @@ async function runDecision(s, m, px, days, now, state, log, wokenBy, deps) {
   setAlarms(s, al);
   const line = `${hhmm(m)}${wokenBy ? " (woken: " + wokenBy + ")" : ""} ${done.note || "hold"}${optNote}${trig.length ? (keptTrig ? ` [${trig.length} trigger order${trig.length > 1 ? "s" : ""} kept]` : ` [${trig.length} trigger order${trig.length > 1 ? "s" : ""}: ${trig.map(t => `${t.watch} ${t.when} ${t.price} → ${t.action} ${t.trade}${t.oid ? " (resting)" : ""}`).join(", ")}]`) : ""}${(s.otrig || []).length ? ` [${s.otrig.length} option trigger${s.otrig.length > 1 ? "s" : ""}${keptOpt ? " kept" : ": " + s.otrig.map(o => `${o.watch} ${o.when} ${o.price} → ${o.structure} ${o.und}`).join(", ")}]` : ""}${dropped ? ` (${dropped} trigger order${dropped > 1 ? "s" : ""} dropped: already true or no price)` : ""}${al.length ? ` [wake ${alarmsText(al, "/")}]` : ""}: ${dec.reason}`;
   s.log.push(clip(line, 320)); if (s.log.length > 220) s.log.shift();
-  note(s, Object.assign({ m, who: whoD, model, px, act: (done.note || "hold") + optNote, why: dec.reason, woke: wokenBy || undefined, opx: opxText(optPricing) || undefined, look: looked && looked.length ? looked.join(" ") : undefined,
+  note(s, Object.assign({ m, who: whoD, model, px, act: (done.note || "hold") + optNote, why: dec.reason, woke: wokenBy || undefined, opx: opxText(optPricing) || undefined, look: looked && looked.length ? looked.join(" ") : undefined, asked: asked && asked.length ? clip(asked.join("; "), 400) : undefined,
     trig: trig.length ? trig.map(t => `${t.watch} ${t.when} ${t.price} -> ${t.action} ${t.trade}${t.action === "flat" ? "" : " " + t.pct + "%"}${t.action === "trim" ? " of the position" : ""}${t.oid ? ` (resting ${t.okind}, ${t.qty} sh)` : ""}`).join("; ") : undefined,
     wake: al.length ? alarmsText(al, ";") : undefined, guid: s.guidance !== guidWas ? s.guidance : undefined, nn: newsFresh || undefined }, before, meta));
   if (!done.acted) log("scan", `[AGENT-SLEEVE] ${line}`);
@@ -2940,7 +3197,7 @@ async function watch(s, p, now, state, log, deps) {
   const held = Object.keys(peekBook(s));                              // what it holds is read too: fresher prices on the tab, and best/worst points measured every 15 s
   const otrig = CFG.OPT_ENABLED ? s.otrig || [] : [];
   const oex = CFG.OPT_ENABLED ? (s.obook || []).filter(o => !o.test && !o.stale && (o.xa || o.xb || o.until != null) && (o.tries || 0) < 6) : [];   // option positions with an exit attached
-  if (s.halt || (!trig.length && !otrig.length && !oex.length && !wakeOn && !newsOn && !held.length && !(s.restDying || []).length) || p.min < CFG.FIRST || p.min >= CFG.FLAT_MIN) return false;
+  if (s.halt || (!trig.length && !otrig.length && !oex.length && !wakeOn && !newsOn && !held.length && !(s.restDying || []).length) || p.min < watchFrom() || p.min >= CFG.FLAT_MIN) return false;
   if (now - _lastPoll < CFG.WAKE_POLL_S * 1000) return false;
   _lastPoll = now;
   const wks = wakeOn ? alarms.map(a => a.sym || CFG.TICKER) : [];
@@ -3190,7 +3447,7 @@ async function tick(deps) {
       const pl = playList(state, p.day);
       if (pl) {
         s.play = pl; setPlay(s);
-        if (pl.length) { try { if (s.ctx) Object.assign(s.ctx, await dailyContext(s.day, _play)); } catch (_) {} }
+        if (pl.length) { try { if (s.ctx) Object.assign(s.ctx, await dailyContext(s.day, _play)); } catch (_) {} await readEarnings(s, log); }
         log("scan", `[AGENT-SLEEVE] stocks in play today: ${pl.length ? pl.map(x => `${x.sym} (${x.rvol}x opening volume, gap ${x.gap != null ? x.gap + "%" : "?"}${x.etb ? "" : ", long only"})`).join(", ") : "none past the other sleeve's twenty"}`);
         await save();
       }
@@ -3211,7 +3468,7 @@ async function tick(deps) {
       }
       return;
     }
-    if (!_swept && p.min >= CFG.FIRST) { _swept = true; await sweepRests(s, log); }
+    if (!_swept && p.min >= watchFrom()) { _swept = true; await sweepRests(s, log); }
     if (p.min >= CFG.NO_ENTRY_FROM && restOf(s).length) { await dropRests(s); await save(); }   // no new position from 15:45: an entry order may not rest past it
     if (p.min >= CFG.OPT_FLAT_MIN && obookOf(s).some(x => !x.gaveUp)) {   // 15:45: every option position is closed, whatever the models say
       if (await syncOptions(s, Math.floor(p.min), log)) { await closeOptions(s, Math.floor(p.min), s.lastPx || {}, "15:45 close", log, "e"); await save(); }
@@ -3323,8 +3580,9 @@ function dashboard(state, now = Date.now()) {
       alarms: alarmsOf(s).map(a => ({ symbol: a.sym || CFG.TICKER, above: a.above || null, below: a.below || null, last: s.lastPx && s.lastPx[a.sym || CFG.TICKER] > 0 ? r2(s.lastPx[a.sym || CFG.TICKER]) : null })),
       // 12/15: risk per trade and the day's loss limit; today's stocks in play; closer looks
       riskUnitUsd: riskUnit(s), lossLimitUsd: dayLossLimit(s), resultUsd: riskUnit(s) ? dayResultUsd(s, s.lastPx) : null, lossStop: s.lossStop ? { at: hhmm(s.lossStop.m), usd: s.lossStop.usd } : null,
+      events: { releases: eventsOn(s.day).map(e => ({ what: e.what, at: e.at != null ? hhmm(e.at) : null })), earnings: Object.entries((s.earn && s.earn.by) || {}).map(([symbol, what]) => ({ symbol, what })), earningsRead: s.earn ? s.earn.known !== false : null },
       restingUsd: r2(restOf(s).reduce((a, t) => a + t.qty * t.price, 0)), play: (s.play || []).map(x => ({ symbol: x.sym, openingRelVolume: x.rvol, gapPct: x.gap, canShort: !!x.etb, last: s.lastPx && s.lastPx[x.sym] > 0 ? r2(s.lastPx[x.sym]) : null })), looks: s.looks || 0,
-      risk, history: (s.hist || []).map(x => ({ at: hhmm(x.m), by: x.who, question: x.q, cases: x.n, meanPct: x.mean, filledPct: x.filled, everyDayPct: x.base, stdErrors: x.se, notAnswered: x.err || null })),
+      risk, history: (s.hist || []).map(x => ({ at: hhmm(x.m), by: x.who, question: x.q, cases: x.n, meanPct: x.mean, filledPct: x.filled != null ? x.filled : x.share != null ? x.share : null, everyDayPct: x.base, stdErrors: x.se, notAnswered: x.err || null })),
       passed: (s.passed || []).length, cacheOff: s.cacheOff || null,
       lastDecisionAt: s.lastCallAt || null, dayType: s.dayType || null, playbook: s.playbook || "", lesson: s.lesson || null, pace: { closed: posTrades(s).length, expected: CFG.TRADES_PER_DAY },
       sharePnl: sum(s.trades || [], t => t.pnl), shareBp: sum(posTrades(s).filter(t => t.refBp != null), t => t.refBp), sharePieces: (s.trades || []).length, optionsPricing: pricingShown(s), optionPnl: sum(s.optTrades || [], t => t.pnl),
@@ -3338,7 +3596,7 @@ function dashboard(state, now = Date.now()) {
         pnl: t.pnl, pct: t.pct, underlyingBp: t.dirBp, reason: t.reason || "", shadow: !!t.shadow, est: !!t.est })),
       decisions: (s.log || []).slice(-80),
       // 12/15: the same decisions as rows (who, what, why), so the tab does not have to take the sentences apart
-      steps: (s.decs || []).slice(-120).map(r => ({ at: hhmm(r.m), who: r.who || "", act: clip(r.act || "", 300), why: clip(r.why || "", 320), woke: r.woke || null, trig: r.trig || null, wake: r.wake || null, err: r.err || null, look: r.look || null })) };
+      steps: (s.decs || []).slice(-120).map(r => ({ at: hhmm(r.m), who: r.who || "", act: clip(r.act || "", 300), why: clip(r.why || "", 320), woke: r.woke || null, trig: r.trig || null, wake: r.wake || null, err: r.err || null, look: r.look || null, asked: r.asked || null })) };
   }
   const days = (mem.days || []).slice(-60).map(d => ({ day: d.day, mode: d.mode, trades: d.trades || 0, pnl: +d.pnl || 0, bp: d.refBp == null ? null : d.refBp, optionTrades: d.optTrades || 0, optionPnl: +d.optPnl || 0, orders: d.orders || 0, wakes: d.wakes || 0, calls: d.calls || 0, usd: +(+d.usd || 0).toFixed(2), halt: d.halt || null, thrift: !!d.thrift }));
   const open = unfiled;                                                                  // today is not in the day list until it is finalised
@@ -3401,8 +3659,8 @@ function eodOptionsCSV(s) {
 function eodDecisionsCSV(s) {
   if (!s || !(s.decs || []).length) return "";
   const cols = PX_COLS();
-  return csv(["day", "timeET", "who", "model", "action", "reason", "positionsBefore", "optionsBefore", "budgetUsedPctBefore", "openUsdBefore", "triggerOrdersSet", "alarmSet", "newGuidance", ...cols, "tokensIn", "tokensOut", "costUsd", "answerMs", "problem", "wokenBy", "headlinesFirstShown", "optionsPricingSent", "lookedCloserAt"],
-    s.decs.map(r => [s.day, hhmm(r.m), r.who, r.model || "", r.act || "", r.why || "", r.pos || "", r.opt || "", r.used, r.open, r.trig || "", r.wake || "", r.guid || "", ...cols.map(k => (r.px || {})[k]), r.tin, r.tout, r.usd, r.ms, r.err || "", r.woke || "", r.nn || 0, r.opx || "", r.look || ""]));
+  return csv(["day", "timeET", "who", "model", "action", "reason", "positionsBefore", "optionsBefore", "budgetUsedPctBefore", "openUsdBefore", "triggerOrdersSet", "alarmSet", "newGuidance", ...cols, "tokensIn", "tokensOut", "costUsd", "answerMs", "problem", "wokenBy", "headlinesFirstShown", "optionsPricingSent", "lookedCloserAt", "baseRatesAsked"],
+    s.decs.map(r => [s.day, hhmm(r.m), r.who, r.model || "", r.act || "", r.why || "", r.pos || "", r.opt || "", r.used, r.open, r.trig || "", r.wake || "", r.guid || "", ...cols.map(k => (r.px || {})[k]), r.tin, r.tout, r.usd, r.ms, r.err || "", r.woke || "", r.nn || 0, r.opx || "", r.look || "", r.asked || ""]));
 }
 // one row per headline the models were shown, the first time it was shown. For a single-stock headline: the stock's price then
 // and at the last decision of the day, so the question "do these headlines carry anything" can be put to the data later.
@@ -3429,8 +3687,9 @@ function eodDay(s, mem) {
              options_on: CFG.OPT_ENABLED ? CFG.OPT_ON : [], option_positions_at_once: CFG.OPT_MAX_POS, option_max_loss_usd: optMaxLoss(s),
              decision_model: CFG.MODEL, decision_effort: CFG.EFFORT, fast_model: CFG.FAST_ENABLED ? CFG.FAST_MODEL : null, plan_and_review_model: CFG.PLAN_MODEL, trades_expected_a_day: CFG.TRADES_PER_DAY, month_usd_cap: CFG.MONTH_USD_CAP },
     plan: { day_type_called: s.dayType || null, playbook: s.playbook || "", written: !!s.playbook },
+    events: { releases_today: eventsOn(s.day).map(e => (e.at != null ? `${hhmm(e.at)} ${e.what}` : e.what)), earnings_list_read: s.earn ? s.earn.known !== false : null, earnings_among_its_stocks: (s.earn && s.earn.by) || {} },
     option_plumbing_test: (mem && mem.optTest && CFG.OPT_TEST && mem.optTest[CFG.OPT_TEST]) || null,
-    history_questions: (s.hist || []).map(x => ({ at: hhmm(x.m), asked_by: x.who, question: x.q, cases: x.n, mean_pct: x.mean, pct_of_cases_up: x.up, pct_of_gaps_filled: x.filled, every_day_mean_pct: x.base, std_errors_from_every_day: x.se, not_answered: x.err })),
+    history_questions: (s.hist || []).map(x => ({ at: hhmm(x.m), asked_by: x.who, question: x.q, cases: x.n, mean_pct: x.mean, pct_of_cases_up: x.up, pct_of_gaps_filled: x.filled, pct_of_cases: x.share != null ? x.share : undefined, every_day_mean_pct: x.base, std_errors_from_every_day: x.se, not_answered: x.err })),
     how_the_day_went: s.went || null,
     counts: { strong_decisions: strong.length, of_which_early_wakes: strong.filter(r => /alarm/.test(r.who)).length, strong_decisions_that_acted: acted(strong), strong_decisions_that_set_trigger_orders: strong.filter(r => r.trig).length, no_answer: strong.filter(r => r.act === "no decision").length, missed_bars: strong.filter(r => r.act === "missed").length,
               fast_model_calls: s.fastCalls || 0, fast_model_actions: s.fastActs || 0, fast_model_no_answer: s.fastFails || 0, attached_exits_fired: s.exitsFired || 0, trigger_orders_fired: s.trigFired || 0, early_wakes: s.wakes || 0, of_which_on_a_headline: s.newsWakes || 0,
@@ -3502,6 +3761,6 @@ function eodSection(s, mem) {
   return h;
 }
 
-module.exports = { unknownSyms, playList, playView, chartOf, cleanLook, callDecide, sizeFromStop, riskUnit, dayLossLimit, optMaxLoss, dayResultUsd, lossCheck, riskTable, restKind, placeRest, dropRests, restCheck, restOf, isRestOrder, cleanAlarms, alarmsOf, setAlarms, NAMES, replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
+module.exports = { eventsOn, eventClock, earningsFrom, earningsNow, readEarnings, preOf, PRE_OPEN, watchFrom, cleanIntra, intraTable, intraAnswer, intraLabel, INTRA_WHEN, INTRA_THEN, unknownSyms, playList, playView, chartOf, cleanLook, callDecide, sizeFromStop, riskUnit, dayLossLimit, optMaxLoss, dayResultUsd, lossCheck, riskTable, restKind, placeRest, dropRests, restCheck, restOf, isRestOrder, cleanAlarms, alarmsOf, setAlarms, NAMES, replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
   buildDay, barAt, buildPacket, modelRequest, parseDecision, hardError, plan, etParts, freshDay, memOf, summarize,
-  _setIO: (x) => { _io = x; }, _setBlocks: (x) => { _blk = x || {}; }, _setOptIO: (x) => { _optIO = x; }, _reset: () => { _busy = false; _blk = {}; _play = []; _swept = false; _news = { day: "", at: 0, seeded: false, map: new Map() }; _vol = { day: "", at: 0, prof: null }; _cacheOff = false; _cacheTried = false; _strictOff = false; _strictTried = false; _oview = {}; _hist = { day: "", bars: {} }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };
+  _setIO: (x) => { _io = x; }, _setBlocks: (x) => { _blk = x || {}; }, _setOptIO: (x) => { _optIO = x; }, _reset: () => { _busy = false; _blk = {}; _play = []; _swept = false; _intra = { day: "", tab: {} }; _news = { day: "", at: 0, seeded: false, map: new Map() }; _vol = { day: "", at: 0, prof: null }; _cacheOff = false; _cacheTried = false; _strictOff = false; _strictTried = false; _oview = {}; _hist = { day: "", bars: {} }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };
