@@ -1961,6 +1961,11 @@ const PRICING_COLS = ["underlying", "expiry_choice", "expiry", "days", "at_the_m
 // The view for a decision: read at most every OPT_VIEW_EVERY_MIN minutes per underlying and kept in memory; a failed read
 // keeps the last view and is tried again in 5 minutes. The forecast is the straddle sleeve's (one bar fetch per ticker per day, from 10:00).
 let _oview = {};
+// what the pricing view last held, for the Agent tab's route: read time, forecast and rows per underlying. Read-only.
+function pricingShown(s) {
+  const out = CFG.OPT_ON.map(und => { const c = _oview[und]; return c && c.day === s.day && c.v ? { underlying: und, readAt: hhmm(c.m), forecastPct: c.fc ? r2(c.fc * 100) : null, columns: PRICING_COLS.slice(1), rows: c.v } : null; }).filter(Boolean);
+  return out.length ? out : null;
+}
 async function optionPricing(s, px, m, now, state) {
   if (!CFG.OPT_ENABLED || !CFG.OPT_VIEW || s.thrift) return null;
   const rows = [], read = {}, fcs = {};
@@ -2748,7 +2753,7 @@ function dashboard(state, now = Date.now()) {
       risk, history: (s.hist || []).map(x => ({ at: hhmm(x.m), by: x.who, question: x.q, cases: x.n, meanPct: x.mean, filledPct: x.filled, everyDayPct: x.base, stdErrors: x.se, notAnswered: x.err || null })),
       passed: (s.passed || []).length, cacheOff: s.cacheOff || null,
       lastDecisionAt: s.lastCallAt || null, dayType: s.dayType || null, playbook: s.playbook || "", lesson: s.lesson || null, pace: { closed: posTrades(s).length, expected: CFG.TRADES_PER_DAY },
-      sharePnl: sum(s.trades || [], t => t.pnl), shareBp: sum((s.trades || []).filter(t => t.refBp != null), t => t.refBp), optionPnl: sum(s.optTrades || [], t => t.pnl),
+      sharePnl: sum(s.trades || [], t => t.pnl), shareBp: sum(posTrades(s).filter(t => t.refBp != null), t => t.refBp), sharePieces: (s.trades || []).length, optionsPricing: pricingShown(s), optionPnl: sum(s.optTrades || [], t => t.pnl),
       orders: s.changes || 0, wakes: s.wakes || 0, optionEntries: s.optChanges || 0, calls: s.calls || 0, usd: +(+s.usd || 0).toFixed(2), allow: s.allow != null ? +(+s.allow).toFixed(2) : null,
       byModel: Object.entries(s.byModel || {}).map(([model, v]) => ({ model, calls: v.calls, usd: +(+v.usd).toFixed(2) })),
       trades: (s.trades || []).map(t => ({ symbol: t.sym || CFG.TICKER, side: dirWord(t.dir), shares: t.qty, in: hhmm(t.entryM), out: hhmm(t.exitM), entryFill: r2(t.entryPx), exitFill: r2(t.exitPx), pnl: t.pnl, bp: t.refBp, reason: t.reason || "", est: !!t.est,
