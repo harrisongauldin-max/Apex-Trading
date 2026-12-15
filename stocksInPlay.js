@@ -218,6 +218,20 @@ function selectCandidates(universe, firstBars, cfg = CFG) {
              qty: entry ? sizePosition(entry, stopDist, cfg) : 0, status: side === "doji" ? "doji" : "planned" };
   });
 }
+// 12/15 (for the agent sleeve): the names just below this sleeve's cut. The agent may not trade a stock this sleeve trades
+// (the broker keeps one net position per ticker), so it is offered the next ones in the same ranking. Compact rows; nothing
+// in this sleeve reads them.
+function alsoRan(universe, firstBars, taken, n = 16, cfg = CFG) {
+  const skip = new Set((taken || []).map(c => c && c.sym)), rows = [];
+  for (const [sym, u] of Object.entries(universe || {})) {
+    const b = firstBars[sym];
+    if (skip.has(sym) || !b || !(u.ovAvg > 0)) continue;
+    const o = +b.o, c = +b.c, rvol = +b.v / u.ovAvg;
+    if (!(o > cfg.MIN_PRICE) || !(rvol >= cfg.RVOL_MIN)) continue;
+    rows.push({ sym, rvol: +rvol.toFixed(2), o, c, gapPct: u.prevClose > 0 ? +((o / u.prevClose - 1) * 100).toFixed(2) : null, atrPct: u.atr > 0 ? +(u.atr / o * 100).toFixed(2) : null, avgVol: Math.round(u.avgVol || 0), etb: !!u.etb, shortable: !!u.shortable });
+  }
+  return rows.sort((a, b) => b.rvol - a.rvol).slice(0, n);
+}
 // the paper's trade replayed on 1-minute bars (ascending, from 9:35, ending before the exit minute)
 // Entry bar: the path inside a bar is unknown, so use the standard OHLC convention — an up bar (c >= o) runs
 // O-L-H-C, a down bar O-H-L-C. A long entered on an up bar has only H->C left (stopped iff c <= stop); on a down
@@ -989,6 +1003,7 @@ async function tick(deps) {
         for (const sym of syms) { const b = (fb[sym] || []).find(x => etParts(Date.parse(x.t)).min === 570); if (b) first[sym] = b; }
         if (Object.keys(first).length < syms.length * 0.5) { log("scan", `[SIP] 9:30 bars not complete yet (${Object.keys(first).length}/${syms.length}) — retrying`); return; }
         s.cands = selectCandidates(_universe.syms, first);
+        try { s.also = alsoRan(_universe.syms, first, s.cands); } catch (_) { s.also = []; }   // 12/15: the next names in the ranking, for the agent sleeve
         s.scanned = true; s.scannedAt = iso(Date.now());
         try { s.gamma = ((_histState && _histState._gexRegime) || {}).SPY || null; } catch (_) {}   // 11/08: the day's gamma regime at the scan
         log("scan", `[SIP] ${p.day} stocks in play: ${s.cands.length} (RVol >= ${CFG.RVOL_MIN * 100}%) — ${s.cands.map(c => `${c.sym} ${c.rvol}x ${c.side}`).join(", ")} | mode ${s.mode.toUpperCase()}`);
@@ -1074,7 +1089,7 @@ ${s.variants ? `<div style="margin-top:8px;font-weight:bold;color:#9cf">Exit var
 </div>`;
 }
 
-module.exports = { CFG, tick, cashAdjustment, openRiskUsd, flattenAll, isSipOrder, eodCSV, eodSection, replayToday, EXIT_VARIANTS, historyTable, multiBars,   // 11/10: multiBars shared with the straddle RV forecast
+module.exports = { alsoRan, CFG, tick, cashAdjustment, openRiskUsd, flattenAll, isSipOrder, eodCSV, eodSection, replayToday, EXIT_VARIANTS, historyTable, multiBars,   // 11/10: multiBars shared with the straddle RV forecast
                    _t: { etParts, etToUtcMs, dailyStats, sizePosition, selectCandidates, simulate, summarize, setIO, freshDay, poll, exitPass, placeEntries, recordExit, closeMarket, brokerQty, refreshLast, simulateExit, replayVariants, manageExits, noiseBand, splitOpening, recordHistory, liveRuleKey,
                          setHistState: (st) => { _histState = st; }, moveStop, hardCap, lockFloorR, stopPxFor,
                          resetOto: () => { _otoUnsupported = false; },

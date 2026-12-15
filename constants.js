@@ -883,7 +883,8 @@ const AGENT_SLEEVE_EFFORT       = "medium";            // how hard it thinks at 
 const AGENT_SLEEVE_PLAN_MODEL   = "claude-fable-5-2";  // the daily plan and the daily review. $8 / $40 per million tokens (model page, 12/11)
                                                        // The request in agentSleeve.modelRequest is written for these models and Sonnet 5.5
                                                        // (no forced tool call, an effort setting); another model may need a different request.
-const AGENT_SLEEVE_NOTIONAL_PCT = 0.10;                // one share position, 10% of account equity (Harrison, 12/10)
+const AGENT_SLEEVE_NOTIONAL_PCT = 0.40;                // the share budget, 40% of account equity. 12/15 (Harrison: "get coding on 1-4"): it was 10%. Each position now risks 0.1% of the
+                                                       // account to its stop (agentSleeve CFG.RISK_PCT), about $10,800 at the median stop, and three are usually open at once
 // 12/11 (Harrison: "I would like it to be more than just spy shares"): the share position may be in SPY, QQQM, IWM, DIA, TLT or GLD
 // (agentSleeve CFG.UNIVERSE; no other APEX rule may hold SHARES of these). Separately it may hold one long call or put on SPY or QQQ.
 const AGENT_SLEEVE_OPTIONS      = true;                // false = shares only
@@ -894,7 +895,7 @@ const AGENT_SLEEVE_OPT_TEST     = "t1";                // 12/14: one-time option
 // 12/11, later (Harrison: "It needs multiple shares open not just one. Also I don't want 5 mins between each action"): several share
 // positions share the 10%; no cap on share orders; trigger orders fire from code; and a fast model acts every minute between the
 // 5-minute decisions, following the strong model's guidance.
-const AGENT_SLEEVE_FAST         = true;                // false = 5-minute decisions and trigger orders only
+const AGENT_SLEEVE_FAST         = false;               // 12/15: off. In three sessions it was called 888 times and acted 0 times. true = a fast model every minute between the 5-minute decisions
 const AGENT_SLEEVE_FAST_MODEL   = "claude-haiku-5-5";  // $0.10 / $0.50 per million tokens (model page, 12/11); about ten cents a day
 const SIP_ENABLED        = true;
 const SIP_MODE           = "live";    // "live" = real paper orders; "shadow" = log + ideal replay only (env SIP_MODE overrides)

@@ -41,7 +41,7 @@ for (const f of ["execution.js", "closeEngine.js", "exitEngine.js", "stocksInPla
 
 // ---- 3. sizing: one table, same sizes ----
 const sz = RR.sizing(80000), row = (re) => sz.find(r => re.test(r.sleeve));
-H.ok(sz.length === 6 && /\$8,000/.test(row(/Agent/).rule) && /\$40,000/.test(row(/QQQ/).rule) && /50%/.test(row(/QQQ/).rule), "QQQ: 50% of an $80,000 account = $40,000");
+H.ok(sz.length === 6 && /\$32,000/.test(row(/Agent/).rule) && /\$80\b/.test(row(/Agent/).rule) && /\$320/.test(row(/Agent/).rule) && /\$40,000/.test(row(/QQQ/).rule) && /50%/.test(row(/QQQ/).rule), "QQQ: 50% of an $80,000 account = $40,000");
 H.ok(/\$25,000/.test(row(/Stocks/).rule) && /\$1,250/.test(row(/Stocks/).rule) && /\$12\.50/.test(row(/Stocks/).rule) && /\$5,000/.test(row(/Stocks/).cap), "stocks: $25,000 sleeve, $1,250 a name, $12.50 risk, $5,000 cap");
 H.ok(/\$2,400/.test(row(/Trend-swing/).cap) && /one contract/.test(row(/Options/).rule) && /\$2,500/.test(row(/Options/).cap), "trend-swing 3% = $2,400; options one contract; cash floor $2,500");
 H.ok(/no sleeve is sized from it/.test(row(/Not sizing/).cap), "the $10,000 budget is named as a start-up default, not a size");

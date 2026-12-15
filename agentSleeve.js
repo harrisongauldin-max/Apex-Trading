@@ -185,7 +185,20 @@ const CFG = {
   OPT_MAX_ENTRIES: 0, OPT_NO_ENTRY_FROM: 930, OPT_FLAT_MIN: 945, OPT_DTE_MAX: 7,   // none new from 15:30; every option position closed from 15:45
   OPT_MAX_POS: 4, OPT_MAX_LOSS_USD: 1500,           // option positions at once; the most one may lose (anything wider is refused)
   OPT_BAND: 0.03, OPT_MAX_SPREAD: 0.10, OPT_MAX_SPREAD_ABS: 0.05, OPT_SHORT_DELTA: 0.30, OPT_WIDTH: { narrow: 0.005, wide: 0.012 },   // strikes fetched within 3% of the price; a leg's bid-ask no wider than 10% of its ask; short strikes near 0.30 delta; spread width as a share of the price
-  NOTIONAL_PCT: C.AGENT_SLEEVE_NOTIONAL_PCT > 0 ? C.AGENT_SLEEVE_NOTIONAL_PCT : 0.10,
+  NOTIONAL_PCT: C.AGENT_SLEEVE_NOTIONAL_PCT > 0 ? C.AGENT_SLEEVE_NOTIONAL_PCT : 0.40,
+  // RISK PER TRADE AND THE DAY'S LOSS LIMIT (12/15; Harrison asked for both numbers "based on researched numbers of what would
+  // work best in our situation"). Until now a position was a share of the budget chosen by the model: 1 to 3 shares, about $10
+  // at risk, while one option spread risked $150 or more. Now every new share position risks RISK_PCT of the account between
+  // its entry and its stop: shares = risk / distance to the stop. The published convention is 1-2% a trade (0.5% cautious) and a
+  // daily limit of 2-5% (prop-firm rule pages and trading guides, read 12/15); those assume a trader with an edge, and this one
+  // has shown none (37 trades, mean -3.1 bp), so it gets a tenth of the convention: 0.1% a trade. The day's limit is DAY_LOSS_R
+  // of those units, closed and open, shares and options together: its typical loser has been about half a unit, its worst day
+  // -1.6, and a 13-trade day of pure chance ends under -4 units less than 1% of the time (APEX's own three days). At the limit
+  // nothing new is opened; what is open keeps its exits. One option position may lose OPT_MAX_LOSS_R units at most (it was
+  // $1,500). POS_MAX_PCT caps one position's share of the budget, so a tight stop cannot take it all; the budget itself went
+  // from 10% to 40% of the account so that three positions at the median stop (74 bp) fit. The numbers are mine.
+  // AGENT_SLEEVE_RISK_SIZING false restores the share-of-budget sizing.
+  RISK_SIZING: C.AGENT_SLEEVE_RISK_SIZING !== false, RISK_PCT: 0.001, RISK_MIN_PCT: 25, POS_MAX_PCT: 50, DAY_LOSS_R: 4, OPT_MAX_LOSS_R: 4,
   // Who thinks, and how hard. All three take the same request shape (tool_choice auto + a strict tool + an effort level);
   // checked against Anthropic's migration guides for Sonnet 5.5, Opus 5.5 and Fable 5.2 on 12/11.
   MODEL:          C.AGENT_SLEEVE_MODEL || "claude-opus-5-5",          EFFORT: C.AGENT_SLEEVE_EFFORT || "medium",   MAX_TOKENS: 6000,       TIMEOUT_MS: 60000,
@@ -197,6 +210,21 @@ const CFG = {
   PLAN_FROM: 576, PLAN_TRIES: 3,                     // the day's plan from 9:36 ET, once the first bar exists
   REVIEW_FROM: 961.25, REVIEW_UNTIL: 1020, REVIEW_TRIES: 3,   // the day's review from 16:01:15 ET, so its lesson is in the 16:05 EOD email
   MAX_WAKES: 12, WAKE_GAP_S: 45, WAKE_POLL_S: 15,    // early calls when a level the agent named is crossed
+  // 12/15 (the day-trader list, item 2). ALARMS: up to MAX_ALARMS at once, each on its own symbol (there was one). RESTING
+  // ORDERS: a trigger order that opens a NEW position in the symbol it watches is sent to the broker as a real order (a stop
+  // order through the level in the trade's direction, a limit order back at it), so it fills when the level trades and not
+  // up to 15 seconds later. It is sized from its stop when it is set and reserves that much of the budget while it rests.
+  // Every other trigger (flat, add, trim, one that watches another symbol) is watched by code as before. Its trades opened
+  // by trigger orders average +9.6 bp against -4.8 bp for trades decided on the spot (37 trades, 12/15).
+  MAX_ALARMS: 4, REST_ORDERS: C.AGENT_SLEEVE_REST_ORDERS !== false,
+  // A CLOSER LOOK (item 3). Before shorting AAPL on 12/15 it had seen one table row. At a decision it may first ask for up
+  // to LOOK_MAX_SYMS symbols: the last LOOK_BARS_1MIN one-minute bars with VWAP and volume, the day's 5-minute closes and
+  // the levels around the price. One extra round (about the cost of one more decision), at most LOOK_MAX_PER_DAY a day,
+  // never on the cheaper model.
+  LOOK_ENABLED: C.AGENT_SLEEVE_LOOK !== false, LOOK_MAX_SYMS: 2, LOOK_MAX_PER_DAY: 8, LOOK_BARS_1MIN: 30,
+  // STOCKS IN PLAY (item 4): see playList. Up to PLAY_MAX names a day from the other sleeve's 9:35 scan (the ones it does not
+  // trade itself), with a price of PLAY_MIN_PRICE or more and PLAY_MIN_AVG_VOL shares a day on average.
+  PLAY_ENABLED: C.AGENT_SLEEVE_PLAY !== false, PLAY_MAX: 6, PLAY_MIN_PRICE: 10, PLAY_MIN_AVG_VOL: 2e6,
   MAX_CHANGES: 0,                                    // filled share orders a day; 0 = no cap (Harrison 12/11; it was 20)
   TRADES_PER_DAY: 10,                                // the pace it is shown (closed share trades a day). An expectation in its instructions, not a rule in code
   // OPTION PLUMBING TEST (12/14). The agent has never sent an option order, so whether Alpaca's paper account takes a
@@ -213,7 +241,7 @@ const CFG = {
   MAX_CALLS: 460,                                    // model calls a day (75 strong + 296 fast + wakes + plan + review + retries)
   MONTH_USD_CAP: 90,                                 // estimated spend at which the sleeve stops for the month ($100 credit)
   SILENT_AFTER: 3,                                   // consecutive failed decisions before an open position is closed
-  REV: 7,                                            // build revision; a day halted by a request error under an older one is retried
+  REV: 8,                                            // build revision; a day halted by a request error under an older one is retried
   COST_BP: 1,                                        // per side, for the net figure at decision prices
   REVIEW_TRADES: 200, TWINS: 1000, PASS_PCTL: 0.95,  // the line above
   NOTEBOOK_MAX: 3000, PLAYBOOK_MAX: 1200, LESSON_MAX: 400, HEADLINES: 6, HEADLINE_LEN: 140,
@@ -274,6 +302,7 @@ function defaultIO() {
     data:  (p) => req(C.ALPACA_DATA + p),
     trade: (p) => req(C.ALPACA_BASE + p),
     post:  (p, b) => req(C.ALPACA_BASE + p, { method: "POST", body: JSON.stringify(b) }, 10000),
+    del:   (p) => req(C.ALPACA_BASE + p, { method: "DELETE" }, 10000),
     news:  (q) => req(`${C.ALPACA_NEWS}/news?${q || `symbols=${CFG.TICKER},${CFG.CONTEXT}&limit=10&sort=desc`}`, {}, 6000),
     model: (body, timeoutMs) => req("https://api.anthropic.com/v1/messages", { method: "POST", body: JSON.stringify(body) }, timeoutMs || CFG.TIMEOUT_MS,
       { "x-api-key": C.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" }),
@@ -284,7 +313,20 @@ const io = () => _io || (_io = defaultIO());
 const ok2 = (r) => r && r.status >= 200 && r.status < 300;
 
 const STOCKS = () => (CFG.STOCKS_ENABLED ? CFG.STOCKS : []);
-const TRADABLE = () => [...CFG.UNIVERSE, ...STOCKS()];             // everything it may hold shares of: the funds, then the stocks
+// STOCKS IN PLAY (12/15). Each morning the stocks-in-play sleeve ranks every liquid US stock by the volume of its first five
+// minutes against the usual and trades the top twenty. The agent may not trade those (one net position per ticker at the
+// broker), so it is offered the next ones: s.play, fixed once that scan has run, for today only. _play is today's symbols.
+let _play = [];
+function playList(state, day) {
+  const sip = state && state._sip;
+  if (!CFG.PLAY_ENABLED || !CFG.STOCKS_ENABLED || C.SIP_ENABLED === false || !sip || sip.day !== day || !sip.scanned) return null;   // null = not known yet
+  const theirs = new Set([...(sip.cands || []), ...(sip.carry || [])].map(c => c && c.sym)), fixed = new Set([...CFG.UNIVERSE, ...CFG.STOCKS, ...CFG.WATCH, CFG.CONTEXT, ...CFG.OPT_ON]);
+  return (Array.isArray(sip.also) ? sip.also : []).filter(r => r && /^[A-Z]{1,5}$/.test(r.sym || "") && !theirs.has(r.sym) && !fixed.has(r.sym) && r.o >= CFG.PLAY_MIN_PRICE && r.avgVol >= CFG.PLAY_MIN_AVG_VOL)
+    .slice(0, CFG.PLAY_MAX).map(r => ({ sym: r.sym, rvol: r.rvol, gap: r.gapPct, atr: r.atrPct, etb: !!(r.etb && r.shortable), first: r.c > r.o ? "up" : r.c < r.o ? "down" : "flat" }));
+}
+const setPlay = (s) => { _play = s ? [...new Set([...(Array.isArray(s.play) ? s.play.map(x => x.sym) : []), ...(Array.isArray(s.playLeft) ? s.playLeft : [])])] : []; };   // playLeft: yesterday's names still held (close only)
+const NAMES = () => [...STOCKS(), ..._play];                         // every single stock it may hold: the twelve, then today's stocks in play
+const TRADABLE = () => [...CFG.UNIVERSE, ...STOCKS(), ..._play];   // everything it may hold shares of: the funds, the stocks, today's stocks in play
 const ALLSYMS = () => [...TRADABLE(), CFG.CONTEXT];
 const WATCH = () => (CFG.WATCH_ENABLED ? CFG.WATCH : []);
 const DATASYMS = () => [...ALLSYMS(), ...WATCH()];                 // everything read on 5-minute and daily bars
@@ -438,7 +480,7 @@ function optionsView(s, m) {
     note: p.stale ? "carried from an earlier day: the system is closing it" : p.broken ? "a leg is missing at the broker: the system is closing the rest" : undefined }));
 }
 const legsText = (legs) => (legs || []).map(l => `${l.side > 0 ? "long" : "short"} ${l.strike}${l.type === "call" ? "C" : "P"}`).join(" / ");
-const optOpenAllowed = (s, m) => CFG.OPT_ENABLED && (s.obook || []).filter(p => !p.test).length < CFG.OPT_MAX_POS && m < CFG.OPT_NO_ENTRY_FROM && !optCapHit(s);
+const optOpenAllowed = (s, m) => CFG.OPT_ENABLED && !s.lossStop && (s.obook || []).filter(p => !p.test).length < CFG.OPT_MAX_POS && m < CFG.OPT_NO_ENTRY_FROM && !optCapHit(s);
 
 // ── context a desk trader would look at, from data APEX already has ──
 const _mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
@@ -551,7 +593,7 @@ function breakdown(trades, passed) {
   const tb = (m) => (m == null ? null : m < 630 ? "entered before 10:30" : m < 840 ? "entered 10:30-14:00" : "entered after 14:00");
   const hb = (x) => (x == null ? null : x < 10 ? "held under 10 min" : x <= 60 ? "held 10-60 min" : "held over 60 min");
   const fills = ts.filter(t => t.retBp != null);
-  return { share_trades: ts.length, all: ts.length ? stat(ts) : null, by_setup: group(t => t.setup || null), by_fund: group(t => t.sym || CFG.TICKER), by_side: group(t => dirWord(t.dir)), by_time_of_entry: group(t => tb(t.em)), by_holding_time: group(t => hb(t.mins)), by_who_opened: group(t => t.by || null), by_how_it_ended: group(t => t.why || null), by_confidence: confTable(ts), your_exits: exitRecord(ts), other_exits_replayed: exitReplay(ts),
+  return { share_trades: ts.length, all: ts.length ? stat(ts) : null, by_setup: group(t => t.setup || null), by_fund: group(t => t.sym || CFG.TICKER), by_side: group(t => dirWord(t.dir)), by_time_of_entry: group(t => tb(t.em)), by_holding_time: group(t => hb(t.mins)), by_who_opened: group(t => t.by || null), by_how_it_ended: group(t => t.why || null), by_confidence: confTable(ts), your_exits: exitRecord(ts), other_exits_replayed: exitReplay(ts), in_risk_units: riskTable(ts) || undefined,
            stops: (() => { const a = ts.filter(t => t.sm != null); return a.length ? { trades_whose_stop_was_moved: a.length, mean_bp: r2(_mean(a.map(t => t.refBp))), never_moved: ts.filter(t => t.why && t.sm == null).length } : null; })(),
            measured_cost_bp_per_round_trip: fills.length ? r2(_mean(fills.map(t => t.refBp - t.retBp))) : null, exit_feedback: exitFeedback(ts), passed_trades: passedStats(passed) };
 }
@@ -593,6 +635,7 @@ const recOf = (s, t) => ({ day: s.day, rev: s.rev, sym: t.sym || CFG.TICKER, dir
   a15: t.fb && t.fb.a15 != null ? t.fb.a15 : undefined, a30: t.fb && t.fb.a30 != null ? t.fb.a30 : undefined, aC: t.fb && t.fb.aC != null ? t.fb.aC : undefined,
   // its attached exits as distances from the entry (bp; the stop negative), the time limit in minutes, and the nightly replay of other exits
   sd: t.stop0 > 0 && t.entryRef > 0 ? r2(t.dir * (t.stop0 / t.entryRef - 1) * 1e4) : undefined, td: t.targetAt > 0 && t.entryRef > 0 ? r2(t.dir * (t.targetAt / t.entryRef - 1) * 1e4) : undefined,
+  rk: t.risk > 0 ? t.risk : undefined, usd: t.risk > 0 && t.pnl != null ? t.pnl : undefined,
   tl: t.until != null && t.entryM != null ? Math.round(t.until - t.entryM) : undefined, rx: t.rx ? REPLAY_KEYS().map(k => (t.rx[k] != null ? t.rx[k] : null)) : undefined });
 const REPLAY_KEYS = () => CFG.TRAIL_REPLAY.flatMap(w => ["a" + w, "o" + w]).concat(["hold"]);
 const _median = (v) => { const x = (v || []).filter(n => n != null && Number.isFinite(+n)).map(Number).sort((a, b) => a - b); return x.length ? r2(x.length % 2 ? x[(x.length - 1) / 2] : (x[x.length / 2 - 1] + x[x.length / 2]) / 2) : null; };
@@ -606,6 +649,15 @@ function exitRecord(ts) {
            median_target_distance_bp: _median(T.map(t => Math.abs(t.td))), median_stop_distance_bp: _median(S.map(t => Math.abs(t.sd))), median_time_limit_min: _median(L.map(t => t.tl)), median_best_point_bp: _median(a.map(t => t.best)),
            mean_winner_bp: win.length ? r2(_mean(win.map(t => t.refBp))) : null, mean_loser_bp: lose.length ? r2(_mean(lose.map(t => t.refBp))) : null,
            read_it_as: "a target further away than your trades usually run is rarely reached before the time limit; a stop wider than what your winners make needs a high win rate. Measurements, not rules." };
+}
+// its results in units of what it risked (dollars made or lost over the dollars between entry and stop). A loser much past -1
+// is a stop that did not hold; null until a trade was sized from its stop.
+function riskTable(ts) {
+  const a = (ts || []).filter(t => t && t.rk > 0 && t.usd != null);
+  if (!a.length) return null;
+  const R = a.map(t => t.usd / t.rk);
+  return { trades_sized_from_their_stop: a.length, mean_result_in_risk_units: r2(_mean(R)), total_in_risk_units: r2(R.reduce((x, y) => x + y, 0)), worst_trade_in_risk_units: r2(Math.min(...R)), best_trade_in_risk_units: r2(Math.max(...R)),
+           lost_more_than_one_unit: R.filter(x => x < -1.1).length, mean_dollars_risked: r2(_mean(a.map(t => t.rk))) };
 }
 // the nightly replay, summed up: what the exits it did NOT use would have made on the same entries
 function exitReplay(ts) {
@@ -632,7 +684,8 @@ function positionsView(s, px, m) {
     return { symbol: k, side: dirWord(p.dir), shares: p.qty, entry_price: r2(ref), minutes_held: Math.round(m - p.entryM), open_result_bp: hp > 0 && ref > 0 ? r2(p.dir * (hp / ref - 1) * 1e4) : null,
              best_bp_so_far: p.best != null ? r2(p.best) : null, worst_bp_so_far: p.worst != null ? r2(p.worst) : null, setup: p.setup || null, times_added_to: p.adds || 0,
              attached_exits: p.stop || p.target || p.until != null ? { stop: p.stop || null, target: p.target || null, minutes_left: p.until != null ? Math.max(0, Math.round(p.until - m)) : null, stop_moved_times: p.stopMoves || 0 } : null,
-             budget_pct: s.eq > 0 ? Math.round(p.qty * p.entryPx / (CFG.NOTIONAL_PCT * s.eq) * 100) : null };
+             budget_pct: s.eq > 0 ? Math.round(p.qty * p.entryPx / (CFG.NOTIONAL_PCT * s.eq) * 100) : null,
+             risk_usd: p.risk != null ? p.risk : undefined, open_result_in_risk_units: p.risk > 0 && hp > 0 && p.entryPx > 0 ? r2(p.dir * (hp - p.entryPx) * p.qty / p.risk) : undefined };
   });
 }
 // trades it has named as passed today and not taken: how often, since when, and what each would have made so far
@@ -648,8 +701,10 @@ function namedNotTaken(s, px, m) {
   }
   return out.length ? out : null;
 }
-const budgetView = (s) => { const u = Math.min(100, Math.round(usedPct(s, s.eq))); return { is_pct_of_account: Math.round(CFG.NOTIONAL_PCT * 100), used_pct: u, free_pct: 100 - u }; };
-const trigView = (s) => (s.trig || []).map(t => ({ if: `${t.watch} trades ${t.when === "above" ? "at or above" : "at or below"} ${t.price}`, then: `${t.action} ${t.trade}`, budget_pct: t.action === "flat" ? null : t.pct }));
+const budgetView = (s) => { const u = Math.min(100, Math.round(usedPct(s, s.eq))), o = { is_pct_of_account: Math.round(CFG.NOTIONAL_PCT * 100), used_pct: u, free_pct: 100 - u };
+  if (riskUnit(s)) { o.risk_per_trade_usd = riskUnit(s); o.one_position_at_most_pct_of_budget = CFG.POS_MAX_PCT; }
+  return o; };
+const trigView = (s) => (s.trig || []).map(t => Object.assign({ if: `${t.watch} trades ${t.when === "above" ? "at or above" : "at or below"} ${t.price}`, then: `${t.action} ${t.trade}` }, CFG.RISK_SIZING ? { size_pct: t.action === "flat" ? null : t.pct, rests_at_the_broker: t.oid ? `${t.okind} order, ${t.qty} shares` : false } : { budget_pct: t.action === "flat" ? null : t.pct }));
 const capHit = (s) => CFG.MAX_CHANGES > 0 && s.changes >= CFG.MAX_CHANGES;
 // a decision line as shown back to the model: the bracketed trigger and alarm lists are dropped (triggers_standing has them)
 const shownLine = (l) => clip(String(l).replace(/ \[(?:\d+ trigger orders?:|wake |alarm )[^\]]*\]/g, ""), CFG.LINE_SHOWN_MAX);
@@ -684,7 +739,7 @@ function buildPacket(x) {
   });
   return {
     time_et: hhmm(m), day, minutes_to_close: Math.round(960 - m), woken_by: wokenBy || null,
-    funds_you_can_hold: CFG.UNIVERSE, stocks_you_can_hold: stocksView(days, ctx, px, m),
+    funds_you_can_hold: CFG.UNIVERSE, stocks_you_can_hold: stocksView(days, ctx, px, m), stocks_in_play: playView(s, days, ctx, px, m) || undefined,
     [CFG.TICKER]: { tracks: CFG.FUND_NOTE[CFG.TICKER], last: r2(P), prior_close: r2(c1 && c1.prevClose), open: r2(d && d.open), day_pct: pct(P, c1 && c1.prevClose), from_open_pct: pct(P, d && d.open),
                     vwap: r2(last && last.vwap), day_high: r2(last && Math.max(last.hi, P)), day_low: r2(last && Math.min(last.lo, P)), rel_volume: relVol(days, CFG.TICKER, m), avg_day_range_pct: (fundStats(c1) || {}).avg_daily_range_pct,
                     opening_range_first_15min: or.length ? { high: r2(Math.max(...or.map(z => z.h))), low: r2(Math.min(...or.map(z => z.l))) } : null,
@@ -697,14 +752,14 @@ function buildPacket(x) {
     positions: positionsView(s, px, m), budget: budgetView(s), portfolio: portfolioView(s, x.state, px),
     option_positions: optionsView(s, m),
     triggers_standing: trigView(s), option_triggers_standing: (s.otrig || []).length ? s.otrig.map(o => ({ if: `${o.watch} trades ${o.when === "above" ? "at or above" : "at or below"} ${o.price}`, then: `open ${o.structure} on ${o.und} (${o.expiry}, ${o.width})` })) : undefined,
-    wake_levels_set: s.wake ? { symbol: s.wake.sym || CFG.TICKER, above: s.wake.above || null, below: s.wake.below || null } : null,
+    alarms_set: alarmsOf(s).map(a => ({ symbol: a.sym || CFG.TICKER, above: a.above || null, below: a.below || null })),
     today: { day_type_you_called: s.dayType || null, playbook: s.playbook || "", pace: paceView(s, m), orders_used: s.changes, orders_limit: CFG.MAX_CHANGES > 0 ? CFG.MAX_CHANGES : "none", early_wakes_used: s.wakes || 0, early_wakes_limit: CFG.MAX_WAKES, early_wakes_available: !s.thrift && (s.wakes || 0) < CFG.MAX_WAKES,
-             new_entries_allowed: m < CFG.NO_ENTRY_FROM && !capHit(s),
+             new_entries_allowed: m < CFG.NO_ENTRY_FROM && !capHit(s) && !s.lossStop, loss_limit: lossView(s, px) || undefined,
              fast_model: CFG.FAST_ENABLED && !s.fastOff ? { acts_every_minute_between_your_decisions: true, its_actions_today: s.fastActs || 0, your_last_guidance: s.guidance || "" } : null,
-             trigger_orders_fired_today: s.trigFired || 0, attached_exits_fired_today: s.exitsFired || 0,
+             trigger_orders_fired_today: s.trigFired || 0, attached_exits_fired_today: s.exitsFired || 0, closer_looks_left: CFG.LOOK_ENABLED ? (s.lookOff ? 0 : Math.max(0, CFG.LOOK_MAX_PER_DAY - (s.looks || 0))) : undefined,
              named_and_not_taken: namedNotTaken(s, px, m),
              closed_trades: s.trades.slice(-CFG.CLOSED_SHOWN).map(t => ({ side: dirWord(t.dir), symbol: t.sym || CFG.TICKER, in: hhmm(t.entryM), out: hhmm(t.exitM), result_bp: r2(t.refBp), why: clip(t.reason, 40) })), closed_trades_count: posTrades(s).length,
-             options: CFG.OPT_ENABLED ? { on: CFG.OPT_ON, structures: Object.keys(OPT_KINDS), size: "1 contract or 1 spread each", positions_open: (s.obook || []).filter(p => !p.test).length, positions_limit: CFG.OPT_MAX_POS, max_loss_per_position_usd: CFG.OPT_MAX_LOSS_USD, entries_used: s.optChanges || 0, entries_limit: CFG.OPT_MAX_ENTRIES > 0 ? CFG.OPT_MAX_ENTRIES : "none", new_entry_allowed: optOpenAllowed(s, m), system_closes_at: "15:45",
+             options: CFG.OPT_ENABLED ? { on: CFG.OPT_ON, structures: Object.keys(OPT_KINDS), size: "1 contract or 1 spread each", positions_open: (s.obook || []).filter(p => !p.test).length, positions_limit: CFG.OPT_MAX_POS, max_loss_per_position_usd: optMaxLoss(s), entries_used: s.optChanges || 0, entries_limit: CFG.OPT_MAX_ENTRIES > 0 ? CFG.OPT_MAX_ENTRIES : "none", new_entry_allowed: optOpenAllowed(s, m), system_closes_at: "15:45",
                closed_today: (s.optTrades || []).slice(-8).map(t => ({ underlying: t.und, structure: t.type, in: t.entryM != null ? hhmm(t.entryM) : null, out: hhmm(t.exitM), dollars: t.pnl, premium_pct: t.pct, underlying_move_bp: t.dirBp, why: clip(t.reason, 30) })) } : null,
              last_decisions: s.log.slice(-CFG.LINES_SHOWN).map(shownLine) },
     record: { closed_trades: sc.n, mean_bp_per_trade: r2(sc.meanBp), win_rate: sc.n ? +(sc.win).toFixed(2) : null,
@@ -735,6 +790,19 @@ function stocksView(days, ctx, px, m, mins) {
   }
   return { columns: mins ? ["symbol", "last", "from_open_pct", "vs_vwap_pct", "last_5min_pct"] : ["symbol", "last", "day_pct", "from_open_pct", "vs_vwap_pct", "last_30min_pct", "place_in_day_range_0_to_1", "rel_volume", "avg_day_range_pct"], rows, not_today: byReason(not_today) };
 }
+// today's stocks in play, one row each: the tape now, and what the morning scan measured
+function playView(s, days, ctx, px, m) {
+  const list = (s && s.play) || [];
+  if (!list.length) return null;
+  const rows = [], not_now = {};
+  for (const r of list) {
+    const k = r.sym, d = days && days[k], b = d ? d.bars.filter(z => z.m <= m) : [], l = b[b.length - 1], c = ctx && ctx[k], p = (px && px[k]) || (l && l.c);
+    if (!(p > 0) || !l) { not_now[k] = "no price yet"; continue; }
+    const ago = b.filter(z => z.m <= m - 30).pop(), fs = fundStats(c);
+    rows.push([k, r2(p), pct(p, c && c.prevClose), pct(p, d.open), pct(p, l.vwap), ago ? pct(p, ago.c) : null, l.hi > l.lo ? r2((Math.min(Math.max(p, l.lo), l.hi) - l.lo) / (l.hi - l.lo)) : null, r.rvol, r.gap, fs && fs.avg_daily_range_pct != null ? fs.avg_daily_range_pct : r.atr, r.etb]);
+  }
+  return { for_today_only: true, columns: ["symbol", "last", "day_pct", "from_open_pct", "vs_vwap_pct", "last_30min_pct", "place_in_day_range_0_to_1", "opening_rel_volume", "gap_pct", "avg_day_range_pct", "can_be_shorted"], rows, not_now: Object.keys(not_now).length ? byReason(not_now) : undefined };
+}
 // what the FAST model is shown each minute: prices, the strong model's guidance, what is held. No headlines, no notebook.
 function buildFastPacket(x) {
   const { m, px, mins, days, ctx, s } = x;
@@ -748,7 +816,7 @@ function buildFastPacket(x) {
     funds, stocks_you_can_hold: stocksView(days, ctx, px, m, mins || {}), [CFG.CONTEXT]: { note: "for QQQ options only", last: r2(px[CFG.CONTEXT]) },
     positions: positionsView(s, px, m), budget: budgetView(s), same_bet: portfolioView(s, x.state, px).same_bet, risk: riskView(s, px),
     option_positions: optionsView(s, m), triggers_standing: trigView(s),
-    limits: { new_entries_allowed: m < CFG.NO_ENTRY_FROM && !capHit(s), new_option_allowed: optOpenAllowed(s, m), option_positions_limit: CFG.OPT_MAX_POS },
+    limits: { new_entries_allowed: m < CFG.NO_ENTRY_FROM && !capHit(s) && !s.lossStop, new_option_allowed: optOpenAllowed(s, m), option_positions_limit: CFG.OPT_MAX_POS, loss_limit: lossView(s, px) || undefined },
     last_decisions: s.log.slice(-6),
   };
 }
@@ -760,7 +828,7 @@ function optRecord(mem) {
 const RULES = [
   "You are trading in a paper account, as an experiment in learning by trial and error: shares of a few index, bond and gold funds and of twelve",
   "large single stocks, and options on SPY and QQQ.",
-  "Sizes are fixed by the system. Everything is closed before the end of the day.",
+  (CFG.RISK_SIZING ? "The system works out the size of every share position from your stop; an option position is one contract or one spread." : "Sizes are fixed by the system.") + " Everything is closed before the end of the day.",
   "",
   "How you are judged: each closed SHARE trade is scored in basis points at the price of your decision. Your result is compared with 1,000 coin-flip",
   "twins that trade at the same times as you with random direction. You are judged at 200 closed share trades: you need to beat 95% of the twins and",
@@ -783,7 +851,25 @@ const RULES = [
   "trade is a reason to look at that position again. If one arrives while you hold the stock you may be called early (`woken_by` says so).",
   "Your notebook is yours: what you write replaces the previous notebook and is shown to you at every later decision, on later days too.",
 ].join("\n");
-const SHARES_HELP = [
+const SHARES_HELP = (CFG.RISK_SIZING ? [
+  "SHARES. You may hold one position in each of `funds_you_can_hold` and each stock you are shown, long or short, several at once.",
+  "SIZE COMES FROM THE STOP. Every new position risks the same money between its entry and its `stop_price`: `budget.risk_per_trade_usd`",
+  "(0.1% of the account). Shares = that risk divided by the distance from the price to the stop, so a close stop makes a large position and a",
+  "far stop a small one. Put the stop where the idea is wrong and let it set the size; never choose a stop to get a size. An order that opens",
+  "a position with no `stop_price`, or with one on the wrong side of the price, is refused. `size_pct` takes part of the unit: 100 is the full",
+  "risk, 50 half of it (" + CFG.RISK_MIN_PCT + " to 100). All positions share one budget (`budget`); one position may take at most",
+  "`budget.one_position_at_most_pct_of_budget` percent of it, and a size larger than what is free is cut to fit (the decision line says so).",
+  "`orders` lists only the symbols you want changed: long, short or flat. An empty list changes nothing. Asking for the opposite side of a",
+  "position you hold closes it and opens the other side.",
+  "THE DAY'S LOSS LIMIT. `loss_limit` shows today's result, closed and open, shares and options together, against the limit (" + CFG.DAY_LOSS_R + " risk",
+  "units). When it is reached nothing new is opened for the rest of the day and standing entry orders are taken down; what is open keeps its",
+  "stops and targets and you go on managing it. It is a circuit breaker for a runaway day, not a target: an ordinary losing day ends well",
+  "inside it. `record.in_risk_units` (in the plan and the review) is your record in units of what you risked: a loser far past -1 is a stop",
+  "that did not hold.",
+  "ADD AND TRIM. `add` buys more of a position you hold (same side), sized the same way against the position's CURRENT stop; `trim` closes",
+  "the percent of the position you name in `size_pct` (10 to 90) and keeps the rest. A position is scored ONCE, as the share-weighted result",
+  "of all its pieces, however many times you add to or trim it, so trimming does not make more trades.",
+] : [
   "SHARES. You may hold one position in each of `funds_you_can_hold`, long or short, several at once. They share one budget (`budget`): each new",
   "position takes `budget_pct` of it (10 to 100) from what is free; if less is free, it takes what is free. `orders` lists only the funds you want",
   "changed: long, short or flat. An empty list changes nothing. A position is opened and closed whole: to resize one, close it and open it again.",
@@ -791,6 +877,7 @@ const SHARES_HELP = [
   "ADD AND TRIM. `add` buys more of a position you hold (same side) with the share of the budget you name; `trim` closes the percent of the",
   "position you name (10 to 90) and keeps the rest. A position is scored ONCE, as the share-weighted result of all its pieces, however many",
   "times you add to or trim it, so trimming does not make more trades. Use them to scale into a trade that is working and to bank part of one.",
+]).concat([
   "SETUPS. When you open a position, label it with the `setup` it is. Your record is kept per setup by code (`record.by_setup`), so label",
   "honestly: other is for trades that fit none, not a place to hide. A setup you stopped in a weekly review is refused until you lift the stop.",
   "STOCKS. `stocks_you_can_hold` is a table (its `columns` name the figures) of large single stocks: " + CFG.STOCKS.map(k => `${k} ${CFG.STOCK_NOTE[k]}`).join(", ") + ".",
@@ -798,7 +885,14 @@ const SHARES_HELP = [
   "stock moves more than an index fund and can jump on its own news, so give its stop more room in percent. A stock under `not_today` cannot be",
   "opened today, for the reason given (usually: another part of the system is trading it); none can be opened before about 9:40. Stocks are",
   "where ideas that are NOT the index come from: one name strong or weak against the tape, or one long against another short.",
-].join("\n");
+]).concat(CFG.PLAY_ENABLED ? [
+  "STOCKS IN PLAY. `stocks_in_play` is a table of up to " + CFG.PLAY_MAX + " stocks that opened on unusually heavy volume today, from this system's 9:35 scan",
+  "of every liquid US stock (the busiest twenty are traded by another part of the system and are not offered to you; these are the next).",
+  "`opening_rel_volume` is the first five minutes' volume over the usual for that stock, `gap_pct` its open against the prior close. They",
+  "take the same orders, the same budget and sizing and the same score as the twelve. They are for today only, and they are jumpier names:",
+  "wider spreads, faster moves, news you have not read. Size takes care of itself if the stop is honest: judge it against",
+  "`avg_day_range_pct`. Ask for a closer look before the first trade in one.",
+] : []).join("\n");
 const OPTION_HELP = [
   "OPTIONS. Separately you may hold several option positions on SPY or QQQ (the limit is in the packet), one contract or one spread each.",
   "`options_open` lists positions to open. `structure` is one of:",
@@ -831,7 +925,7 @@ const SYSTEM = {
     "The packet may come as two JSON blocks. The first, `fixed_for_today`, holds what does not change during the session: your notebook and",
     "lessons, today's plan, daily history, yesterday's and the pre-market levels, your record before today. The second is the situation now.",
     "A field named below is in one of the two, at the same path.",
-    "You decide every 5 minutes. Between your decisions three things can act for you:",
+    "You decide every 5 minutes. Between your decisions these act for you:",
     "ATTACHED EXITS. When you open a position (in `orders`, or by a trigger order) give it a `stop_price`, a `target_price` and, if the idea",
     "has a clock, a `time_stop_min`. They belong to the position: code checks them every 15 seconds and closes it when one is reached, they",
     "take none of your trigger slots, and they stay exactly as they are without being resent (`positions[].attached_exits` shows them).",
@@ -848,10 +942,20 @@ const SYSTEM = {
     "true leaves the standing ones exactly as they are (do not resend a list you are not changing); false replaces them with `triggers` (an",
     "empty list for none). Use them for entries at a level and for exits that depend on ANOTHER symbol; a position's own stop and target",
     "belong in its attached exits.",
+    ...(CFG.REST_ORDERS && CFG.RISK_SIZING ? [
+    "RESTING ORDERS. A trigger order that opens a NEW position in the symbol it watches is sent to the broker as a real order: a stop order",
+    "when the level is a break in the trade's direction (long above, short below), a limit order when it is a fade back to the level (long",
+    "below, short above). It fills when the level trades, not up to 15 seconds later, and a limit order fills at your price or better. It is",
+    "sized from its `stop_price` when you set it and holds that much of your budget while it rests (`triggers_standing` shows",
+    "`rests_at_the_broker`). A trigger with no valid stop, one that watches another symbol, and every flat, add or trim is watched by code",
+    "every 15 seconds instead. Your trades opened at a planned level have done better than those decided on the spot (`record` by who opened).",
+    ] : []),
+    ...(CFG.FAST_ENABLED ? [
     "THE FAST MODEL. A smaller model is called every minute with fresh prices. It can open and close positions and the option, and cancel your",
     "triggers. It reads `guidance`: tell it plainly what to do and what to leave alone until your next decision. With empty guidance it does nothing.",
+    ] : []),
     "USE THEM. If you are waiting for a level, do not just wait five more minutes: leave a trigger order at that level so the trade is taken the",
-    "moment it trades. Give every position its stop and target when you open it, and write guidance. `portfolio.same_bet` tells you when two",
+    "moment it trades. Give every position its stop and target when you open it" + (CFG.FAST_ENABLED ? ", and write guidance" : "") + ". `portfolio.same_bet` tells you when two",
     "of your positions are really one bet (or cancel each other); `portfolio.other_apex_sleeves_hold` is what the rest of the system holds.",
     SHARES_HELP,
     "FEEDBACK. `positions` shows each position's best and worst point so far. After the close every trade is measured on one-minute bars: the",
@@ -879,8 +983,17 @@ const SYSTEM = {
     OPTION_HELP,
     "`option_triggers` opens an option structure when a price trades, without calling you: use it for an option idea that depends on a level.",
     "Up to " + CFG.MAX_OPT_TRIGGERS + " stand at once; they are kept or replaced together with `triggers`.",
-    "ALARMS. `wake_above` and `wake_below` are optional price alarms on `wake_symbol`: if it trades through one you are called early yourself",
-    "(`woken_by` will say which). Send 0 for none. They are cleared at every decision.",
+    "ALARMS. `alarms` holds up to " + CFG.MAX_ALARMS + " price alarms, each on one symbol with a level above and/or below: when one trades you are called early",
+    "yourself (`woken_by` says which). Use them across the names you are stalking, for a level where you want to LOOK before acting; an entry",
+    "you have already decided on belongs in a trigger order. They are cleared at every decision (`alarms_set` shows what stands), so resend",
+    "the ones you still want. Early calls are limited (`today.early_wakes_used`).",
+    ...(CFG.LOOK_ENABLED ? [
+    "A CLOSER LOOK. Before you decide you may call `look_closer` once, naming up to " + CFG.LOOK_MAX_SYMS + " symbols. For each you get its one-minute bars for the",
+    "last " + CFG.LOOK_BARS_1MIN + " minutes with VWAP and volume, its 5-minute closes for the day, and the levels around the price (day high and low, VWAP, opening",
+    "range, pre-market and prior-day levels) with their distance in basis points. Then you decide. It costs a second round and",
+    "`today.closer_looks_left` are left today: use it before opening a position in a name you have only seen as one table row, or to place a",
+    "stop and target against real levels; not as a habit, and not for a position you are only holding.",
+    ] : []),
     "`notebook`: send an empty string to keep it unchanged. `reason`: one short sentence.",
   ].join("\n"),
   fast: [
@@ -953,24 +1066,32 @@ const NOTE_LIMIT = () => `At most ${CFG.NOTEBOOK_MAX.toLocaleString("en-US")} ch
 // Strict tool use: every call matches the schema (additionalProperties false; every field required, so there is no optional part).
 const _obj = (properties) => ({ type: "object", additionalProperties: false, properties, required: Object.keys(properties) });
 const _tool = (name, description, properties) => ({ name, description, strict: true, input_schema: _obj(properties) });
+// a symbol field. With stocks in play the list changes every day, so the field is a plain string checked by code (clean*);
+// without them it is the fixed list.
+const SYM = (d) => (CFG.PLAY_ENABLED ? { type: "string", description: (d ? d + " " : "") + "A symbol you can hold: a fund, one of the twelve stocks, or one of today's stocks in play." } : Object.assign({ type: "string", enum: TRADABLE() }, d ? { description: d } : {}));
+const SIZE_FIELD = CFG.RISK_SIZING ? "size_pct" : "budget_pct";
+const SIZE_DESC = CFG.RISK_SIZING ? `long, short, add: the percent of one risk unit to take, ${CFG.RISK_MIN_PCT} to 100 (100 = the full unit; the shares are worked out from the stop). trim: the percent OF THE POSITION to close, 10 to 90. Ignored for flat.`
+  : "long, short, add: the share of the budget to put in, 10 to 100. trim: the percent OF THE POSITION to close, 10 to 90. Ignored for flat.";
+const STOP_DESC = CFG.RISK_SIZING ? "When this opens a position: REQUIRED. The stop on the position's own symbol (below the price for a long, above for a short). It stays with the position until it closes, and the position's size is worked out from its distance. 0 only for flat, add and trim."
+  : "When this opens a position: a stop on the position's own symbol that stays with it until it closes (below the price for a long, above for a short). 0 = none.";
 const ORDER_ITEM = _obj({
-  symbol: { type: "string", enum: TRADABLE() },
+  symbol: SYM(),
   target: { type: "string", enum: ["long", "short", "flat", "add", "trim"], description: "long / short: open that side (closing the other side first). flat: close the whole position. add: buy more of a position you hold (same side). trim: close part of a position you hold." },
-  budget_pct: { type: "number", description: "long, short, add: the share of the budget to put in, 10 to 100. trim: the percent OF THE POSITION to close, 10 to 90. Ignored for flat." },
+  [SIZE_FIELD]: { type: "number", description: SIZE_DESC },
   setup: { type: "string", enum: CFG.SETUPS, description: "The kind of trade this is, when you open a position (kept as its label; your record is tracked per setup). Use other only when none fits. Ignored for flat, add and trim." },
-  stop_price: { type: "number", description: "When this opens a position: a stop on the position's own symbol that stays with it until it closes (below the price for a long, above for a short). 0 = none." },
+  stop_price: { type: "number", description: STOP_DESC },
   target_price: { type: "number", description: "When this opens a position: a target on its own symbol that stays with it (above the price for a long, below for a short). 0 = none." },
   time_stop_min: { type: "integer", description: `When this opens a position: close it this many minutes after entry if it is still open, ${CFG.TIME_STOP_MIN} to ${CFG.TIME_STOP_MAX}. 0 = none.` },
   confidence_pct: { type: "integer", description: `When this opens a position: your chance, ${CFG.CONF_MIN} to ${CFG.CONF_MAX}, that it closes above its costs. Your record is kept per band, so say what you believe.` } });
 const TRIGGER_ITEM = _obj({
-  watch_symbol: { type: "string", enum: TRADABLE(), description: "The fund or stock whose price is watched." },
+  watch_symbol: SYM("The fund or stock whose price is watched."),
   when: { type: "string", enum: ["above", "below"], description: "above = trades at or above the price; below = at or below." },
   price: { type: "number" },
-  trade_symbol: { type: "string", enum: TRADABLE(), description: "The fund or stock the order is placed in." },
+  trade_symbol: SYM("The fund or stock the order is placed in."),
   action: { type: "string", enum: ["long", "short", "flat", "add", "trim"] },
-  budget_pct: { type: "number", description: "long, short, add: the share of the budget, 10 to 100. trim: the percent of the position to close, 10 to 90. Ignored for flat." },
+  [SIZE_FIELD]: { type: "number", description: SIZE_DESC },
   setup: { type: "string", enum: CFG.SETUPS, description: "The kind of trade, when the order opens a position." },
-  stop_price: { type: "number", description: "When this opens a position: a stop on the position's own symbol that stays with it until it closes (below the price for a long, above for a short). 0 = none." },
+  stop_price: { type: "number", description: STOP_DESC },
   target_price: { type: "number", description: "When this opens a position: a target on its own symbol that stays with it (above the price for a long, below for a short). 0 = none." },
   time_stop_min: { type: "integer", description: `When this opens a position: close it this many minutes after entry if it is still open, ${CFG.TIME_STOP_MIN} to ${CFG.TIME_STOP_MAX}. 0 = none.` },
   confidence_pct: { type: "integer", description: `When this opens a position: your chance, ${CFG.CONF_MIN} to ${CFG.CONF_MAX}, that it closes above its costs. Your record is kept per band, so say what you believe.` } });
@@ -991,7 +1112,7 @@ const OPTION_FIELDS = {
     time_stop_min: { type: "integer", description: "Minutes from now; 0 = leave as it is; -1 = remove." } }) },
   options_close: { type: "array", items: { type: "integer" }, description: "Ids (from option_positions) of the option positions to close now. Empty = none." } };
 const OPTION_TRIGGER_ITEM = _obj({
-  watch_symbol: { type: "string", enum: TRADABLE(), description: "The fund or stock whose price is watched." },
+  watch_symbol: SYM("The fund or stock whose price is watched."),
   when: { type: "string", enum: ["above", "below"] },
   price: { type: "number" },
   structure: { type: "string", enum: Object.keys(OPT_KINDS) },
@@ -1009,18 +1130,17 @@ const TOOLS = {
     triggers: { type: "array", items: TRIGGER_ITEM, description: "The complete list of trigger orders to stand until your next decision. Empty = none. Ignored when triggers_keep is true." },
     option_triggers: { type: "array", items: OPTION_TRIGGER_ITEM, description: `Up to ${CFG.MAX_OPT_TRIGGERS} orders that open an option structure when a price is reached, without calling you. Kept or replaced together with \`triggers\` (see triggers_keep). Empty = none.` },
     exits: { type: "array", description: "Change the attached stop, target or time limit of positions you HOLD. Leave empty to leave them all as they are: they stay with the position without being resent.", items: _obj({
-      symbol: { type: "string", enum: TRADABLE() },
+      symbol: SYM(),
       stop_price: { type: "number", description: "A positive number sets the stop; 0 leaves it as it is; -1 removes it." },
       target_price: { type: "number", description: "A positive number sets the target; 0 leaves it as it is; -1 removes it." },
       time_stop_min: { type: "integer", description: "Minutes from NOW after which it is closed if still open; 0 leaves it as it is; -1 removes it." } }) },
-    triggers_keep: { type: "boolean", description: "true = leave the standing trigger orders exactly as they are (do not resend them). false = replace them with `triggers`." },
-    guidance: { type: "string", description: "Instructions for the fast model until your next decision. Empty = it does nothing." },
+    triggers_keep: { type: "boolean", description: "true = leave the standing trigger orders exactly as they are (do not resend them). false = replace them with `triggers`." } },
+    CFG.FAST_ENABLED ? { guidance: { type: "string", description: "Instructions for the fast model until your next decision. Empty = it does nothing." } } : {}, {
     reason: { type: "string", description: "One short sentence." },
     passed: { type: "array", description: `Up to ${CFG.PASSED_MAX} trades you seriously considered at this decision and did NOT take. They are followed as if taken, so you learn whether what you filter out would have paid. Empty when nothing came close.`, items: _obj({
-      symbol: { type: "string", enum: TRADABLE() }, side: { type: "string", enum: ["long", "short"] }, setup: { type: "string", enum: CFG.SETUPS }, why: { type: "string", description: "Why you passed, in a few words." } }) },
-    wake_symbol: { type: "string", enum: TRADABLE(), description: "The fund or stock the two alarm prices refer to." },
-    wake_above: { type: "number", description: "Call me early if wake_symbol trades at or above this price. 0 for none." },
-    wake_below: { type: "number", description: "Call me early if wake_symbol trades at or below this price. 0 for none." },
+      symbol: SYM(), side: { type: "string", enum: ["long", "short"] }, setup: { type: "string", enum: CFG.SETUPS }, why: { type: "string", description: "Why you passed, in a few words." } }) },
+    alarms: { type: "array", description: `Up to ${CFG.MAX_ALARMS} price alarms, one per symbol: you are called early when one trades. They are cleared at every decision, so resend the ones you still want. Empty = none.`, items: _obj({
+      symbol: SYM(), above: { type: "number", description: "Call me early if it trades at or above this price. 0 for none." }, below: { type: "number", description: "Call me early if it trades at or below this price. 0 for none." } }) },
     notebook: { type: "string", description: "Your full new notebook, or an empty string to keep it unchanged. " + NOTE_LIMIT() } })),
   // not strict: Haiku 5.5's documentation confirms a forced tool call and the effort setting; every field is checked in parseAct
   fast: { name: "act", description: "State what you want changed this minute. Call this exactly once. Empty lists = change nothing.", input_schema: _obj(Object.assign({
@@ -1040,6 +1160,9 @@ const TOOLS = {
     lesson: { type: "string", description: `The most important thing from today, in one or two sentences (at most ${CFG.LESSON_MAX} characters).` },
     setups_to_stop: { type: "array", items: { type: "string", enum: CFG.SETUPS.filter(x => !CFG.STOP_NEVER.includes(x)) }, description: `The COMPLETE list of setups you will not trade from now until next week's review (it replaces last week's list; empty = trade them all). Code refuses entries labelled with a stopped setup. A stop is accepted only for a setup with at least ${CFG.STOP_MIN_TRADES} closed trades in your record and a mean below zero.` },
     week_note: { type: "string", description: `What this week showed about which setups pay, in two or three sentences (at most ${CFG.WEEK_NOTE_MAX} characters).` } }),
+  // a closer look before a decision (the day-trader list, item 3)
+  look: _tool("look_closer", `Optional, at most once, before you decide: a closer look at up to ${CFG.LOOK_MAX_SYMS} symbols. Code answers with one-minute bars, the day's 5-minute closes and the levels around the price. Then you must call decide.`, {
+    charts: { type: "array", items: { type: "string" }, description: `Up to ${CFG.LOOK_MAX_SYMS} symbols you are shown (a fund, a stock, a stock in play, a sector fund); more are ignored.` } }),
   history: _tool("ask_history", `Optional, at most once, before you write: put up to ${CFG.HISTORY_MAX_Q} questions to about two years of daily history. Code answers each with how often it happened, the mean and median move, the share of cases that rose, the same figures for every day, and how far apart the two means are.`, {
     queries: { type: "array", description: `Up to ${CFG.HISTORY_MAX_Q} questions; more are ignored.`, items: _obj({
       symbol: { type: "string", enum: DATASYMS() },
@@ -1068,7 +1191,8 @@ function modelRequest(packet, kind = "decide", over = {}) {
   const k = KIND[kind], tool = TOOLS[over.tool || kind], ttl = _cacheOff || over.noCache ? null : CFG.CACHE[kind];
   const system = ttl ? [{ type: "text", text: SYSTEM[kind], cache_control: ttl === "1h" ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" } }] : SYSTEM[kind];   // the cache prefix is tools, then system
   // with the history tool: the writing tool stays first; the second round carries the model's own turn back unchanged, then the answers
-  const ask = over.history ? `You may first call \`${TOOLS.history.name}\` once. Then answer by calling the \`${tool.name}\` tool exactly once. Do not answer in plain text.` : `Answer by calling the \`${tool.name}\` tool exactly once. Do not answer in plain text.`;
+  const pre = over.history ? TOOLS.history : over.look ? TOOLS.look : null;
+  const ask = pre ? `You may first call \`${pre.name}\` once. Then answer by calling the \`${tool.name}\` tool exactly once. Do not answer in plain text.` : `Answer by calling the \`${tool.name}\` tool exactly once. Do not answer in plain text.`;
   // a decision with its fixed part split off: [fixed (cached), now, the ask]. Otherwise one block, as before.
   const sp = ttl && over.split ? over.split : null;
   const content = sp ? [{ type: "text", text: JSON.stringify({ fixed_for_today: sp.fixed }), cache_control: { type: "ephemeral", ttl: "1h" } }, { type: "text", text: JSON.stringify(sp.now) }, { type: "text", text: ask }]
@@ -1076,7 +1200,7 @@ function modelRequest(packet, kind = "decide", over = {}) {
   // with the history tool the same first message is sent twice (the question round, then the writing round): mark it so the
   // second round reads it from the cache (5 minutes is ample; a model that writes at once pays a quarter more on this one call)
   if (over.history && !_cacheOff && !over.noCache) content[content.length - 1].cache_control = { type: "ephemeral" };
-  return { model: over.model || k.model(), max_tokens: k.maxTokens(), system, tools: (over.history ? [tool, TOOLS.history] : [tool]).map(_toolFor), tool_choice: k.forced ? { type: "tool", name: tool.name } : { type: "auto" }, output_config: { effort: over.effort || k.effort() },
+  return { model: over.model || k.model(), max_tokens: k.maxTokens(), system, tools: (pre ? [tool, pre] : [tool]).map(_toolFor), tool_choice: k.forced ? { type: "tool", name: tool.name } : { type: "auto" }, output_config: { effort: over.effort || k.effort() },
            messages: [{ role: "user", content }].concat(over.more || []) };
 }
 const toolInput = (body, name) => { const blk = body && Array.isArray(body.content) ? body.content.find(z => z && z.type === "tool_use" && z.name === name) : null; return (blk && blk.input) || null; };
@@ -1095,6 +1219,10 @@ const _level = (v) => (Number.isFinite(+v) && +v > 0 ? +(+v).toFixed(2) : null);
 // everything a model sends is checked here; anything outside its list is dropped or falls back to the harmless value
 const _pct = (v) => { const n = Math.round(+v); return Number.isFinite(n) && n > 0 ? Math.max(CFG.MIN_BUDGET_PCT, Math.min(100, n)) : 100; };
 const ACTIONS = ["long", "short", "flat", "add", "trim"];
+// the size an order asks for: under risk sizing a percent of one risk unit (RISK_MIN_PCT to 100; none given = the full unit),
+// otherwise a percent of the budget. `budget_pct` is the field's name in the builds before 12/15.
+const _sizeOf = (o) => (o.size_pct != null ? o.size_pct : o.budget_pct);
+const _sizePct = (v) => { if (!CFG.RISK_SIZING) return _pct(v); const n = Math.round(+v); return Number.isFinite(n) && n > 0 ? Math.max(CFG.RISK_MIN_PCT, Math.min(100, n)) : 100; };
 const _trimPct = (v) => { const n = Math.round(+v); return Number.isFinite(n) && n > 0 ? Math.max(CFG.TRIM_MIN_PCT, Math.min(CFG.TRIM_MAX_PCT, n)) : 50; };   // no figure given: half
 const _setup = (v) => (CFG.SETUPS.includes(v) ? v : "other");
 const _mins = (v) => { const n = Math.round(+v); return Number.isFinite(n) && n > 0 ? Math.max(CFG.TIME_STOP_MIN, Math.min(CFG.TIME_STOP_MAX, n)) : null; };
@@ -1121,6 +1249,13 @@ function setOptExits(p, e, at, m) {
   else if (e.mins) { p.until = Math.min(m + e.mins, CFG.OPT_FLAT_MIN); did.push(`until ${hhmm(p.until)}`); }
   return did.join(", ");
 }
+// up to MAX_ALARMS alarms, one per symbol. The builds before 12/15 sent one, as wake_symbol / wake_above / wake_below.
+function cleanAlarms(inp) {
+  const out = {}, add = (sym, a, b) => { if (!TRADABLE().includes(sym)) return; const above = _level(a), below = _level(b); if (above || below) out[sym] = { sym, above, below }; };
+  if (Array.isArray(inp.alarms)) { for (const x of inp.alarms) if (x) add(x.symbol, x.above, x.below); }
+  else add(TRADABLE().includes(inp.wake_symbol) ? inp.wake_symbol : CFG.TICKER, inp.wake_above, inp.wake_below);
+  return Object.values(out).slice(0, CFG.MAX_ALARMS);
+}
 function cleanExits(list) {
   const out = {};
   for (const x of Array.isArray(list) ? list : []) if (x && TRADABLE().includes(x.symbol)) out[x.symbol] = { symbol: x.symbol, stop: _chg(x.stop_price, _level), target: _chg(x.target_price, _level), mins: _chg(x.time_stop_min, _mins) };
@@ -1130,7 +1265,7 @@ function cleanOrders(list) {
   const out = {};
   for (const o of Array.isArray(list) ? list : []) {
     if (!o || !TRADABLE().includes(o.symbol) || !ACTIONS.includes(o.target)) continue;
-    out[o.symbol] = { symbol: o.symbol, target: o.target, pct: o.target === "trim" ? _trimPct(o.budget_pct) : _pct(o.budget_pct), setup: _setup(o.setup), x: _extra(o) };   // one order per fund: the last one wins
+    out[o.symbol] = { symbol: o.symbol, target: o.target, pct: o.target === "trim" ? _trimPct(_sizeOf(o)) : _sizePct(_sizeOf(o)), setup: _setup(o.setup), x: _extra(o) };   // one order per fund: the last one wins
   }
   return Object.values(out);
 }
@@ -1149,7 +1284,7 @@ function cleanTriggers(list) {
     if (!t || !TRADABLE().includes(t.watch_symbol) || !TRADABLE().includes(t.trade_symbol) || !["above", "below"].includes(t.when) || !ACTIONS.includes(t.action)) continue;
     const price = _level(t.price);
     if (!price) continue;
-    out.push({ watch: t.watch_symbol, when: t.when, price, trade: t.trade_symbol, action: t.action, pct: t.action === "trim" ? _trimPct(t.budget_pct) : _pct(t.budget_pct), setup: _setup(t.setup), x: _extra(t) });
+    out.push({ watch: t.watch_symbol, when: t.when, price, trade: t.trade_symbol, action: t.action, pct: t.action === "trim" ? _trimPct(_sizeOf(t)) : _sizePct(_sizeOf(t)), setup: _setup(t.setup), x: _extra(t) });
     if (out.length >= CFG.MAX_TRIGGERS) break;
   }
   return out;
@@ -1193,7 +1328,12 @@ function parseDecision(body) {
   } else return null;
   return Object.assign({ orders, flatAll }, _optFields(inp), { triggers: cleanTriggers(inp.triggers), keepTriggers: inp.triggers_keep === true, exits: cleanExits(inp.exits), optTriggers: cleanOptTriggers(inp.option_triggers), guidance: clip(inp.guidance, CFG.GUIDANCE_MAX), passed: cleanPassed(inp.passed),
            reason: clip(inp.reason, 200), notebook: _note(inp.notebook),
-           wakeSym: TRADABLE().includes(inp.wake_symbol) ? inp.wake_symbol : CFG.TICKER, wakeAbove: _level(inp.wake_above), wakeBelow: _level(inp.wake_below) });
+           alarms: cleanAlarms(inp), unknown: unknownSyms(inp) });
+}
+// symbols named in orders or trigger orders that it cannot hold today -> [SYM] (up to 4), for the decision line
+function unknownSyms(inp) {
+  const named = [].concat(Array.isArray(inp.orders) ? inp.orders.map(o => o && o.symbol) : [], Array.isArray(inp.triggers) ? inp.triggers.flatMap(t => (t ? [t.watch_symbol, t.trade_symbol] : [])) : []);
+  return [...new Set(named.filter(k => typeof k === "string" && k && !TRADABLE().includes(k)).map(k => clip(k, 8)))].slice(0, 4);
 }
 // the fast model's answer -> { orders, option…, cancelTriggers, reason } | null
 function parseAct(body) {
@@ -1325,8 +1465,159 @@ function mirror(s) {
   const k = Object.keys(s.book)[0], p = k ? s.book[k] : null;
   s.pos = p ? p.dir : 0; s.qty = p ? p.qty : 0; s.entryPx = p ? p.entryPx : null; s.entryRef = p ? p.entryRef : null; s.entryM = p ? p.entryM : null; s.entryNote = p ? p.note : null; s.sym = k || null;
 }
-// how much of the sleeve's budget (NOTIONAL_PCT of equity) the open positions use, in percent, at their entry prices
-function usedPct(s, eq) { return eq > 0 ? Object.values(bookOf(s)).reduce((a, p) => a + p.qty * p.entryPx, 0) / (CFG.NOTIONAL_PCT * eq) * 100 : 0; }
+// how much of the sleeve's budget (NOTIONAL_PCT of equity) is in use, in percent: the open positions at their entry prices,
+// and what the orders resting at the broker would take if they filled
+function usedPct(s, eq) { return eq > 0 ? (Object.values(bookOf(s)).reduce((a, p) => a + p.qty * p.entryPx, 0) + restOf(s).reduce((a, t) => a + t.qty * t.price, 0)) / (CFG.NOTIONAL_PCT * eq) * 100 : 0; }
+// ---------- alarms ----------
+const alarmsOf = (s) => (Array.isArray(s.alarms) ? s.alarms : s.wake ? [s.wake] : []);   // s.wake: the one alarm of the builds before 12/15, kept as a copy of the first
+const setAlarms = (s, list) => { s.alarms = list || []; s.wake = s.alarms[0] || null; };
+const alarmsText = (list, sep) => list.map(a => `${a.sym || CFG.TICKER} ${sep === "/" ? `${a.below || "–"} / ${a.above || "–"}` : `below ${a.below || "-"} / above ${a.above || "-"}`}`).join(sep === "/" ? ", " : "; ");
+// ---------- resting orders: trigger orders that stand at the broker ----------
+// s.trig rows with an `oid` rest at the broker (qty, okind "stop" | "limit"). s.restDying: orders asked to be cancelled and
+// not yet seen dead; if one of them filled first it is a position and is booked as one.
+const isRestOrder = (o) => isAgentOrder(o) && /-rest\d+(-|$)/.test(o.client_order_id);
+const restOf = (s) => ((s && s.trig) || []).filter(t => t && t.oid);
+const restPending = (s, k) => restOf(s).concat(s.restDying || []).some(t => t.trade === k);
+function restKind(s, t) {
+  if (t.action === "short" && (s.play || []).some(x => x.sym === t.trade && !x.etb)) return null;
+  if (!CFG.REST_ORDERS || !CFG.RISK_SIZING || s.mode !== "live" || (t.action !== "long" && t.action !== "short") || t.watch !== t.trade || bookOf(s)[t.trade] || _blk[t.trade]) return null;
+  return (t.action === "long") === (t.when === "above") ? "stop" : "limit";   // through the level in the trade's direction: a stop order; back at the level against it: a limit order
+}
+// -> true when the order stands at the broker. Anything else leaves the trigger watched by code, as before.
+async function placeRest(s, t, m, state, log) {
+  const kind = restKind(s, t);
+  if (!kind || !(s.eq > 0) || m >= CFG.NO_ENTRY_FROM || s.lossStop || (t.setup && stopsOf(state && state._agentSleeveMem)[t.setup])) return false;
+  const dir = t.action === "long" ? 1 : -1, sz = sizeFromStop(s, s.eq, t.price, dir, t.x && t.x.stop, t.pct);
+  if (sz.none) return false;                                          // if it fires, the decision line says why nothing was opened
+  const body = { symbol: t.trade, qty: String(sz.qty), side: dir > 0 ? "buy" : "sell", type: kind, time_in_force: "day", client_order_id: cid(s.day, m, "rest" + t.id, t.trade) };
+  if (kind === "stop") body.stop_price = String(t.price); else body.limit_price = String(t.price);
+  const sent = await postOrder(body), o = sent.order;
+  if (!o || TERMINAL.includes(o.status)) {
+    t.restErr = clip(o ? `order ${o.status}` : sent.msg, 80);
+    log("warn", `[AGENT-SLEEVE] the broker did not take a resting ${kind} order (${t.action} ${sz.qty} ${t.trade} at ${t.price}: ${t.restErr}) — the level is watched by code instead`);
+    return false;
+  }
+  t.oid = o.id; t.qty = sz.qty; t.okind = kind; t.rsk = sz.risk;
+  log("scan", `[AGENT-SLEEVE] resting ${kind} order at the broker: ${t.action} ${sz.qty} ${t.trade} at ${t.price} (${sizeText(sz)})`);
+  return true;
+}
+// take resting orders down (all, or those `only` picks): the trigger leaves the list at once, the order is cancelled, and
+// restCheck settles what became of it. -> how many
+async function dropRests(s, only) {
+  const out = restOf(s).filter(t => !only || only(t));
+  if (!out.length) return 0;
+  s.restDying = (s.restDying || []).concat(out);
+  s.trig = s.trig.filter(t => !out.includes(t));
+  _posCache.list = null;
+  for (const t of out) { try { if (io().del) await io().del(`/orders/${t.oid}`); } catch (_) {} }
+  return out.length;
+}
+// Ask the broker what became of each resting order. Filled: the position is booked at the fill price (which is also its
+// decision price: a level that trades through costs what it costs) with the setup and exits decided when it was set.
+// Dead without a fill: a live trigger goes back to being watched by code; a cancelled one is forgotten. -> true when anything changed
+async function restCheck(s, m, log) {
+  const dying = s.restDying || [], all = restOf(s).concat(dying);
+  if (s.mode !== "live" || !all.length) return false;
+  let did = false;
+  for (const t of all) {
+    let o = null;
+    try { const g = await io().trade(`/orders/${t.oid}`); o = ok2(g) && g.body && g.body.id ? g.body : null; } catch (_) { o = null; }
+    if (!o) continue;                                                 // not readable: asked again at the next read
+    const isDying = dying.includes(t), fq = Math.abs(+o.filled_qty || 0), fp = +o.filled_avg_price;
+    if (!isDying && o.status === "partially_filled" && fq > 0) {      // part of it filled: the shares held have no stop until they are booked, so the rest is cancelled now
+      s.restDying = (s.restDying || []).concat([t]); s.trig = s.trig.filter(x => x !== t); did = true;
+      try { if (io().del) await io().del(`/orders/${t.oid}`); } catch (_) {}
+      continue;
+    }
+    if (!(o.status === "filled" || TERMINAL.includes(o.status) || o.status === "replaced" || o.status === "done_for_day")) {
+      if (isDying) { try { if (io().del) await io().del(`/orders/${t.oid}`); } catch (_) {} }   // still alive after a cancel: asked again
+      continue;
+    }
+    _posCache.list = null; did = true;
+    if (fq > 0 && fp > 0) {
+      const dir = t.action === "long" ? 1 : -1, before = snapBefore(s, s.lastPx || {});
+      if (bookOf(s)[t.trade]) log("warn", `[AGENT-SLEEVE] a resting order filled (${t.action} ${fq} ${t.trade} at $${fp.toFixed(2)}) while the book already holds ${t.trade} — the broker's positions are read before anything else`), s.needSync = true;
+      else {
+        applyEntry(s, dir, fq, fp, fp, Math.floor(m), null, t.trade, "resting order", t.setup, t.x);
+        s.changes++; s.trigFired = (s.trigFired || 0) + 1;
+        const pe = bookOf(s)[t.trade], ex = pe ? exitsText(pe) : "";
+        const act = `${t.action} ${t.trade} ${fq} sh${pe && pe.risk != null ? `, risk $${Math.round(pe.risk)}` : ""}${t.setup && t.setup !== "other" ? ` [${t.setup}]` : ""}${ex ? ` {${ex}}` : ""}`;
+        const why = `the ${t.okind || "resting"} order at ${t.price} (set ${hhmm(t.setM)}) filled at ${fp.toFixed(2)}${fq < t.qty ? `, ${fq} of ${t.qty} shares` : ""}`;
+        note(s, Object.assign({ m: +(+m).toFixed(2), who: "resting order", model: null, px: s.lastPx || {}, act, why }, before));
+        const line = `${hhmm(m)} resting order: ${why} → ${act}`;
+        s.log.push(clip(line, 240)); if (s.log.length > 220) s.log.shift();
+        log("trade", `[AGENT-SLEEVE] ${line}`);
+      }
+      if (isDying) s.restDying = s.restDying.filter(x => x !== t); else s.trig = s.trig.filter(x => x !== t);
+    } else if (isDying) s.restDying = s.restDying.filter(x => x !== t);
+    else { delete t.oid; delete t.qty; delete t.okind; t.restErr = `order ${o.status}`; log("warn", `[AGENT-SLEEVE] the resting order ${t.action} ${t.trade} at ${t.price} is ${o.status} at the broker — the level is watched by code instead`); }
+  }
+  return did;
+}
+// once per process start: a resting order of this sleeve that its book does not know (the process stopped between sending it
+// and saving) is cancelled, so it cannot fill into a position with no stop
+let _swept = false;
+async function sweepRests(s, log) {
+  if (s.mode !== "live" || !CFG.REST_ORDERS) return;
+  try {
+    const r = await io().trade("/orders?status=open&limit=200");
+    if (!ok2(r) || !Array.isArray(r.body)) return;
+    const known = new Set(restOf(s).concat(s.restDying || []).map(t => t.oid));
+    for (const o of r.body) if (isRestOrder(o) && !known.has(o.id)) { try { if (io().del) await io().del(`/orders/${o.id}`); } catch (_) {} log("warn", `[AGENT-SLEEVE] cancelled a resting order the book does not know (${o.side} ${o.qty} ${o.symbol}): left by a restart`); }
+  } catch (_) {}
+}
+
+// ---------- risk per trade and the day's loss limit ----------
+// One unit of risk in dollars: RISK_PCT of the account as first read today (fixed for the day, so the figures the model is
+// shown do not drift with every fill).
+function riskUnit(s) {
+  if (!CFG.RISK_SIZING || !s) return null;
+  return s.unit > 0 ? s.unit : s.eq > 0 ? Math.max(1, Math.round(CFG.RISK_PCT * s.eq)) : null;
+}
+const fixUnit = (s) => { if (CFG.RISK_SIZING && !(s.unit > 0) && s.eq > 0) s.unit = Math.max(1, Math.round(CFG.RISK_PCT * s.eq)); };   // called where the day's equity is first read; the views never write
+const dayLossLimit = (s) => { const u = riskUnit(s); return u ? CFG.DAY_LOSS_R * u : null; };
+const optMaxLoss = (s) => { const u = riskUnit(s); return u ? CFG.OPT_MAX_LOSS_R * u : CFG.OPT_MAX_LOSS_USD; };
+// The shares for a new position (or for more of one that is held: `pos`), from the distance to its stop.
+// -> { qty, risk (dollars between entry and stop), cut: null | "the free budget" | "the position cap" } | { none: why }
+function sizeFromStop(s, eq, ref, dir, stop, pct, pos) {
+  const unit = riskUnit(s) || Math.max(1, Math.round(CFG.RISK_PCT * eq)), want = unit * (pct > 0 ? pct : 100) / 100;
+  if (!(ref > 0)) return { none: "no price" };
+  if (!(stop > 0) || !(dir > 0 ? stop < ref : stop > ref)) return { none: pos ? `the position has no stop ${dir > 0 ? "below" : "above"} the price to size the add from` : `it needs a stop_price ${dir > 0 ? "below" : "above"} the price (${ref.toFixed(2)}): the size is worked out from the stop` };
+  const dist = Math.abs(ref - stop), budget = CFG.NOTIONAL_PCT * eq, free = budget * (1 - usedPct(s, eq) / 100), room = CFG.POS_MAX_PCT / 100 * budget - (pos ? pos.qty * pos.entryPx : 0);
+  const full = Math.floor(want / dist + 1e-9), fitFree = Math.floor(free / ref + 1e-9), fitPos = Math.floor(room / ref + 1e-9), qty = Math.min(full, fitFree, fitPos);
+  if (full < 1) return { none: `$${Math.round(want)} of risk with the stop ${dist.toFixed(2)} away is under one share` };
+  if (qty < 1) return { none: fitFree < 1 ? "the budget is used up" : `${pos ? "the position" : "it"} would pass the limit for one position (${CFG.POS_MAX_PCT}% of the budget)` };
+  return { qty, risk: r2(qty * dist), cut: qty === full ? null : fitFree <= fitPos ? "the free budget" : "the position cap" };
+}
+const sizeText = (z) => `risk $${Math.round(z.risk)}${z.cut ? ` (cut to ${z.cut})` : ""}`;
+// today's result of this sleeve in dollars: closed shares and options, and what is open at the prices given
+function dayResultUsd(s, px) {
+  const last = (k) => (px && px[k] > 0 ? px[k] : s.lastPx && s.lastPx[k] > 0 ? s.lastPx[k] : null);
+  const sh = (s.trades || []).reduce((a, t) => a + (+t.pnl || 0), 0) + Object.entries(peekBook(s)).reduce((a, [k, p]) => { const l = last(k); return a + (l && p.entryPx > 0 ? p.dir * (l - p.entryPx) * p.qty : 0); }, 0);
+  const op = (s.optTrades || []).reduce((a, t) => a + (+t.pnl || 0), 0) + (s.obook || []).filter(p => !p.test && !p.shadow && !p.stale).reduce((a, p) => a + (p.value != null && p.entryValue != null ? (p.value - p.entryValue) * 100 : 0), 0);
+  return r2(sh + op);
+}
+const lossStopWhy = (s) => `today's loss limit was reached at ${hhmm(s.lossStop.m)} (${money(s.lossStop.usd)} against a limit of -$${s.lossStop.limit}): nothing new is opened today`;
+// what the models are shown of it
+const lossView = (s, px) => { const lim = dayLossLimit(s); return lim ? { limit_usd: -lim, result_so_far_usd: dayResultUsd(s, px), counts: "closed and open, shares and options", reached_at: s.lossStop ? hhmm(s.lossStop.m) : null } : null; };
+// The check. At the limit: sticky for the day, standing orders that would open or add are taken down (exits and trims stay).
+// -> true when the limit was reached by this call
+async function lossCheck(s, px, m, log) {
+  if (!CFG.RISK_SIZING || s.lossStop) return false;
+  const lim = dayLossLimit(s);
+  if (!lim) return false;
+  const res = dayResultUsd(s, px);
+  if (res == null || res > -lim) return false;
+  s.lossStop = { m: +(+m).toFixed(2), usd: res, limit: lim };
+  const was = (s.trig || []).length + (s.otrig || []).length;
+  await dropRests(s);
+  s.trig = (s.trig || []).filter(t => t.action === "flat" || t.action === "trim"); s.otrig = [];
+  const gone = was - s.trig.length, line = `${hhmm(m)} day's loss limit: ${money(res)} against -$${lim} → no new positions today${gone ? `; ${gone} standing entry order${gone > 1 ? "s" : ""} taken down` : ""}; open positions keep their exits`;
+  s.log.push(clip(line, 240)); if (s.log.length > 220) s.log.shift();
+  note(s, Object.assign({ m: +(+m).toFixed(2), who: "loss limit", model: null, px, act: "no new positions today", why: `today's result ${money(res)} reached the limit of -$${lim} (${CFG.DAY_LOSS_R} risk units)` }, snapBefore(s, px)));
+  log("warn", `[AGENT-SLEEVE] ${line}`);
+  return true;
+}
 
 // options-book cash correction (the fallback when the broker's positions cannot be read; see closeEngine.syncCashFromAlpaca):
 // the cost of this sleeve's shares and of its own option positions, neither of which APEX's option book knows about.
@@ -1358,6 +1649,7 @@ function applyEntry(s, dir, qty, px, ref, m, note, sym, by, setup, x) {
     if (x.target && (dir > 0 ? x.target > at : x.target < at)) p.target = x.target;
     if (x.mins) p.until = m + x.mins;
     if (x.conf) p.conf = x.conf;
+    if (CFG.RISK_SIZING && p.stop) p.risk = r2(qty * Math.abs(at - p.stop));   // the dollars between its entry and its stop, as sized
   }
   mirror(s);
 }
@@ -1393,6 +1685,7 @@ function applyAdd(s, sym, qty, px, ref) {
   const p = bookOf(s)[sym];
   if (!p || !(qty > 0)) return null;
   const n = p.qty + qty;
+  if (p.risk != null && p.stop) p.risk = r2(p.risk + qty * Math.abs(ref - p.stop));
   p.entryPx = (p.entryPx * p.qty + px * qty) / n; p.entryRef = ((p.entryRef || p.entryPx) * p.qty + ref * qty) / n; p.qty = n; p.adds = (p.adds || 0) + 1;
   mirror(s);
   return p;
@@ -1408,9 +1701,9 @@ function applyExit(s, sym, px, ref, m, reason, est, part) {
   const t = { sym, dir: p.dir, qty: q, entryM: p.entryM, exitM: m, entryPx: r4(p.entryPx), exitPx: px, entryRef: r4(p.entryRef), exitRef: ref,
               pnl: +(p.dir * (px - p.entryPx) * q).toFixed(2), retBp: est ? null : r2(p.dir * (px / p.entryPx - 1) * 1e4),
               refBp, reason, est: !!est || p.note === "adopted", by: p.by || null, pid: p.pid || null, setup: p.setup || null, best: r2(p.best || 0), worst: r2(p.worst || 0), part: whole ? undefined : true, adds: p.adds || undefined,
-              conf: p.conf || undefined, stop0: p.stop0 != null ? p.stop0 : undefined, stopAt: p.stop || undefined, targetAt: p.target || undefined, stopMoves: p.stopMoves || undefined, stopTightened: p.stopTightened || undefined, until: p.until != null ? p.until : undefined };
+              conf: p.conf || undefined, stop0: p.stop0 != null ? p.stop0 : undefined, stopAt: p.stop || undefined, targetAt: p.target || undefined, stopMoves: p.stopMoves || undefined, stopTightened: p.stopTightened || undefined, until: p.until != null ? p.until : undefined, risk: p.risk != null ? r2(p.risk * q / p.qty) : undefined };
   s.trades.push(t);
-  if (whole) delete s.book[sym]; else p.qty -= q;
+  if (whole) delete s.book[sym]; else { if (p.risk != null) p.risk = r2(p.risk * (p.qty - q) / p.qty); p.qty -= q; }
   mirror(s);
   return t;
 }
@@ -1496,7 +1789,7 @@ function posTrades(s) {
     out.push({ sym: first.sym || CFG.TICKER, dir: first.dir, qty: g.reduce((x, t) => x + t.qty, 0), entryM: Math.min(...g.map(t => t.entryM)), exitM: Math.max(...g.map(t => t.exitM)),
                refBp: wavg(t => t.refBp), retBp: g.some(t => t.retBp == null) ? null : wavg(t => t.retBp), pnl: r2(g.reduce((x, t) => x + (t.pnl || 0), 0)), by: first.by || null, setup: first.setup || null,
                reason: last.reason, est: g.some(t => t.est), pieces: g.length, adds: last.adds || 0, pid: first.pid != null ? first.pid : null,
-               conf: first.conf || null, stopMoves: last.stopMoves || 0, stopTightened: last.stopTightened || 0, hadStop: g.some(t => t.stop0 != null), hadTarget: g.some(t => t.targetAt != null), entryRef: first.entryRef || null, stop0: (g.find(t => t.stop0 != null) || {}).stop0 || null, targetAt: last.targetAt || null, until: last.until != null ? last.until : null, rx: last.rx || null,
+               conf: first.conf || null, stopMoves: last.stopMoves || 0, stopTightened: last.stopTightened || 0, hadStop: g.some(t => t.stop0 != null), hadTarget: g.some(t => t.targetAt != null), entryRef: first.entryRef || null, stop0: (g.find(t => t.stop0 != null) || {}).stop0 || null, targetAt: last.targetAt || null, until: last.until != null ? last.until : null, rx: last.rx || null, risk: g.some(t => t.risk != null) ? r2(g.reduce((x, t) => x + (t.risk || 0), 0)) : null,
                best: Math.max(...g.map(t => t.best != null ? t.best : -Infinity)), worst: Math.min(...g.map(t => t.worst != null ? t.worst : Infinity)),
                fb: last.fb ? { a15: last.fb.a15, a30: last.fb.a30, aC: last.fb.aC } : null });
   }
@@ -1509,7 +1802,8 @@ const TERMINAL = ["canceled", "expired", "rejected"];
 // market order with a fixed client id per (day, minute, who asked, leg, fund). -> { ok, px, qty } | { ok:false, msg }
 // Anything but a clean fill leaves the book untouched: the next action starts by reading the broker's positions in this
 // sleeve's funds, which ARE this sleeve's positions, and adopts them.
-async function sendOrder(body) {
+// the one place an order of this sleeve is sent. -> { order } as the broker took it | { order: null, msg }
+async function postOrder(body) {
   const clientId = body.client_order_id;
   let r = null;
   _posCache.list = null;
@@ -1517,8 +1811,14 @@ async function sendOrder(body) {
   let order = ok2(r) && r.body && r.body.id ? r.body : null;
   if (!order) {
     try { const g = await io().trade(`/orders:by_client_order_id?client_order_id=${encodeURIComponent(clientId)}`); if (ok2(g) && g.body && g.body.id) order = g.body; } catch (_) {}
-    if (!order) return { ok: false, msg: (r && r.body && (r.body.message || r.body.raw)) || (r ? `HTTP ${r.status}` : "no response") };
+    if (!order) return { order: null, msg: (r && r.body && (r.body.message || r.body.raw)) || (r ? `HTTP ${r.status}` : "no response") };
   }
+  return { order };
+}
+async function sendOrder(body) {
+  const sent = await postOrder(body);
+  let order = sent.order;
+  if (!order) return { ok: false, msg: sent.msg };
   for (let i = 0; i < 8 && order.status !== "filled"; i++) {
     if (TERMINAL.includes(order.status)) return { ok: false, msg: `order ${order.status}` };
     await sleep(CFG._pollMs != null ? CFG._pollMs : 1000);
@@ -1564,7 +1864,7 @@ async function syncBook(s, px, m, log) {
     try {
       const r = await io().trade(`/orders?status=open&symbols=${TRADABLE().join(",")}&limit=50`);
       if (!ok2(r)) return "wait";
-      if ((r.body || []).some(isAgentOrder)) return "wait";
+      if ((r.body || []).some(o => isAgentOrder(o) && !isRestOrder(o))) return "wait";
     } catch (_) { return "wait"; }
   }
   const all = await brokerBook();
@@ -1575,6 +1875,7 @@ async function syncBook(s, px, m, log) {
   for (const k of openSyms()) {
     const bk = all[k] || { qty: 0, avg: null }, p = book[k], have = p ? p.dir * p.qty : 0;
     if (bk.qty === have) continue;
+    if (!p && restPending(s, k)) continue;                              // a resting order of ours in this symbol has filled or is filling: restCheck books it with what was decided
     const ref = (px && px[k]) || (p && (p.entryRef || p.entryPx)) || bk.avg || 0;
     log("warn", `[AGENT-SLEEVE] book ${have} ${k} but the broker holds ${bk.qty} ${k} — adopting the broker's position`);
     if (p) applyExit(s, k, ref, ref, m, "book corrected from the broker", true);
@@ -1605,10 +1906,11 @@ async function exitNow(s, k, ref, m, reason, log, kind = "", part) {
 }
 // open a position of `share` percent of the budget. -> true | false (order not confirmed) | a string saying why nothing was sent
 // add: true = more of a position already held (same side)
-async function enterNow(s, k, dir, ref, m, eq, log, share, kind = "", setup, add, x) {
-  const qty = Math.floor(share / 100 * CFG.NOTIONAL_PCT * eq / ref);
+// sized: { qty, risk, cut } from sizeFromStop (risk sizing); without it the size is `share` percent of the budget
+async function enterNow(s, k, dir, ref, m, eq, log, share, kind = "", setup, add, x, sized) {
+  const qty = sized ? sized.qty : Math.floor(share / 100 * CFG.NOTIONAL_PCT * eq / ref);
   if (!(qty >= 1)) { log("warn", `[AGENT-SLEEVE] entry skipped: ${Math.round(share)}% of the budget is under 1 share of ${k} (equity $${eq.toFixed(0)})`); return "size under 1 share"; }
-  const size = `${Math.round(share)}% of its budget`;
+  const size = sized ? sizeText(sized) : `${Math.round(share)}% of its budget`;
   if (add) {
     if (s.mode !== "live") { applyAdd(s, k, qty, ref, ref); log("trade", `[AGENT-SLEEVE] SHADOW ADD ${qty} ${k} @ $${ref.toFixed(2)} at ${hhmm(m)} (${size}; now ${dirWord(dir)} ${bookOf(s)[k].qty})`); return true; }
     const ra = await sendMarket(k, dir > 0 ? "buy" : "sell", qty, cid(s.day, m, kind + "add", k));
@@ -1619,7 +1921,7 @@ async function enterNow(s, k, dir, ref, m, eq, log, share, kind = "", setup, add
   }
   if (s.mode !== "live") { applyEntry(s, dir, qty, ref, ref, m, null, k, WHO(kind), setup, x); log("trade", `[AGENT-SLEEVE] SHADOW ${dirWord(dir).toUpperCase()} ${qty} ${k} @ $${ref.toFixed(2)} at ${hhmm(m)} (${size})`); return true; }
   const r = await sendMarket(k, dir > 0 ? "buy" : "sell", qty, cid(s.day, m, kind + "in", k));
-  if (r.ok) { s.changes++; applyEntry(s, dir, r.qty || qty, r.px, ref, m, null, k, WHO(kind), setup, x); log("trade", `[AGENT-SLEEVE] ${dirWord(dir).toUpperCase()} ${r.qty || qty} ${k} @ $${r.px.toFixed(2)} (decision $${ref.toFixed(2)}) at ${hhmm(m)} — $${Math.round((r.qty || qty) * r.px).toLocaleString()} (${size}; the budget is ${Math.round(CFG.NOTIONAL_PCT * 100)}% of equity)`); return true; }
+  if (r.ok) { s.changes++; applyEntry(s, dir, r.qty || qty, r.px, ref, m, null, k, WHO(kind), setup, x); log("trade", `[AGENT-SLEEVE] ${dirWord(dir).toUpperCase()} ${r.qty || qty} ${k} @ $${r.px.toFixed(2)} (decision $${ref.toFixed(2)}) at ${hhmm(m)} — $${Math.round((r.qty || qty) * r.px).toLocaleString()} (${size}${sized && x && x.stop ? `, stop ${x.stop}` : ""}; the budget is ${Math.round(CFG.NOTIONAL_PCT * 100)}% of equity)`); return true; }
   s.needSync = true;
   // If the broker turns out to hold it, it is this entry: keep what was decided (found 12/14: QQQM lost its setup and decision price)
   (s.pend || (s.pend = {}))[k] = { dir, ref, m, by: WHO(kind), setup: setup || null, x: x || null };
@@ -1631,9 +1933,17 @@ async function enterNow(s, k, dir, ref, m, eq, log, share, kind = "", setup, add
 async function applyOrders(s, orders, m, px, state, log, kind = "") {
   const notes = [], todo = [], book = bookOf(s), stops = stopsOf(state && state._agentSleeveMem);
   let acted = false, eq = null;
-  for (const o of orders || []) {
-    const cur = book[o.symbol] ? book[o.symbol].dir : 0, label = `${o.target} ${o.symbol}`;
+  { const mine = new Set((orders || []).map(o => o.symbol)); if (restOf(s).some(t => mine.has(t.trade)) && await dropRests(s, (t) => mine.has(t.trade))) await restCheck(s, m, log); }
+  for (let o of orders || []) {
+    const cur = book[o.symbol] ? book[o.symbol].dir : 0; let label = `${o.target} ${o.symbol}`;
     if (_blk[o.symbol] && o.target !== "flat") { notes.push(`${label} (not done: ${_blk[o.symbol]})`); continue; }
+    if ((s.playLeft || []).includes(o.symbol) && !(s.play || []).some(x => x.sym === o.symbol) && o.target !== "flat") { notes.push(`${label} (not done: ${o.symbol} was one of yesterday's stocks in play: it can only be closed)`); continue; }
+    { const pr = o.target === "short" && cur >= 0 ? (s.play || []).find(x => x.sym === o.symbol) : null; if (pr && !pr.etb) { notes.push(`${label} (not done: ${o.symbol} is not on the broker's easy-to-borrow list today: long only)`); continue; } }
+    if (s.lossStop && (o.target === "add" || o.target === "long" || o.target === "short")) {   // the day's loss limit: closing is always allowed, opening is not
+      const want = o.target === "long" ? 1 : o.target === "short" ? -1 : cur;
+      if (o.target === "add" || cur === 0) { notes.push(`${label} (not done: ${lossStopWhy(s)})`); continue; }
+      if (cur !== want) { label = `flat ${o.symbol} (closed, not reversed: the day's loss limit is reached)`; o = Object.assign({}, o, { target: "flat" }); }
+    }
     if ((o.target === "long" || o.target === "short") && o.setup && stops[o.setup] && cur !== (o.target === "long" ? 1 : -1)) { notes.push(`${label} (not done: you stopped the ${o.setup} setup in the weekly review of ${stops[o.setup]})`); continue; }
     if (!(px[o.symbol] > 0)) { notes.push(`${label} (not done: no price for ${o.symbol})`); continue; }
     const pl = plan(cur, o.target, m, s.changes + todo.reduce((a, t) => a + t.pl.steps.length, 0));
@@ -1653,6 +1963,13 @@ async function applyOrders(s, orders, m, px, state, log, kind = "") {
     if (t.outOk === false) { notes.push(`${t.label} (order not confirmed)`); continue; }
     if (t.pl.steps.includes("add")) {
       if (eq == null) { eq = await equityNow(state); if (eq > 0) s.eq = eq; }
+      if (CFG.RISK_SIZING) {                                            // more of a position: the same unit, measured against the position's own stop
+        const pa = book[t.o.symbol], sz = eq > 0 ? sizeFromStop(s, eq, px[t.o.symbol], pa.dir, pa.stop, t.o.pct, pa) : { none: "account equity unreadable" };
+        if (sz.none) { notes.push(`${t.label} (not done: ${sz.none})`); continue; }
+        const rz = await enterNow(s, t.o.symbol, t.pl.dir, px[t.o.symbol], m, eq, log, t.o.pct, kind, null, true, null, sz);
+        if (rz === true) { acted = true; notes.push(`${t.label} ${sizeText(sz)}`); } else notes.push(`${t.label} (${rz === false ? "order not confirmed" : "not done: " + rz})`);
+        continue;
+      }
       const freeA = 100 - usedPct(s, eq), shareA = Math.min(t.o.pct || 100, freeA);
       if (!(eq > 0) || shareA < CFG.MIN_BUDGET_PCT - 0.5) { notes.push(`${t.label} (not done: ${eq > 0 ? `only ${Math.max(0, Math.round(freeA))}% of the budget is free` : "account equity unreadable"})`); continue; }
       const ra = await enterNow(s, t.o.symbol, t.pl.dir, px[t.o.symbol], m, eq, log, shareA, kind, null, true);
@@ -1661,6 +1978,14 @@ async function applyOrders(s, orders, m, px, state, log, kind = "") {
     }
     if (!t.pl.steps.includes("in")) { notes.push(t.pl.blocked ? `${t.label} (not done: ${t.pl.blocked})` : t.label); continue; }
     if (eq == null) { eq = await equityNow(state); if (eq > 0) s.eq = eq; }
+    if (CFG.RISK_SIZING) {                                              // shares = the risk unit over the distance to the stop
+      const sz = eq > 0 ? sizeFromStop(s, eq, px[t.o.symbol], t.pl.dir, t.o.x && t.o.x.stop, t.o.pct) : { none: "account equity unreadable" };
+      if (sz.none) { notes.push(`${t.label} (not done: ${sz.none})`); continue; }
+      const rz = await enterNow(s, t.o.symbol, t.pl.dir, px[t.o.symbol], m, eq, log, t.o.pct, kind, t.o.setup, false, t.o.x, sz);
+      if (rz === true) { acted = true; const pe = book[t.o.symbol], ex = pe ? exitsText(pe) : ""; notes.push(`${t.label} ${pe ? pe.qty + " sh, " : ""}${sizeText(sz)}${t.o.setup && t.o.setup !== "other" ? ` [${t.o.setup}]` : ""}${ex ? ` {${ex}}` : ""}`); }
+      else notes.push(`${t.label} (${rz === false ? "order not confirmed" : "not done: " + rz})`);
+      continue;
+    }
     const free = 100 - usedPct(s, eq), share = Math.min(t.o.pct || 100, free);
     if (!(eq > 0) || share < CFG.MIN_BUDGET_PCT - 0.5) { notes.push(`${t.label} (not done: ${eq > 0 ? `only ${Math.max(0, Math.round(free))}% of the budget is free` : "account equity unreadable"})`); continue; }
     const r = await enterNow(s, t.o.symbol, t.pl.dir, px[t.o.symbol], m, eq, log, share, kind, t.o.setup, false, t.o.x);
@@ -1676,7 +2001,7 @@ async function applyOrders(s, orders, m, px, state, log, kind = "") {
 // to the last close (up to 3 pages); after that the latest page is read at most once every NEWS_EVERY_S and merged in. A read
 // that fails changes nothing. -> the day's articles, newest first.
 let _news = { day: "", at: 0, seeded: false, map: new Map() };
-const NEWS_SYMS = () => [CFG.TICKER, CFG.CONTEXT, ...STOCKS()];
+const NEWS_SYMS = () => [CFG.TICKER, CFG.CONTEXT, ...NAMES()];
 const _article = (a) => ({ id: a && a.id != null ? String(a.id) : null, t: Date.parse(a && a.created_at) || 0, source: clip(a && a.source, 24), headline: clip(a && a.headline, CFG.HEADLINE_LEN),
                           syms: Array.isArray(a && a.symbols) ? a.symbols.filter(x => typeof x === "string" && /^[A-Z.]{1,6}$/.test(x)).slice(0, 30) : [] });
 function _newsMerge(list) {
@@ -1710,7 +2035,7 @@ const aboutStock = (a, k) => a.syms.includes(k) && (a.syms.length <= CFG.NEWS_RO
 //   o.markNew: mark as new a headline not yet in the day's record (s.news) and under NEWS_NEW_MIN minutes old. o.all: include
 //   stocks closed today (the plan, written before the other sleeve's picks). o.perStock / o.market / o.windowMin override the settings.
 function newsView(items, s, now, o = {}) {
-  const held = new Set(Object.keys(peekBook(s || {})).filter(k => STOCKS().includes(k)));
+  const held = new Set(Object.keys(peekBook(s || {})).filter(k => NAMES().includes(k)));
   const win = (o.windowMin || CFG.NEWS_WINDOW_MIN) * 60000, winStock = (o.windowMin || CFG.NEWS_STOCK_WINDOW_MIN) * 60000, capM = o.market || CFG.HEADLINES;
   const isNew = (a, k) => !!o.markNew && now - a.t <= CFG.NEWS_NEW_MIN * 60000 && !newsShown(s, a, k);
   const market = [], by = {}, shown = [], seen = new Set();
@@ -1719,14 +2044,14 @@ function newsView(items, s, now, o = {}) {
     const key = a.headline.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
     if (seen.has(key)) continue;
     const row = (k) => { const r = { min_ago: Math.max(0, Math.round((now - a.t) / 60000)), headline: a.headline }; if (isNew(a, k)) r.new = true; return r; };
-    const mine = STOCKS().filter(k => aboutStock(a, k) && (o.all || !_blk[k] || held.has(k)));
+    const mine = NAMES().filter(k => aboutStock(a, k) && (o.all || !_blk[k] || held.has(k)));
     let used = false;
     for (const k of mine) {
       const cap = o.perStock || (held.has(k) ? CFG.NEWS_PER_HELD : CFG.NEWS_PER_STOCK);
       if ((by[k] || []).length >= cap || (!held.has(k) && now - a.t > winStock)) continue;
       (by[k] || (by[k] = [])).push(row(k)); shown.push({ a, k }); used = true;
     }
-    if (!mine.length && !STOCKS().some(k => a.syms.includes(k)) && (a.syms.includes(CFG.TICKER) || a.syms.includes(CFG.CONTEXT)) && market.length < capM) { market.push(row("")); shown.push({ a, k: "" }); used = true; }
+    if (!mine.length && !NAMES().some(k => a.syms.includes(k)) && (a.syms.includes(CFG.TICKER) || a.syms.includes(CFG.CONTEXT)) && market.length < capM) { market.push(row("")); shown.push({ a, k: "" }); used = true; }
     if (used) seen.add(key);
   }
   return { market, by_stock: by, _shown: shown };
@@ -1830,10 +2155,10 @@ async function historyBars(syms, day) {
   }
   return _hist.bars;
 }
-async function dailyContext(day) {
+async function dailyContext(day, syms = DATASYMS()) {
   const out = {}, start = new Date(Date.parse(day + "T00:00:00Z") - 45 * 86400000).toISOString();
-  const raw = await fetchBarsMulti(DATASYMS(), start, day + "T00:00:00Z", "1Day");
-  for (const sym of DATASYMS()) {
+  const raw = await fetchBarsMulti(syms, start, day + "T00:00:00Z", "1Day");
+  for (const sym of syms) {
     const bars = (raw[sym] || []).filter(b => String(b.t).slice(0, 10) < day).slice(-20);
     const y = bars[bars.length - 1];
     if (y) out[sym] = { prevClose: +y.c, prevHigh: +y.h || +y.c, prevLow: +y.l || +y.c, closes: bars.map(b => r2(+b.c)), ranges: bars.map(b => (+b.h > 0 && +b.l > 0 && +b.c > 0 ? r2((+b.h - +b.l) / +b.c * 100) : null)) };
@@ -1913,6 +2238,60 @@ async function callWithHistory(kind, packet, s, mem, now, over, log) {
   const more = [{ role: "assistant", content: body.content }, { role: "user", content: results.concat([{ type: "text", text: `Now answer by calling the \`${final}\` tool exactly once. Do not ask for more history.` }]) }];
   return callModel(kind, packet, s, mem, now, Object.assign({}, over, { history: true, more, timeoutMs: kind === "plan" ? Math.max(CFG.HISTORY_ROUND2_MIN_MS, Math.min(KIND.plan.timeout(), CFG.HISTORY_TOTAL_MS - (Date.now() - t0))) : KIND[kind].timeout() }));
 }
+// ---------- a closer look ----------
+// One symbol up close. d1: its 1-minute session so far; d5: its 5-minute session (with the pre-market); c: its daily context.
+function chartOf(k, d1, d5, c, m, days5) {
+  const b1 = d1 ? d1.bars.filter(z => z.m <= m + 1) : [], b5 = d5 ? d5.bars.filter(z => z.m <= m) : [], l1 = b1[b1.length - 1], l5 = b5[b5.length - 1], lb = l1 || l5;
+  if (!lb || !(lb.c > 0)) return { symbol: k, error: "no bars for this symbol today" };
+  const last = lb.c, open = (d5 && d5.open) || (d1 && d1.open), or = b5.filter(z => z.m <= 585), pre = d5 && d5.pre;
+  const lv = (name, v) => (v > 0 ? [name, r2(v), Math.round((v / last - 1) * 1e4)] : null);
+  const levels = [lv("day_high", lb.hi), lv("day_low", lb.lo), lv("vwap", lb.vwap), lv("open", open), or.length ? lv("opening_range_high", Math.max(...or.map(z => z.h))) : null, or.length ? lv("opening_range_low", Math.min(...or.map(z => z.l))) : null,
+                  pre ? lv("premarket_high", pre.hi) : null, pre ? lv("premarket_low", pre.lo) : null, c ? lv("prior_close", c.prevClose) : null, c ? lv("prior_day_high", c.prevHigh) : null, c ? lv("prior_day_low", c.prevLow) : null].filter(Boolean).sort((a, b) => b[1] - a[1]);
+  const v1 = b1.map(z => z.v), usual = v1.length > 5 ? _mean(v1.slice(0, -5)) : null, recent = v1.length >= 5 ? _mean(v1.slice(-5)) : null;
+  return { symbol: k, as_of: hhmm(m), last: r2(last), day_pct: pct(last, c && c.prevClose), from_open_pct: pct(last, open), vs_vwap_pct: pct(last, lb.vwap), rel_volume: relVol(days5, k, m),
+           volume_last_5_minutes_vs_today_so_far: usual > 0 && recent != null ? r2(recent / usual) : null,
+           levels: { columns: ["level", "price", "bp_from_last"], rows: levels },
+           bars_1min: { each_row_is: "the minute ending at `time`", columns: ["time", "open", "high", "low", "close", "volume", "vwap"], rows: b1.slice(-CFG.LOOK_BARS_1MIN).map(z => [hhmm(z.m), r2(z.o), r2(z.h), r2(z.l), r2(z.c), Math.round(z.v), r2(z.vwap)]) },
+           closes_5min_today: { columns: ["time", "close", "volume"], rows: b5.map(z => [hhmm(z.m), r2(z.c), Math.round(z.v)]) } };
+}
+const cleanLook = (inp) => [...new Set((inp && Array.isArray(inp.charts) ? inp.charts : []).map(x => String(x || "").toUpperCase().trim()).filter(k => DATASYMS().includes(k)))].slice(0, CFG.LOOK_MAX_SYMS);
+// A decision with the closer look on offer: at most one extra round. -> what callModel returns for the answer that counts,
+// with both rounds' cost in `meta` and the symbols it looked at in `looked`. Any failure of the look itself is told to the
+// model, which then decides without it.
+async function callDecide(packet, s, mem, now, over, x) {
+  const can = CFG.LOOK_ENABLED && !over.model && !s.lookOff && (s.looks || 0) < CFG.LOOK_MAX_PER_DAY;
+  let first = await callModel("decide", packet, s, mem, now, can ? Object.assign({}, over, { look: true }) : over);
+  if (can && hardError(first.resp) && !accountError(first.resp)) {
+    s.lookOff = hardError(first.resp);
+    x.log("warn", `[AGENT-SLEEVE] the decision request with the closer look was refused (${s.lookOff}) — sent again without it; no closer look for the rest of today`);
+    return callModel("decide", packet, s, mem, now, over);
+  }
+  const body = can && ok2(first.resp) ? first.resp.body : null;
+  const uses = body && !toolInput(body, TOOLS.decide.name) && Array.isArray(body.content) ? body.content.filter(z => z && z.type === "tool_use" && z.name === TOOLS.look.name && z.id) : [];
+  if (!uses.length) return first;
+  s.looks = (s.looks || 0) + 1;
+  const results = [], looked = [];
+  for (const u of uses) {
+    const syms = cleanLook(u.input).filter(k => !looked.includes(k)).slice(0, CFG.LOOK_MAX_SYMS - looked.length);
+    let out = null;
+    if (!syms.length) out = { error: "no symbol you are shown was named (or the limit for one look was reached)" };
+    else {
+      try {
+        const raw = await fetchBarsMulti(syms, `${s.day}T13:00:00Z`, new Date(now).toISOString(), "1Min");
+        out = { charts: syms.map(k => chartOf(k, buildDay(raw[k] || [], s.day, 1), x.days && x.days[k], s.ctx && s.ctx[k], x.m, x.days)) };
+        looked.push(...syms);
+      } catch (_) { out = { error: "the bars could not be read just now; decide without them" }; }
+    }
+    results.push({ type: "tool_result", tool_use_id: u.id, content: JSON.stringify(out) });
+  }
+  x.log("scan", `[AGENT-SLEEVE] ${hhmm(x.m)} a closer look at ${looked.join(", ") || "nothing readable"} (${s.looks} of ${CFG.LOOK_MAX_PER_DAY} today)`);
+  const more = [{ role: "assistant", content: body.content }, { role: "user", content: results.concat([{ type: "text", text: `Now answer by calling the \`${TOOLS.decide.name}\` tool exactly once. Do not ask for another look.` }]) }];
+  const second = await callModel("decide", packet, s, mem, now, Object.assign({}, over, { look: true, more }));
+  const a = first.meta || {}, b = second.meta || {}, add = (f) => (a[f] == null && b[f] == null ? null : (a[f] || 0) + (b[f] || 0));
+  second.meta = { tin: add("tin"), tout: add("tout"), usd: add("usd") != null ? +add("usd").toFixed(5) : null, ms: add("ms"), read: add("read") || undefined };
+  second.looked = looked;
+  return second;
+}
 function budgetCheck(s, mem, log) {
   if (mem.month.usd >= CFG.MONTH_USD_CAP && !s.halt) { s.halt = `monthly budget reached ($${mem.month.usd.toFixed(2)} of $${CFG.MONTH_USD_CAP})`; log("warn", `[AGENT-SLEEVE] ${s.halt} — closing any position; no more calls this month`); }
   if (!s.thrift && s.allow != null && s.usd >= s.allow && !s.halt) { s.thrift = true; log("warn", `[AGENT-SLEEVE] today's share of the budget is used ($${s.usd.toFixed(2)} of $${s.allow.toFixed(2)}) — the rest of today's decisions use ${CFG.FALLBACK_MODEL}; no early wakes`); }
@@ -1923,6 +2302,8 @@ async function runPlan(s, now, state, log) {
   const mem = memOf(state);
   s.planTries++;
   if (!s.ctx) s.ctx = await dailyContext(s.day);
+  if (!(s.eq > 0)) { try { s.eq = await equityNow(state); } catch (_) {} }
+  fixUnit(s);
   let daysP = null; try { daysP = await daysNow(s.day, now); } catch (_) { daysP = null; }
   const d = daysP ? daysP[CFG.TICKER] : buildDay(await fetchBars(CFG.TICKER, `${s.day}T09:00:00Z`, new Date(now).toISOString()), s.day);
   try { await volProfile(s.day, now); } catch (_) {}
@@ -1947,8 +2328,8 @@ async function runPlan(s, now, state, log) {
     record_by_setup: breakdown(allTrades(s, mem), allPassed(s, mem)), setups_you_stopped: stopsOf(mem), last_week_note: (mem.stops && mem.stops.note) || null,
     record: { closed_trades: sc.n, mean_bp_per_trade: r2(sc.meanBp), win_rate: sc.n ? +sc.win.toFixed(2) : null, beat_share_of_coin_flip_twins: sc.n >= 10 ? +sc.twinPct.toFixed(2) : null, judged_at_trades: CFG.REVIEW_TRADES,
               last_days: ((mem.days) || []).slice(-5).map(x => ({ day: x.day, trades: x.trades, result_bp: x.refBp })) },
-    limits: { decisions_every_minutes: CFG.STEP, fast_model_acts_every_minute: CFG.FAST_ENABLED, trigger_orders_standing: CFG.MAX_TRIGGERS, expected_share_trades_per_day: CFG.TRADES_PER_DAY, share_positions_at_once: CFG.UNIVERSE.length, positions_share_a_budget_of_pct_of_account: Math.round(CFG.NOTIONAL_PCT * 100), orders_per_day: CFG.MAX_CHANGES > 0 ? CFG.MAX_CHANGES : "no limit", early_wakes_per_day: CFG.MAX_WAKES, no_new_position_from: hhmm(CFG.NO_ENTRY_FROM), flat_from: hhmm(CFG.FLAT_MIN),
-              options: CFG.OPT_ENABLED ? { on: CFG.OPT_ON, structures: Object.keys(OPT_KINDS), positions_at_once: CFG.OPT_MAX_POS, max_loss_per_position_usd: CFG.OPT_MAX_LOSS_USD, entries_per_day: CFG.OPT_MAX_ENTRIES > 0 ? CFG.OPT_MAX_ENTRIES : "no limit", no_new_option_from: hhmm(CFG.OPT_NO_ENTRY_FROM), system_closes_at: "15:45" } : null },
+    limits: { decisions_every_minutes: CFG.STEP, fast_model_acts_every_minute: CFG.FAST_ENABLED, trigger_orders_standing: CFG.MAX_TRIGGERS, expected_share_trades_per_day: CFG.TRADES_PER_DAY, share_positions_at_once: CFG.UNIVERSE.length, positions_share_a_budget_of_pct_of_account: Math.round(CFG.NOTIONAL_PCT * 100), risk_per_share_trade_usd: riskUnit(s) || undefined, day_loss_limit_usd: dayLossLimit(s) ? -dayLossLimit(s) : undefined, one_position_at_most_pct_of_budget: CFG.RISK_SIZING ? CFG.POS_MAX_PCT : undefined, orders_per_day: CFG.MAX_CHANGES > 0 ? CFG.MAX_CHANGES : "no limit", early_wakes_per_day: CFG.MAX_WAKES, no_new_position_from: hhmm(CFG.NO_ENTRY_FROM), flat_from: hhmm(CFG.FLAT_MIN),
+              options: CFG.OPT_ENABLED ? { on: CFG.OPT_ON, structures: Object.keys(OPT_KINDS), positions_at_once: CFG.OPT_MAX_POS, max_loss_per_position_usd: optMaxLoss(s), entries_per_day: CFG.OPT_MAX_ENTRIES > 0 ? CFG.OPT_MAX_ENTRIES : "no limit", no_new_option_from: hhmm(CFG.OPT_NO_ENTRY_FROM), system_closes_at: "15:45" } : null },
     notebook: mem.notebook || "", recent_lessons: (mem.lessons || []).slice(-5), headlines_untrusted: null };
   { const since = lastCloseMs(s.day), nv = newsView(await newsNow(now), s, now, { all: true, windowMin: Math.ceil((now - since) / 60000) + 1, perStock: CFG.NEWS_PLAN_PER_STOCK, market: CFG.NEWS_PLAN_MARKET });
     logNews(s, nv, null, Math.floor(etParts(now).min)); packet.headlines_untrusted = Object.assign({ covers: "since the last close" }, newsForPacket(nv)); }
@@ -1984,7 +2365,7 @@ async function runReview(s, now, state, log) {
   } catch (_) {}
   const sc = scorecard(mem), c1 = (s.ctx && s.ctx[CFG.TICKER]) || {};
   if (went || fundsWent.length) s.went = { [CFG.TICKER]: went || null, funds_open_to_close_pct: Object.fromEntries((fundsWent || []).map(x => [x.symbol, x.open_to_close_pct])) };
-  const tradedStocks = new Set((s.trades || []).map(x => x.sym).filter(k => STOCKS().includes(k)));
+  const tradedStocks = new Set((s.trades || []).map(x => x.sym).filter(k => NAMES().includes(k)));
   const packet = { day: s.day, morning_plan_written: !!s.playbook, day_type_you_called: s.dayType || null, how_the_day_went: went,
     stock_headlines_shown_untrusted: (s.news || []).filter(x => x.k && tradedStocks.has(x.k)).slice(-16).map(x => ({ stock: x.k, shown_at: hhmm(x.m), you_held_it: !!x.held, headline: x.h })), funds_open_to_close: fundsWent, playbook: s.playbook || "", [CFG.TICKER]: { prior_close: r2(c1.prevClose), closes_5min_today: closes },
     pace: { closed_share_trades: posTrades(s).length, expected: CFG.TRADES_PER_DAY, actions_by_fast_model: s.fastActs || 0, trigger_orders_fired: s.trigFired || 0 },
@@ -1994,6 +2375,7 @@ async function runReview(s, now, state, log) {
     trades_you_passed_on: (s.passed || []).map(x => ({ at: hhmm(x.m), side: dirWord(x.dir), symbol: x.sym, setup: x.setup, why: x.why, would_have_made_30min_bp: x.bp30 != null ? x.bp30 : null, would_have_made_to_close_bp: x.bpC != null ? x.bpC : null })),
     option_trades: (s.optTrades || []).map(t => ({ underlying: t.und, structure: t.type, legs: t.strike, expiry: t.exp, opened_by: t.by || null, max_loss_usd: t.maxLoss, result_pct_of_max_loss: t.pct, in: t.entryM != null ? hhmm(t.entryM) : null, out: hhmm(t.exitM), value_in: t.premIn, value_out: t.premOut, dollars: t.pnl, underlying_move_bp_its_way: t.dirBp, why_closed: clip(t.reason, 60) })),
     day_result_bp: r2(posTrades(s).reduce((a, t) => a + (t.refBp || 0), 0)), option_dollars: r2((s.optTrades || []).reduce((a, t) => a + (t.pnl || 0), 0)), orders_used: s.changes, early_wakes_used: s.wakes || 0, stopped_early: s.halt || null,
+    risk: riskUnit(s) ? { risk_per_share_trade_usd: riskUnit(s), day_loss_limit_usd: -dayLossLimit(s), day_result_usd: dayResultUsd(s, s.lastPx), loss_limit_reached_at: s.lossStop ? hhmm(s.lossStop.m) : null, today_in_risk_units: riskTable(todayTrades(s)) } : undefined,
     record: { closed_trades: sc.n, mean_bp_per_trade: r2(sc.meanBp), net_after_cost_bp: r2(sc.netMeanBp), win_rate: sc.n ? +sc.win.toFixed(2) : null, beat_share_of_coin_flip_twins: sc.n >= 10 ? +sc.twinPct.toFixed(2) : null, judged_at_trades: CFG.REVIEW_TRADES },
     notebook: mem.notebook || "", recent_lessons: (mem.lessons || []).slice(-5) };
   const weekEnd = isWeekEnd(s.day);
@@ -2217,12 +2599,12 @@ async function syncOptions(s, m, log, afterShareCheck) {
 async function openOption(s, req, m, px, log, kind, state) {
   const book = obookOf(s), und = req.underlying, label = `${und} ${req.structure.replace(/_/g, " ")}`;
   const why = !req.test && book.filter(p => !p.test).length >= CFG.OPT_MAX_POS ? `${CFG.OPT_MAX_POS} option positions are open already` : s.opend ? "an earlier option order is still unconfirmed" : m >= CFG.OPT_NO_ENTRY_FROM ? `no new option from ${hhmm(CFG.OPT_NO_ENTRY_FROM)}`
-            : optCapHit(s) ? `daily limit of ${CFG.OPT_MAX_ENTRIES} option entries` : !(px[und] > 0) ? `no price for ${und}` : null;
+            : optCapHit(s) ? `daily limit of ${CFG.OPT_MAX_ENTRIES} option entries` : s.lossStop && !req.test ? lossStopWhy(s) : !(px[und] > 0) ? `no price for ${und}` : null;
   if (why) return `${label} (not done: ${why})`;
   // one chain read per underlying per decision minute (a read is ~40 requests): several structures in one answer share it
   let rows = null; const ck = `${s.day}|${m}|${kind}|${und}`;
   try { if (_rowsCache.key === ck) rows = _rowsCache.rows; else { rows = await optIO().rows(und, px[und]); _rowsCache = { key: ck, rows }; } } catch (e) { return `${label} (not done: the option chain could not be read)`; }
-  const b = buildStructure(rows, req, px[und]);
+  const b = buildStructure(rows, req, px[und], CFG.RISK_SIZING && !req.test ? Object.assign({}, CFG, { OPT_MAX_LOSS_USD: optMaxLoss(s) }) : CFG);
   if (b.none) return `${label} (not done: ${b.none})`;
   // the broker keeps ONE net position per contract: never use a contract another position of this sleeve or APEX's own option book holds
   const mine = book.find(p => p.legs.some(l => b.legs.some(x => x.sym === l.sym)));
@@ -2359,7 +2741,8 @@ async function closeOptions(s, m, px, reason, log, kind, only) {
 
 // close every share position and the option, and drop standing orders (a stop: no answer three times, the model unavailable, the budget)
 async function closeAll(s, m, px, reason, state, log, deps) {
-  s.trig = []; s.otrig = []; s.wake = null;
+  if (await dropRests(s) || (s.restDying || []).length) await restCheck(s, m, log);
+  s.trig = []; s.otrig = []; setAlarms(s, []);
   for (const k of held(s)) await exitNow(s, k, px && px[k], m, reason, log, "x");
   await closeOptions(s, m, px, reason, log, "x");
   return !held(s).length && !obookOf(s).some(p => !p.gaveUp);
@@ -2369,7 +2752,7 @@ async function closeAll(s, m, px, reason, state, log, deps) {
 // s.log is a line of text per decision, written for the model and the dashboard. s.decs is the same day as data, for the
 // end-of-day files: who acted, on which model, what it held and what every symbol traded at when it decided, what it did
 // and why, and what the call cost. Nothing reads it back into a decision.
-const PX_COLS = () => [...CFG.UNIVERSE, CFG.CONTEXT, ...STOCKS()];
+const PX_COLS = () => [...CFG.UNIVERSE, CFG.CONTEXT, ...NAMES()];
 function snapBefore(s, px) {
   const bk = peekBook(s), ks = Object.keys(bk);
   let open = 0, any = false;
@@ -2393,14 +2776,18 @@ async function runDecision(s, m, px, days, now, state, log, wokenBy, deps) {
   s.lastPx = Object.assign({}, s.lastPx, px); s.lastStrongAt = now; stampPx(s, px, now);
   trackBook(s, px);
   _days5 = { day: s.day, days };
+  await restCheck(s, m, log);                                         // resting orders that filled since the last look are positions before anything is decided
   const st = await syncBook(s, px, m, log);
   if (st === "wait") return false;
   if (!(await syncOptions(s, m, log, true))) return false;
+  for (const k of (s.playLeft || []).filter(k => bookOf(s)[k])) await exitNow(s, k, px[k], m, "left from yesterday's stocks in play", log, "x");
   if (s.halt) return closeAll(s, m, px, s.halt, state, log, deps);
   if (s.calls >= CFG.MAX_CALLS) { s.log.push(`${hhmm(m)} no call: daily call limit`); return true; }
   await markOptions(s);
   if (!s.ctx) { try { s.ctx = await dailyContext(s.day); } catch (_) { s.ctx = {}; } }
   if (!(s.eq > 0)) s.eq = await equityNow(state);
+  fixUnit(s);
+  await lossCheck(s, px, m, log);
   await volProfile(s.day, now);
   const nv = newsView(await newsNow(now), s, now, { markNew: true });
   const newsFresh = logNews(s, nv, px, m);
@@ -2408,19 +2795,19 @@ async function runDecision(s, m, px, days, now, state, log, wokenBy, deps) {
   let optPricing = null;
   try { let tmr = null; optPricing = await Promise.race([optionPricing(s, px, m, now, state).catch(() => null), new Promise(r => { tmr = setTimeout(() => r(null), CFG.OPT_VIEW_WAIT_MS); })]); clearTimeout(tmr); } catch (_) { optPricing = null; }
   const packet = buildPacket({ m, px, day: s.day, days, ctx: s.ctx, s, mem, state, vix: state.vix, gamma: gammaOf(state), headlines: newsForPacket(nv), wokenBy, optPricing });
-  const kept = wokenBy ? null : s.wake;                               // an alarm that has just fired is spent
-  s.wake = null;                                                      // alarms last until the next decision
+  const kept = wokenBy ? [] : alarmsOf(s);                            // an alarm that has just fired is spent, and the others go with it: this decision sets its own
+  setAlarms(s, []);                                                   // alarms last until the next decision
   const cheap = s.thrift || s.decideAlt;
   const before = snapBefore(s, px), whoD = wokenBy ? "alarm (strong model)" : "strong model";
-  const { resp, model, meta } = await callModel("decide", packet, s, mem, now, cheap ? { model: CFG.FALLBACK_MODEL, effort: CFG.FALLBACK_EFFORT } : {});
+  const { resp, model, meta, looked } = await callDecide(packet, s, mem, now, cheap ? { model: CFG.FALLBACK_MODEL, effort: CFG.FALLBACK_EFFORT } : {}, { days, m, log });
   const dec = ok2(resp) ? parseDecision(resp.body) : null;
   if (!dec && !cheap && hardError(resp) && !accountError(resp) && CFG.FALLBACK_MODEL !== CFG.MODEL) {
-    s.decideAlt = true; s.wake = kept;
+    s.decideAlt = true; setAlarms(s, kept);
     log("error", `[AGENT-SLEEVE] ${model} refused the request (${hardError(resp)}) — today's decisions use ${CFG.FALLBACK_MODEL} instead`);
     return false;                                                     // same bar, next tick, other model
   }
   if (!dec) {
-    s.fails++; s.wake = kept;                                         // no answer: the alarms and trigger orders that were standing stay
+    s.fails++; setAlarms(s, kept);                                    // no answer: the alarms and trigger orders that were standing stay
     const hard = noteHardError(s, resp, log), open = held(s).length || obookOf(s).length;
     if (!hard) log("warn", `[AGENT-SLEEVE] ${hhmm(m)} no decision from ${model} (${resp ? "HTTP " + resp.status : "no answer"}; ${s.fails} in a row)${open && s.fails >= CFG.SILENT_AFTER ? " — closing the position" : open ? " — holding" : ""}`);
     if (open && (hard || s.fails >= CFG.SILENT_AFTER)) await closeAll(s, m, px, hard ? "model unavailable" : `no decision ${s.fails} times running`, state, log, deps);
@@ -2434,9 +2821,12 @@ async function runDecision(s, m, px, days, now, state, log, wokenBy, deps) {
   s.guidance = dec.guidance || "";
   // shares
   const orders = dec.flatAll ? held(s).map(k => ({ symbol: k, target: "flat", pct: 100 })) : dec.orders;
+  // orders resting at the broker that this decision replaces, or whose symbol it trades itself, come down before its own orders go out
+  { const mine = new Set(orders.map(o => o.symbol)); if (await dropRests(s, dec.keepTriggers ? (t) => mine.has(t.trade) : null)) await restCheck(s, m, log); }
   const done = await applyOrders(s, orders, m, px, state, log, wokenBy ? "w" + (s.wakes || 0) : "");
   const exNote = setExits(s, dec.exits, px, m);                        // after the orders: a position opened just now can be given its exits either way
   if (exNote) done.note = done.note ? `${done.note}; ${exNote}` : exNote;
+  if ((dec.unknown || []).length) done.note = `${done.note ? done.note + "; " : ""}${dec.unknown.join(", ")} (not done: not a symbol you can hold today)`;
   // what it named and did not take (never a fund it holds or has just opened: that is not a pass). The same trade is recorded
   // PASSED_SAME_MAX times a day at most: after that it is taken or dropped, and the model is told so.
   if (!Array.isArray(s.passed)) s.passed = [];
@@ -2452,25 +2842,30 @@ async function runDecision(s, m, px, days, now, state, log, wokenBy, deps) {
   if (keptTrig) trig = s.trig;                                          // left standing exactly as they were: nothing resent, nothing re-checked
   else for (const t of dec.triggers) {
     const wp = px[t.watch];
+    if (s.lossStop && t.action !== "flat" && t.action !== "trim") { dropped++; continue; }
     if (!(wp > 0) || (t.when === "above" ? wp >= t.price : wp <= t.price)) { dropped++; continue; }
     trig.push(Object.assign({ id: (s.trigSeq = (s.trigSeq || 0) + 1), setM: m }, t));
   }
   s.trig = trig;
+  if (!keptTrig) for (const t of trig) await placeRest(s, t, m, state, log);   // those that open a new position in the symbol they watch go to the broker
   const keptOpt = dec.keepTriggers && (s.otrig || []).length > 0;
   if (!keptOpt) {                                                       // option triggers: kept or replaced with the share triggers
     const ot = [];
-    if (CFG.OPT_ENABLED) for (const o of dec.optTriggers || []) { const wp = px[o.watch]; if (!(wp > 0) || (o.when === "above" ? wp >= o.price : wp <= o.price)) { dropped++; continue; } ot.push(Object.assign({ id: (s.trigSeq = (s.trigSeq || 0) + 1), setM: m }, o)); }
+    if (CFG.OPT_ENABLED && !s.lossStop) for (const o of dec.optTriggers || []) { const wp = px[o.watch]; if (!(wp > 0) || (o.when === "above" ? wp >= o.price : wp <= o.price)) { dropped++; continue; } ot.push(Object.assign({ id: (s.trigSeq = (s.trigSeq || 0) + 1), setM: m }, o)); }
     s.otrig = ot;
   }
   // an alarm must be on the far side of the price it was set at, or it would fire at once
-  const wp = px[dec.wakeSym];
-  const up = wp > 0 && dec.wakeAbove && dec.wakeAbove > wp * 1.00005 ? dec.wakeAbove : null, dn = wp > 0 && dec.wakeBelow && dec.wakeBelow < wp * 0.99995 ? dec.wakeBelow : null;
-  if ((up || dn) && m < CFG.LAST) s.wake = { sym: dec.wakeSym, above: up, below: dn, setM: m };
-  const line = `${hhmm(m)}${wokenBy ? " (woken: " + wokenBy + ")" : ""} ${done.note || "hold"}${optNote}${trig.length ? (keptTrig ? ` [${trig.length} trigger order${trig.length > 1 ? "s" : ""} kept]` : ` [${trig.length} trigger order${trig.length > 1 ? "s" : ""}: ${trig.map(t => `${t.watch} ${t.when} ${t.price} → ${t.action} ${t.trade}`).join(", ")}]`) : ""}${(s.otrig || []).length ? ` [${s.otrig.length} option trigger${s.otrig.length > 1 ? "s" : ""}${keptOpt ? " kept" : ": " + s.otrig.map(o => `${o.watch} ${o.when} ${o.price} → ${o.structure} ${o.und}`).join(", ")}]` : ""}${dropped ? ` (${dropped} trigger order${dropped > 1 ? "s" : ""} dropped: already true or no price)` : ""}${s.wake ? ` [wake ${s.wake.sym} ${s.wake.below || "–"} / ${s.wake.above || "–"}]` : ""}: ${dec.reason}`;
+  const al = [];
+  if (m < CFG.LAST) for (const a of dec.alarms || []) {
+    const wp = px[a.sym], up = wp > 0 && a.above && a.above > wp * 1.00005 ? a.above : null, dn = wp > 0 && a.below && a.below < wp * 0.99995 ? a.below : null;
+    if (up || dn) al.push({ sym: a.sym, above: up, below: dn, setM: m });
+  }
+  setAlarms(s, al);
+  const line = `${hhmm(m)}${wokenBy ? " (woken: " + wokenBy + ")" : ""} ${done.note || "hold"}${optNote}${trig.length ? (keptTrig ? ` [${trig.length} trigger order${trig.length > 1 ? "s" : ""} kept]` : ` [${trig.length} trigger order${trig.length > 1 ? "s" : ""}: ${trig.map(t => `${t.watch} ${t.when} ${t.price} → ${t.action} ${t.trade}${t.oid ? " (resting)" : ""}`).join(", ")}]`) : ""}${(s.otrig || []).length ? ` [${s.otrig.length} option trigger${s.otrig.length > 1 ? "s" : ""}${keptOpt ? " kept" : ": " + s.otrig.map(o => `${o.watch} ${o.when} ${o.price} → ${o.structure} ${o.und}`).join(", ")}]` : ""}${dropped ? ` (${dropped} trigger order${dropped > 1 ? "s" : ""} dropped: already true or no price)` : ""}${al.length ? ` [wake ${alarmsText(al, "/")}]` : ""}: ${dec.reason}`;
   s.log.push(clip(line, 320)); if (s.log.length > 220) s.log.shift();
-  note(s, Object.assign({ m, who: whoD, model, px, act: (done.note || "hold") + optNote, why: dec.reason, woke: wokenBy || undefined, opx: opxText(optPricing) || undefined,
-    trig: trig.length ? trig.map(t => `${t.watch} ${t.when} ${t.price} -> ${t.action} ${t.trade}${t.action === "flat" ? "" : " " + t.pct + "%"}${t.action === "trim" ? " of the position" : ""}`).join("; ") : undefined,
-    wake: s.wake ? `${s.wake.sym} below ${s.wake.below || "-"} / above ${s.wake.above || "-"}` : undefined, guid: s.guidance !== guidWas ? s.guidance : undefined, nn: newsFresh || undefined }, before, meta));
+  note(s, Object.assign({ m, who: whoD, model, px, act: (done.note || "hold") + optNote, why: dec.reason, woke: wokenBy || undefined, opx: opxText(optPricing) || undefined, look: looked && looked.length ? looked.join(" ") : undefined,
+    trig: trig.length ? trig.map(t => `${t.watch} ${t.when} ${t.price} -> ${t.action} ${t.trade}${t.action === "flat" ? "" : " " + t.pct + "%"}${t.action === "trim" ? " of the position" : ""}${t.oid ? ` (resting ${t.okind}, ${t.qty} sh)` : ""}`).join("; ") : undefined,
+    wake: al.length ? alarmsText(al, ";") : undefined, guid: s.guidance !== guidWas ? s.guidance : undefined, nn: newsFresh || undefined }, before, meta));
   if (!done.acted) log("scan", `[AGENT-SLEEVE] ${line}`);
   budgetCheck(s, mem, log);
   if (s.halt) await closeAll(s, m, px, "monthly budget", state, log, deps);
@@ -2489,6 +2884,7 @@ async function runFast(s, m, now, state, log, deps) {
   if (!barAt(mins[CFG.TICKER], m)) return 0;                          // this minute's bar has not printed yet
   const px = pricesAt(mins, m), mem = memOf(state);
   s.lastPx = Object.assign({}, s.lastPx, px); stampPx(s, px, now);
+  await restCheck(s, m, log);
   const st = await syncBook(s, px, m, log);
   if (st === "wait") return 0;
   if (!(await syncOptions(s, m, log, true))) return 0;
@@ -2498,6 +2894,7 @@ async function runFast(s, m, now, state, log, deps) {
   if (!_days5 || _days5.day !== s.day) { try { _days5 = { day: s.day, days: await daysNow(s.day, now) }; } catch (_) { _days5 = { day: s.day, days: {} }; } }
   if (!s.ctx) { try { s.ctx = await dailyContext(s.day); } catch (_) { s.ctx = {}; } }
   if (!(s.eq > 0)) s.eq = await equityNow(state);
+  fixUnit(s);
   trackBook(s, px);
   const packet = buildFastPacket({ m, px, mins, days: _days5.days, ctx: s.ctx, s, state });
   const before = snapBefore(s, px);
@@ -2513,7 +2910,7 @@ async function runFast(s, m, now, state, log, deps) {
     return 1;
   }
   let cancelled = 0;
-  if (act.cancelTriggers && ((s.trig || []).length || (s.otrig || []).length)) { cancelled = (s.trig || []).length + (s.otrig || []).length; s.trig = []; s.otrig = []; }
+  if (act.cancelTriggers && ((s.trig || []).length || (s.otrig || []).length)) { cancelled = (s.trig || []).length + (s.otrig || []).length; await dropRests(s); s.trig = []; s.otrig = []; }
   const done = await applyOrders(s, act.orders, m, px, state, log, "f");
   const optNote = await applyOptionOrders(s, act, m, px, log, "f", state);
   if (!done.note && !optNote && !cancelled) return 1;                 // it changed nothing: no line (there would be 300 a day)
@@ -2538,21 +2935,23 @@ function stampPx(s, px, now) { const at = s.pxAt || (s.pxAt = {}); for (const k 
 async function watch(s, p, now, state, log, deps) {
   const trig = s.trig || [], m5 = Math.floor(p.min / CFG.STEP) * CFG.STEP, into5 = p.min - m5;
   const canWake = !s.thrift && (s.wakes || 0) < CFG.MAX_WAKES && p.min < CFG.LAST && into5 <= CFG.STEP - 0.75 && now - (s.lastStrongAt || 0) >= CFG.WAKE_GAP_S * 1000;   // not just before or after a bar's own decision
-  const wakeOn = !!s.wake && canWake;
-  const heldStocks = CFG.NEWS_WAKE && (s.newsWakes || 0) < CFG.NEWS_WAKE_MAX ? Object.keys(peekBook(s)).filter(k => STOCKS().includes(k) && !(p.min - ((s.newsWakeAt || {})[k] || -1e9) < CFG.NEWS_WAKE_GAP_MIN)) : [], newsOn = heldStocks.length > 0 && canWake;
+  const alarms = alarmsOf(s), wakeOn = alarms.length > 0 && canWake;
+  const heldStocks = CFG.NEWS_WAKE && (s.newsWakes || 0) < CFG.NEWS_WAKE_MAX ? Object.keys(peekBook(s)).filter(k => NAMES().includes(k) && !(p.min - ((s.newsWakeAt || {})[k] || -1e9) < CFG.NEWS_WAKE_GAP_MIN)) : [], newsOn = heldStocks.length > 0 && canWake;
   const held = Object.keys(peekBook(s));                              // what it holds is read too: fresher prices on the tab, and best/worst points measured every 15 s
   const otrig = CFG.OPT_ENABLED ? s.otrig || [] : [];
   const oex = CFG.OPT_ENABLED ? (s.obook || []).filter(o => !o.test && !o.stale && (o.xa || o.xb || o.until != null) && (o.tries || 0) < 6) : [];   // option positions with an exit attached
-  if (s.halt || (!trig.length && !otrig.length && !oex.length && !wakeOn && !newsOn && !held.length) || p.min < CFG.FIRST || p.min >= CFG.FLAT_MIN) return false;
+  if (s.halt || (!trig.length && !otrig.length && !oex.length && !wakeOn && !newsOn && !held.length && !(s.restDying || []).length) || p.min < CFG.FIRST || p.min >= CFG.FLAT_MIN) return false;
   if (now - _lastPoll < CFG.WAKE_POLL_S * 1000) return false;
   _lastPoll = now;
-  const wk = wakeOn ? s.wake.sym || CFG.TICKER : null;
-  const want = [...new Set([...(wk ? [wk] : []), ...trig.flatMap(t => [t.watch, t.trade]), ...otrig.flatMap(o => [o.watch, o.und]), ...oex.map(o => o.und), ...held])];
+  const wks = wakeOn ? alarms.map(a => a.sym || CFG.TICKER) : [];
+  const want = [...new Set([...wks, ...trig.flatMap(t => [t.watch, t.trade]), ...otrig.flatMap(o => [o.watch, o.und]), ...oex.map(o => o.und), ...held])];
   const live = want.length ? await lastTrades(want) : {};
   trackBook(s, live);
   if (Object.keys(live).length) { s.lastPx = Object.assign({}, s.lastPx, live); stampPx(s, live, now); }
   const mm = Math.floor(p.min);
   let did = false;
+  if (await restCheck(s, p.min, log)) did = true;                     // orders resting at the broker: a fill is booked here, with its stop, before anything else looks at the book
+  if (held.length && await lossCheck(s, s.lastPx, p.min, log)) did = true;   // the day's loss limit, measured with every price read while something is open
   // attached exits: each position's own stop, target and time limit. Checked before the trigger orders.
   const due = [];
   for (const [k, pp] of Object.entries(peekBook(s))) {
@@ -2602,7 +3001,7 @@ async function watch(s, p, now, state, log, deps) {
       did = true;
     }
   }
-  const hits = trig.filter(t => live[t.watch] > 0 && (t.when === "above" ? live[t.watch] >= t.price : live[t.watch] <= t.price));
+  const hits = (s.trig || []).filter(t => !t.oid && live[t.watch] > 0 && (t.when === "above" ? live[t.watch] >= t.price : live[t.watch] <= t.price));   // one that rests at the broker fills there
   if (hits.length) {
     const px = Object.assign({}, s.lastPx, live);
     if ((await syncBook(s, px, mm, log)) !== "wait") {                // never act on a book that cannot be checked; the trigger stays and is tried at the next read
@@ -2619,7 +3018,7 @@ async function watch(s, p, now, state, log, deps) {
     }
   }
   // option triggers: one structure each, through the same path as a decision's option order
-  const ohits = otrig.filter(o => live[o.watch] > 0 && (o.when === "above" ? live[o.watch] >= o.price : live[o.watch] <= o.price));
+  const ohits = (CFG.OPT_ENABLED ? s.otrig || [] : []).filter(o => live[o.watch] > 0 && (o.when === "above" ? live[o.watch] >= o.price : live[o.watch] <= o.price));
   if (ohits.length) {
     const px = Object.assign({}, s.lastPx, live);
     if (await syncOptions(s, mm, log)) {
@@ -2636,18 +3035,23 @@ async function watch(s, p, now, state, log, deps) {
       did = true;
     }
   }
-  if (wk && s.wake && live[wk] > 0) {
-    const p1 = live[wk];
-    const hit = s.wake.above && p1 >= s.wake.above ? `${wk} traded ${p1.toFixed(2)}, reached your wake_above ${s.wake.above}` : s.wake.below && p1 <= s.wake.below ? `${wk} traded ${p1.toFixed(2)}, reached your wake_below ${s.wake.below}` : null;
+  if (wakeOn) {
+    let hit = null, wk = null, p1 = null;
+    for (const a of alarmsOf(s)) {
+      const k = a.sym || CFG.TICKER, lp = live[k];
+      if (!(lp > 0)) continue;
+      hit = a.above && lp >= a.above ? `${k} traded ${lp.toFixed(2)}, reached your alarm at or above ${a.above}` : a.below && lp <= a.below ? `${k} traded ${lp.toFixed(2)}, reached your alarm at or below ${a.below}` : null;
+      if (hit) { wk = k; p1 = lp; break; }
+    }
     if (hit) {
       s.wakes = (s.wakes || 0) + 1;
       let days = null;
       try { days = await daysNow(s.day, now); } catch (_) {}
-      if (!days || !days[CFG.TICKER]) { s.wake = null; return true; }
+      if (!days || !days[CFG.TICKER]) { setAlarms(s, []); return true; }
       const px = Object.assign(pricesAt(days, mm), await lastTrades(ALLSYMS()), { [wk]: p1 });
       log("scan", `[AGENT-SLEEVE] woken early at ${hhmm(p.min)}: ${hit}`);
       const fin = await runDecision(s, mm, px, days, now, state, log, hit, deps);
-      if (!fin) s.wake = null;                                        // the book could not be checked: drop the alarm rather than fire it again and again
+      if (!fin) setAlarms(s, []);                                     // the book could not be checked: drop the alarms rather than fire one again and again
       return true;
     }
   }
@@ -2676,7 +3080,9 @@ async function watch(s, p, now, state, log, deps) {
 async function closeOut(s, now, state, log, deps) {
   let px = {};
   try { px = pricesAt(await daysNow(s.day, now), 960); } catch (_) {}
-  s.trig = []; s.otrig = []; s.wake = null;
+  if (await dropRests(s) || (s.restDying || []).length) await restCheck(s, CFG.FLAT_MIN, log);
+  s.restDying = [];                                                   // day orders die at the close; whatever the broker holds is read below
+  s.trig = []; s.otrig = []; setAlarms(s, []);
   const st = await syncBook(s, px, CFG.FLAT_MIN, log);              // reads every fund: anything of this sleeve's left at the broker is in the book now
   if (st === "wait") return;
   if (held(s).length) {
@@ -2717,7 +3123,7 @@ function finalize(state, s, log) {
   for (const t of (s.optTrades || [])) mem.optTrades.push({ day: s.day, und: t.und, type: t.type, kind: t.kind, pnl: t.pnl, pct: t.pct, dirBp: t.dirBp, by: t.by || undefined, shadow: t.shadow || undefined, setup: t.setup || undefined });
   if (mem.optTrades.length > 500) mem.optTrades = mem.optTrades.slice(-500);
   mem.days = mem.days.filter(x => x.day !== s.day); mem.days.push(sum); if (mem.days.length > 400) mem.days = mem.days.slice(-400);
-  s.final = true; s.wake = null;
+  s.final = true; setAlarms(s, []);
   const sc = scorecard(mem);
   log("scan", `[AGENT-SLEEVE] ${s.day} done (${s.mode}): ${sum.trades} share trade(s) ${money(sum.pnl)}, ${bp(sum.refBp)} at decision prices; ${sum.optTrades} option trade(s) ${money(sum.optPnl)}; ${sum.calls} model calls, about $${sum.usd.toFixed(2)}. Record: ${sc.n} trades, ${bp(sc.meanBp)} a trade, ahead of ${(sc.twinPct * 100).toFixed(0)}% of the coin-flip twins — ${sc.verdict}`);
 }
@@ -2735,13 +3141,16 @@ async function tick(deps) {
   try {
     _blk = stockBlocks(state, p.day);
     let s = state._agentSleeve;
+    setPlay(s && s.day === p.day ? s : null);
     if (s && s.final && !s.exBack) { s.exBack = true; if (backfillExitFields(state, s)) markDirty(); }
     if (!s || s.day !== p.day) {
       if (p.min < 9 * 60) return;                                     // roll at 9:00 ET
       if (s && !s.final && s.trades && s.trades.length) finalize(state, s, log);
       const carried = s && s.mode === "live" && (s.pos || (s.book && Object.keys(s.book).length));
       const oldOpts = s && s.mode === "live" ? (s.obook || []).filter(x => !x.shadow) : [];
+      const leftPlay = s && s.mode === "live" ? Object.keys(peekBook(s)).filter(k => !CFG.UNIVERSE.includes(k) && !CFG.STOCKS.includes(k)) : [];
       s = state._agentSleeve = freshDay(p.day);
+      if (leftPlay.length) { s.playLeft = leftPlay; setPlay(s); log("warn", `[AGENT-SLEEVE] still holding ${leftPlay.join(", ")} from yesterday's stocks in play — closed at today's first decision`); }
       if (oldOpts.length) { s.obook = oldOpts.map(x => Object.assign({}, x, { stale: true, tries: 0, gaveUp: false })); s.oseq = Math.max(...oldOpts.map(x => x.id || 0)); }   // option positions that were not closed yesterday: still this sleeve's, closed at the open
       const mem = memOf(state), ym = p.day.slice(0, 7);
       if (mem.month.ym !== ym) mem.month = { ym, usd: 0, calls: 0 };
@@ -2776,6 +3185,17 @@ async function tick(deps) {
       s.rev = CFG.REV; s.model = CFG.MODEL;
       await save();
     }
+    // today's stocks in play: fixed for the day at the first tick after the other sleeve's scan
+    if (!s.play && !s.final && p.min < CFG.NO_ENTRY_FROM) {
+      const pl = playList(state, p.day);
+      if (pl) {
+        s.play = pl; setPlay(s);
+        if (pl.length) { try { if (s.ctx) Object.assign(s.ctx, await dailyContext(s.day, _play)); } catch (_) {} }
+        log("scan", `[AGENT-SLEEVE] stocks in play today: ${pl.length ? pl.map(x => `${x.sym} (${x.rvol}x opening volume, gap ${x.gap != null ? x.gap + "%" : "?"}${x.etb ? "" : ", long only"})`).join(", ") : "none past the other sleeve's twenty"}`);
+        await save();
+      }
+    }
+    setPlay(s);
     if (s.final) {                                                    // after the close: the review
       if (!s.reviewDone && !s.halt && p.min >= CFG.REVIEW_FROM && p.min < CFG.REVIEW_UNTIL && s.reviewTries < CFG.REVIEW_TRIES && (s.log.length || s.trades.length || (s.optTrades || []).length)) {
         try { await runReview(s, now, state, log); } catch (e) { log("warn", `[AGENT-SLEEVE] review: ${e.message}`); }
@@ -2791,6 +3211,8 @@ async function tick(deps) {
       }
       return;
     }
+    if (!_swept && p.min >= CFG.FIRST) { _swept = true; await sweepRests(s, log); }
+    if (p.min >= CFG.NO_ENTRY_FROM && restOf(s).length) { await dropRests(s); await save(); }   // no new position from 15:45: an entry order may not rest past it
     if (p.min >= CFG.OPT_FLAT_MIN && obookOf(s).some(x => !x.gaveUp)) {   // 15:45: every option position is closed, whatever the models say
       if (await syncOptions(s, Math.floor(p.min), log)) { await closeOptions(s, Math.floor(p.min), s.lastPx || {}, "15:45 close", log, "e"); await save(); }
     }
@@ -2802,6 +3224,11 @@ async function tick(deps) {
     }
     if (m >= CFG.FIRST && m <= CFG.LAST && !s.done[m]) {
       if (into < CFG.GRACE_MIN) return;
+      if (s.lossStop && !held(s).length && !obookOf(s).some(x => !x.gaveUp)) {   // the day's loss limit is reached and nothing is open: a decision could change nothing
+        s.done[m] = "stopped";
+        if (!s.lossQuiet) { s.lossQuiet = true; s.log.push(`${hhmm(m)} no more decisions today: the loss limit is reached and nothing is open`); log("scan", `[AGENT-SLEEVE] ${hhmm(m)}: the day's loss limit is reached and nothing is open — no more decisions are called today`); await save(); }
+        return;
+      }
       if (into > CFG.WINDOW_MIN) { s.done[m] = "missed"; s.log.push(`${hhmm(m)} missed`); note(s, { m, who: "strong model", model: null, act: "missed", err: "no bar or no broker reading in time" }); log("warn", `[AGENT-SLEEVE] ${hhmm(m)} decision missed (no bar or no broker answer within ${CFG.WINDOW_MIN} minutes)`); await save(); return; }
       let finished = false;
       try { finished = await decide(s, m, now, state, log, deps); }
@@ -2836,7 +3263,8 @@ async function tick(deps) {
 async function flattenAll(state, log, reason = "flatten") {
   const s = state && state._agentSleeve;
   if (!s || s.mode !== "live") return 0;
-  _blk = stockBlocks(state, s.day);
+  _blk = stockBlocks(state, s.day); setPlay(s);
+  await dropRests(s); s.restDying = [];                                // resting orders are cancelled; what filled is in the broker's positions read next
   const all = await brokerBook();
   if (!all) { log("error", `[AGENT-SLEEVE] ${reason}: the broker's positions could not be read — nothing closed`); return 0; }
   const p = etParts(); let n = 0;
@@ -2847,7 +3275,7 @@ async function flattenAll(state, log, reason = "flatten") {
     log(r.ok ? "trade" : "error", `[AGENT-SLEEVE] ${reason}: ${r.ok ? `closed ${Math.abs(bk.qty)} ${k} @ $${r.px.toFixed(2)}` : `close of ${k} failed (${r.msg})`}`);
   }
   if (obookOf(s).length) { if (await syncOptions(s, Math.floor(p.min), log)) await closeOptions(s, Math.floor(p.min), s.lastPx || {}, reason, log, "x"); s.halt = s.halt || reason; }
-  if (Object.keys(all).length) { s.halt = s.halt || reason; s.trig = []; s.otrig = []; s.wake = null; }
+  if (Object.keys(all).length) { s.halt = s.halt || reason; s.trig = []; s.otrig = []; setAlarms(s, []); }
   return n;
 }
 
@@ -2876,11 +3304,11 @@ function dashboard(state, now = Date.now()) {
                by: p.by || null, why: p.entryM != null ? whyOf(k, p) : null, lateConfirm: p.note === "confirmed late" || p.note === "adopted",
                side: dirWord(p.dir), symbol: k, shares: p.qty, entryFill: r2(p.entryPx), entryDecision: r2(ref), since: p.entryM != null ? hhmm(p.entryM) : null, lastPrice: r2(last), budgetPct: eq ? Math.round(p.qty * p.entryPx / (CFG.NOTIONAL_PCT * eq) * 100) : null,
                openBp: last > 0 && ref > 0 ? r2(p.dir * (last / ref - 1) * 1e4) : null, openUsd: last > 0 && p.entryPx > 0 ? r2(p.dir * (last - p.entryPx) * p.qty) : null,
-               setup: p.setup || null, bestBp: p.best != null ? r2(p.best) : null, worstBp: p.worst != null ? r2(p.worst) : null, adds: p.adds || 0 }; });
+               setup: p.setup || null, bestBp: p.best != null ? r2(p.best) : null, worstBp: p.worst != null ? r2(p.worst) : null, adds: p.adds || 0, riskUsd: p.risk != null ? p.risk : null }; });
     let risk = null; try { const rk = riskView(s, s.lastPx || {}); risk = rk ? { spy1pctUsd: rk.if_spy_moves_1pct_usd, spyEquivalentUsd: rk.net_spy_equivalent_usd, grossSharesUsd: rk.gross_shares_usd, optionsLikeShares: rk.options && rk.options.act_like_shares != null ? rk.options.act_like_shares : null, decayUsdPerDay: rk.options && rk.options.time_decay_usd_per_day != null ? rk.options.time_decay_usd_per_day : null } : null; } catch (_) { risk = null; }
     day = { day: s.day, isToday: s.day === today, mode: s.mode, skip: s.skip || null, halt: s.halt || null, thrift: !!s.thrift, fallback: !!s.decideAlt, planFromFallback: !!s.planAlt, closed: !!s.closed, final: !!s.final,
       positions, position: positions[0] || null, budgetUsedPct: eq ? Math.min(100, Math.round(Object.values(peekBook(s)).reduce((a, p) => a + p.qty * p.entryPx, 0) / (CFG.NOTIONAL_PCT * eq) * 100)) : null,
-      triggers: (s.trig || []).map(t => ({ watch: t.watch, when: t.when, price: t.price, action: t.action, trade: t.trade, pct: t.action === "flat" ? null : t.pct, watchLast: s.lastPx && s.lastPx[t.watch] > 0 ? r2(s.lastPx[t.watch]) : null, setAt: t.setM != null ? hhmm(t.setM) : null })), triggersFired: s.trigFired || 0, exitsFired: s.exitsFired || 0,
+      triggers: (s.trig || []).map(t => ({ resting: t.oid ? t.okind : null, shares: t.oid ? t.qty : null, watch: t.watch, when: t.when, price: t.price, action: t.action, trade: t.trade, pct: t.action === "flat" ? null : t.pct, watchLast: s.lastPx && s.lastPx[t.watch] > 0 ? r2(s.lastPx[t.watch]) : null, setAt: t.setM != null ? hhmm(t.setM) : null })), triggersFired: s.trigFired || 0, exitsFired: s.exitsFired || 0,
       optionTriggers: (s.otrig || []).map(o => ({ watch: o.watch, when: o.when, price: o.price, structure: o.structure.replace(/_/g, " "), underlying: o.und, expiry: o.expiry, width: o.width, watchLast: s.lastPx && s.lastPx[o.watch] > 0 ? r2(s.lastPx[o.watch]) : null })),
       namedNotTaken: namedNotTaken(s, s.lastPx || {}, nowMin != null ? nowMin : 960) || [],
       book: (() => { const ps = Object.entries(peekBook(s)), val = ([k, p]) => p.qty * ((s.lastPx && s.lastPx[k] > 0 ? s.lastPx[k] : p.entryPx)), sumIf = (d) => r2(ps.filter(([, p]) => p.dir === d).reduce((a, e) => a + val(e), 0));
@@ -2892,13 +3320,17 @@ function dashboard(state, now = Date.now()) {
         closeAbove: p.xa || null, closeBelow: p.xb || null, untilET: p.until != null ? hhmm(p.until) : null, minutesLeft: p.until != null && nowMin != null ? Math.max(0, Math.round(p.until - nowMin)) : null,
         bestUsd: p.bestUsd != null ? p.bestUsd : null, worstUsd: p.worstUsd != null ? p.worstUsd : null, underlyingLast: s.lastPx && s.lastPx[p.und] > 0 ? r2(s.lastPx[p.und]) : null })),
       alarm: s.wake ? { symbol: s.wake.sym || CFG.TICKER, above: s.wake.above || null, below: s.wake.below || null } : null,
+      alarms: alarmsOf(s).map(a => ({ symbol: a.sym || CFG.TICKER, above: a.above || null, below: a.below || null, last: s.lastPx && s.lastPx[a.sym || CFG.TICKER] > 0 ? r2(s.lastPx[a.sym || CFG.TICKER]) : null })),
+      // 12/15: risk per trade and the day's loss limit; today's stocks in play; closer looks
+      riskUnitUsd: riskUnit(s), lossLimitUsd: dayLossLimit(s), resultUsd: riskUnit(s) ? dayResultUsd(s, s.lastPx) : null, lossStop: s.lossStop ? { at: hhmm(s.lossStop.m), usd: s.lossStop.usd } : null,
+      restingUsd: r2(restOf(s).reduce((a, t) => a + t.qty * t.price, 0)), play: (s.play || []).map(x => ({ symbol: x.sym, openingRelVolume: x.rvol, gapPct: x.gap, canShort: !!x.etb, last: s.lastPx && s.lastPx[x.sym] > 0 ? r2(s.lastPx[x.sym]) : null })), looks: s.looks || 0,
       risk, history: (s.hist || []).map(x => ({ at: hhmm(x.m), by: x.who, question: x.q, cases: x.n, meanPct: x.mean, filledPct: x.filled, everyDayPct: x.base, stdErrors: x.se, notAnswered: x.err || null })),
       passed: (s.passed || []).length, cacheOff: s.cacheOff || null,
       lastDecisionAt: s.lastCallAt || null, dayType: s.dayType || null, playbook: s.playbook || "", lesson: s.lesson || null, pace: { closed: posTrades(s).length, expected: CFG.TRADES_PER_DAY },
       sharePnl: sum(s.trades || [], t => t.pnl), shareBp: sum(posTrades(s).filter(t => t.refBp != null), t => t.refBp), sharePieces: (s.trades || []).length, optionsPricing: pricingShown(s), optionPnl: sum(s.optTrades || [], t => t.pnl),
       orders: s.changes || 0, wakes: s.wakes || 0, optionEntries: s.optChanges || 0, calls: s.calls || 0, usd: +(+s.usd || 0).toFixed(2), allow: s.allow != null ? +(+s.allow).toFixed(2) : null,
       byModel: Object.entries(s.byModel || {}).map(([model, v]) => ({ model, calls: v.calls, usd: +(+v.usd).toFixed(2) })),
-      trades: (s.trades || []).map(t => ({ symbol: t.sym || CFG.TICKER, side: dirWord(t.dir), shares: t.qty, in: hhmm(t.entryM), out: hhmm(t.exitM), entryFill: r2(t.entryPx), exitFill: r2(t.exitPx), pnl: t.pnl, bp: t.refBp, reason: t.reason || "", est: !!t.est,
+      trades: (s.trades || []).map(t => ({ riskUsd: t.risk != null ? t.risk : null, symbol: t.sym || CFG.TICKER, side: dirWord(t.dir), shares: t.qty, in: hhmm(t.entryM), out: hhmm(t.exitM), entryFill: r2(t.entryPx), exitFill: r2(t.exitPx), pnl: t.pnl, bp: t.refBp, reason: t.reason || "", est: !!t.est,
                                              setup: t.setup || null, confidence: t.conf || null, ended: exitKind(t.reason), stopMoves: t.stopMoves || 0, trim: !!t.part, bestBp: t.best != null ? r2(t.best) : null, worstBp: t.worst != null ? r2(t.worst) : null, after30Bp: t.fb && t.fb.a30 != null ? t.fb.a30 : null })),
       // premIn / premOut are per share, signed: + what a position cost, - a credit it brought in (a record from before 12/11 pm is one long option: always +)
       optionTrades: (s.optTrades || []).map(t => ({ bestUsd: t.best != null ? t.best : null, worstUsd: t.worst != null ? t.worst : null, id: t.id != null ? t.id : null, underlying: t.und, type: t.type, legs: typeof t.strike === "string" && /[CP]/.test(t.strike) ? t.strike : (t.strike != null ? `$${t.strike}` : ""), expiry: t.exp, by: t.by || null,
@@ -2906,13 +3338,13 @@ function dashboard(state, now = Date.now()) {
         pnl: t.pnl, pct: t.pct, underlyingBp: t.dirBp, reason: t.reason || "", shadow: !!t.shadow, est: !!t.est })),
       decisions: (s.log || []).slice(-80),
       // 12/15: the same decisions as rows (who, what, why), so the tab does not have to take the sentences apart
-      steps: (s.decs || []).slice(-120).map(r => ({ at: hhmm(r.m), who: r.who || "", act: clip(r.act || "", 300), why: clip(r.why || "", 320), woke: r.woke || null, trig: r.trig || null, wake: r.wake || null, err: r.err || null })) };
+      steps: (s.decs || []).slice(-120).map(r => ({ at: hhmm(r.m), who: r.who || "", act: clip(r.act || "", 300), why: clip(r.why || "", 320), woke: r.woke || null, trig: r.trig || null, wake: r.wake || null, err: r.err || null, look: r.look || null })) };
   }
   const days = (mem.days || []).slice(-60).map(d => ({ day: d.day, mode: d.mode, trades: d.trades || 0, pnl: +d.pnl || 0, bp: d.refBp == null ? null : d.refBp, optionTrades: d.optTrades || 0, optionPnl: +d.optPnl || 0, orders: d.orders || 0, wakes: d.wakes || 0, calls: d.calls || 0, usd: +(+d.usd || 0).toFixed(2), halt: d.halt || null, thrift: !!d.thrift }));
   const open = unfiled;                                                                  // today is not in the day list until it is finalised
   return {
     enabled: CFG.ENABLED, mode: CFG.MODE, asOf: now, today,
-    trades: { funds: CFG.UNIVERSE, stocks: STOCKS(), stocksClosedToday: stockBlocks(state, today), fundNotes: CFG.FUND_NOTE, sharePct: CFG.NOTIONAL_PCT, optionsOn: CFG.OPT_ENABLED ? CFG.OPT_ON : [], optionPositions: CFG.OPT_MAX_POS, optionMaxLossUsd: CFG.OPT_MAX_LOSS_USD, ordersPerDay: CFG.MAX_CHANGES > 0 ? CFG.MAX_CHANGES : null, maxTriggers: CFG.MAX_TRIGGERS, optionEntriesPerDay: CFG.OPT_MAX_ENTRIES > 0 ? CFG.OPT_MAX_ENTRIES : null, wakesPerDay: CFG.MAX_WAKES },
+    trades: { funds: CFG.UNIVERSE, stocks: STOCKS(), stocksClosedToday: stockBlocks(state, today), fundNotes: CFG.FUND_NOTE, sharePct: CFG.NOTIONAL_PCT, optionsOn: CFG.OPT_ENABLED ? CFG.OPT_ON : [], optionPositions: CFG.OPT_MAX_POS, optionMaxLossUsd: s ? optMaxLoss(s) : CFG.OPT_MAX_LOSS_USD, riskPct: CFG.RISK_SIZING ? CFG.RISK_PCT : null, dayLossUnits: CFG.RISK_SIZING ? CFG.DAY_LOSS_R : null, positionMaxPct: CFG.RISK_SIZING ? CFG.POS_MAX_PCT : null, maxAlarms: CFG.MAX_ALARMS, looksPerDay: CFG.LOOK_ENABLED ? CFG.LOOK_MAX_PER_DAY : 0, playMax: CFG.PLAY_ENABLED ? CFG.PLAY_MAX : 0, ordersPerDay: CFG.MAX_CHANGES > 0 ? CFG.MAX_CHANGES : null, maxTriggers: CFG.MAX_TRIGGERS, optionEntriesPerDay: CFG.OPT_MAX_ENTRIES > 0 ? CFG.OPT_MAX_ENTRIES : null, wakesPerDay: CFG.MAX_WAKES },
     models: { decide: CFG.MODEL, effort: CFG.EFFORT, plan: CFG.PLAN_MODEL, fallback: CFG.FALLBACK_MODEL, fast: CFG.FAST_ENABLED ? CFG.FAST_MODEL : null },
     day,
     record: { shareTrades: sc.n, judgedAt: CFG.REVIEW_TRADES, meanBp: r2(sc.meanBp), netMeanBp: r2(sc.netMeanBp), costBp: 2 * CFG.COST_BP, winRate: sc.win == null ? null : +(+sc.win).toFixed(3), twinPct: sc.n ? +(+sc.twinPct).toFixed(3) : null, passPct: CFG.PASS_PCTL, verdict: sc.verdict,
@@ -2945,11 +3377,11 @@ function eodCSV(s) {
   if (!s || !s.trades || !s.trades.length) return "";
   return csv(["day", "mode", "model", "side", "shares", "entryET", "exitET", "entryFill", "exitFill", "entryBar", "exitBar", "pnl", "fillBp", "barBp", "reason", "estimated", "symbol", "openedBy", "minutesHeld", "entryCostBp", "exitCostBp",
        "positionId", "piece", "setup", "timesAddedTo", "bestPointBp", "worstPointBp", "minutesToBest", "after15minBp", "after30minBp", "afterToCloseBp",
-       "confidencePct", "howItEnded", "stopAtEntry", "stopAtExit", "targetAtExit", "stopMoves", "stopTightened", "timeLimitET", ...REPLAY_KEYS().map(k => k === "hold" ? "replayHeldToEndBp" : `replayTrail${k.slice(1)}${k[0] === "a" ? "AddedBp" : "InsteadBp"}`)],
+       "confidencePct", "howItEnded", "stopAtEntry", "stopAtExit", "targetAtExit", "stopMoves", "stopTightened", "timeLimitET", ...REPLAY_KEYS().map(k => k === "hold" ? "replayHeldToEndBp" : `replayTrail${k.slice(1)}${k[0] === "a" ? "AddedBp" : "InsteadBp"}`), "riskUsd", "resultInRiskUnits"],
     s.trades.map(t => [s.day, s.mode, s.model, dirWord(t.dir), t.qty, hhmm(t.entryM), hhmm(t.exitM), t.entryPx, t.exitPx, t.entryRef, t.exitRef, t.pnl, t.retBp, t.refBp, t.reason || "", t.est ? 1 : 0, t.sym || CFG.TICKER,
                        t.by || "", t.entryM != null && t.exitM != null ? Math.round(t.exitM - t.entryM) : "", slipIn(t), slipOut(t),
                        t.pid, t.part ? "trim" : "final", t.setup || "", t.adds || 0, t.best, t.worst, t.fb ? t.fb.bestMin : null, t.fb ? t.fb.a15 : null, t.fb ? t.fb.a30 : null, t.fb ? t.fb.aC : null,
-                       t.conf != null ? t.conf : "", exitKind(t.reason), t.stop0 != null ? t.stop0 : "", t.stopAt != null ? t.stopAt : "", t.targetAt != null ? t.targetAt : "", t.stopMoves || 0, t.stopTightened || 0, t.until != null ? hhmm(t.until) : "", ...REPLAY_KEYS().map(k => (t.rx && t.rx[k] != null ? t.rx[k] : ""))]));
+                       t.conf != null ? t.conf : "", exitKind(t.reason), t.stop0 != null ? t.stop0 : "", t.stopAt != null ? t.stopAt : "", t.targetAt != null ? t.targetAt : "", t.stopMoves || 0, t.stopTightened || 0, t.until != null ? hhmm(t.until) : "", ...REPLAY_KEYS().map(k => (t.rx && t.rx[k] != null ? t.rx[k] : "")), t.risk != null ? t.risk : "", t.risk > 0 && t.pnl != null ? r2(t.pnl / t.risk) : ""]));
 }
 // one row per trade it named and did not take, with what it would have made (bp in that trade's direction)
 function eodPassedCSV(s) {
@@ -2969,8 +3401,8 @@ function eodOptionsCSV(s) {
 function eodDecisionsCSV(s) {
   if (!s || !(s.decs || []).length) return "";
   const cols = PX_COLS();
-  return csv(["day", "timeET", "who", "model", "action", "reason", "positionsBefore", "optionsBefore", "budgetUsedPctBefore", "openUsdBefore", "triggerOrdersSet", "alarmSet", "newGuidance", ...cols, "tokensIn", "tokensOut", "costUsd", "answerMs", "problem", "wokenBy", "headlinesFirstShown", "optionsPricingSent"],
-    s.decs.map(r => [s.day, hhmm(r.m), r.who, r.model || "", r.act || "", r.why || "", r.pos || "", r.opt || "", r.used, r.open, r.trig || "", r.wake || "", r.guid || "", ...cols.map(k => (r.px || {})[k]), r.tin, r.tout, r.usd, r.ms, r.err || "", r.woke || "", r.nn || 0, r.opx || ""]));
+  return csv(["day", "timeET", "who", "model", "action", "reason", "positionsBefore", "optionsBefore", "budgetUsedPctBefore", "openUsdBefore", "triggerOrdersSet", "alarmSet", "newGuidance", ...cols, "tokensIn", "tokensOut", "costUsd", "answerMs", "problem", "wokenBy", "headlinesFirstShown", "optionsPricingSent", "lookedCloserAt"],
+    s.decs.map(r => [s.day, hhmm(r.m), r.who, r.model || "", r.act || "", r.why || "", r.pos || "", r.opt || "", r.used, r.open, r.trig || "", r.wake || "", r.guid || "", ...cols.map(k => (r.px || {})[k]), r.tin, r.tout, r.usd, r.ms, r.err || "", r.woke || "", r.nn || 0, r.opx || "", r.look || ""]));
 }
 // one row per headline the models were shown, the first time it was shown. For a single-stock headline: the stock's price then
 // and at the last decision of the day, so the question "do these headlines carry anything" can be put to the data later.
@@ -2991,8 +3423,10 @@ function eodDay(s, mem) {
   const acted = (rs) => rs.filter(r => !r.err && r.act && r.act !== "hold").length;   // opened or closed shares or an option
   return {
     day: s.day, mode: s.mode, build: s.rev, written: "by APEX at the end-of-day email; times are ET; share results in bp are at decision prices unless they say fill",
-    status: { not_run: s.skip || null, stopped: s.halt || null, cheaper_model_part_of_day: !!s.thrift, decision_model_refused: !!s.decideAlt, fast_model_off: s.fastOff || null, positions_closed: !!s.closed, record_filed: !!s.final },
-    setup: { funds: CFG.UNIVERSE, stocks: STOCKS(), share_budget_pct_of_equity: CFG.NOTIONAL_PCT * 100, equity_used_for_sizing: s.eq || null, options_on: CFG.OPT_ENABLED ? CFG.OPT_ON : [], option_positions_at_once: CFG.OPT_MAX_POS, option_max_loss_usd: CFG.OPT_MAX_LOSS_USD,
+    status: { loss_limit_reached: s.lossStop ? { at: hhmm(s.lossStop.m), result_usd: s.lossStop.usd, limit_usd: -s.lossStop.limit } : null, not_run: s.skip || null, stopped: s.halt || null, cheaper_model_part_of_day: !!s.thrift, decision_model_refused: !!s.decideAlt, fast_model_off: s.fastOff || null, positions_closed: !!s.closed, record_filed: !!s.final },
+    setup: { funds: CFG.UNIVERSE, stocks: STOCKS(), stocks_in_play_today: (s.play || []).map(x => ({ symbol: x.sym, opening_rel_volume: x.rvol, gap_pct: x.gap, can_be_shorted: !!x.etb })), share_budget_pct_of_equity: CFG.NOTIONAL_PCT * 100, equity_used_for_sizing: s.eq || null,
+             risk_per_share_trade_usd: riskUnit(s), day_loss_limit_usd: dayLossLimit(s) ? -dayLossLimit(s) : null, one_position_at_most_pct_of_budget: CFG.RISK_SIZING ? CFG.POS_MAX_PCT : null, alarms_at_once: CFG.MAX_ALARMS, entry_orders_rest_at_the_broker: !!(CFG.REST_ORDERS && CFG.RISK_SIZING),
+             options_on: CFG.OPT_ENABLED ? CFG.OPT_ON : [], option_positions_at_once: CFG.OPT_MAX_POS, option_max_loss_usd: optMaxLoss(s),
              decision_model: CFG.MODEL, decision_effort: CFG.EFFORT, fast_model: CFG.FAST_ENABLED ? CFG.FAST_MODEL : null, plan_and_review_model: CFG.PLAN_MODEL, trades_expected_a_day: CFG.TRADES_PER_DAY, month_usd_cap: CFG.MONTH_USD_CAP },
     plan: { day_type_called: s.dayType || null, playbook: s.playbook || "", written: !!s.playbook },
     option_plumbing_test: (mem && mem.optTest && CFG.OPT_TEST && mem.optTest[CFG.OPT_TEST]) || null,
@@ -3000,13 +3434,13 @@ function eodDay(s, mem) {
     how_the_day_went: s.went || null,
     counts: { strong_decisions: strong.length, of_which_early_wakes: strong.filter(r => /alarm/.test(r.who)).length, strong_decisions_that_acted: acted(strong), strong_decisions_that_set_trigger_orders: strong.filter(r => r.trig).length, no_answer: strong.filter(r => r.act === "no decision").length, missed_bars: strong.filter(r => r.act === "missed").length,
               fast_model_calls: s.fastCalls || 0, fast_model_actions: s.fastActs || 0, fast_model_no_answer: s.fastFails || 0, attached_exits_fired: s.exitsFired || 0, trigger_orders_fired: s.trigFired || 0, early_wakes: s.wakes || 0, of_which_on_a_headline: s.newsWakes || 0,
-              headlines_shown: (s.news || []).length, of_which_about_a_stock: (s.news || []).filter(x => x.k).length, headlines_file_complete: (s.news || []).length < CFG.NEWS_LOG_MAX, share_orders_filled: s.changes || 0, option_entries: s.optChanges || 0,
+              headlines_shown: (s.news || []).length, of_which_about_a_stock: (s.news || []).filter(x => x.k).length, headlines_file_complete: (s.news || []).length < CFG.NEWS_LOG_MAX, closer_looks: s.looks || 0, entries_by_resting_order: (s.trades || []).filter(t => t.by === "resting order" && !t.part).length, share_orders_filled: s.changes || 0, option_entries: s.optChanges || 0,
               rows_in_decisions_file: decs.length, decisions_file_complete: decs.length < 600 && (s.log || []).length < 220 },
     spend: { usd: +(+s.usd || 0).toFixed(4), day_share_usd: s.allow != null ? +(+s.allow).toFixed(2) : null, calls: s.calls || 0, tokens_in: s.tokIn || 0, tokens_out: s.tokOut || 0,
              by_model: Object.entries(s.byModel || {}).map(([model, v]) => ({ model, calls: v.calls, usd: +(+v.usd).toFixed(4), tokens_in: v.tin != null ? v.tin : null, of_which_read_from_cache: v.read || 0, tokens_out: v.tout != null ? v.tout : null })), prompt_cache: s.cacheOff || (_cacheOff ? "off" : "on"), strict_tools: s.strictOff || (_strictOff ? "off" : "on"), fixed_block_versions_today: s.fixN || 0, fixed_block: (s.fixN || 0) > CFG.FIXED_MAX_VERSIONS ? "sent plainly: its text changed too often" : "cached",
              answer_seconds_strong: ms.length ? { median: +(ms[Math.floor(ms.length / 2)] / 1000).toFixed(1), slowest: +(ms[ms.length - 1] / 1000).toFixed(1) } : null,
              month_usd: +((mem.month || {}).usd || 0).toFixed(2), month_calls: (mem.month || {}).calls || 0 },
-    results: { share_trades: sum.trades, share_usd: sum.pnl, share_bp_at_decision_prices: sum.refBp, share_bp_at_fills: r2(posTrades(s).reduce((a, t) => a + (t.retBp || 0), 0)), fills_against_decision_prices: fillCost(s),
+    results: { day_result_usd: riskUnit(s) ? dayResultUsd(s, s.lastPx) : null, in_risk_units: riskTable(todayTrades(s)), share_trades: sum.trades, share_usd: sum.pnl, share_bp_at_decision_prices: sum.refBp, share_bp_at_fills: r2(posTrades(s).reduce((a, t) => a + (t.retBp || 0), 0)), fills_against_decision_prices: fillCost(s),
                share_trade_pieces: (s.trades || []).length, option_trades: sum.optTrades, option_usd: sum.optPnl, today_by_kind_of_trade: breakdown(todayTrades(s), s.passed),
                still_open: { shares: Object.entries(peekBook(s)).map(([k, p]) => `${dirWord(p.dir)} ${p.qty} ${k}`), options: (s.obook || []).map(p => `#${p.id} ${p.und} ${p.kind} [${legsText(p.legs)}]`) } },
     record: { share_trades: sc.n, judged_at: CFG.REVIEW_TRADES, mean_bp: r2(sc.meanBp), mean_bp_after_assumed_cost: r2(sc.netMeanBp), win_rate: sc.win == null ? null : +sc.win.toFixed(3), ahead_of_share_of_coin_flip_twins: +sc.twinPct.toFixed(3), needs: CFG.PASS_PCTL, verdict: sc.verdict,
@@ -3039,13 +3473,15 @@ function eodSection(s, mem) {
   if (s.skip) return h + `<div style="${f};font-size:12px">Not run today: ${esc(s.skip)}.</div>`;
   const sum = summarize(s);
   const models = Object.entries(s.byModel || {}).map(([k, v]) => `${esc(k)} ${v.calls} calls $${(+v.usd).toFixed(2)}`).join(", ") || esc(s.model);
-  h += `<div style="${f};font-size:12px;margin-bottom:4px">Today: ${sum.trades} share trade(s), <b>${money(sum.pnl)}</b>, ${bp(sum.refBp)} at decision prices; ${sum.optTrades} option trade(s), <b>${money(sum.optPnl)}</b>; ${sum.orders} share order(s)${CFG.MAX_CHANGES > 0 ? " of " + CFG.MAX_CHANGES : ""}; ${sum.fastActs} action(s) by the fast model; ${sum.triggers} trigger order(s) fired; ${sum.wakes} early wake(s); ${sum.calls} model calls, about $${sum.usd.toFixed(2)} (${models})${s.thrift ? ". Budget share used: later decisions ran on the cheaper model" : ""}${s.halt ? `. <b>Stopped:</b> ${esc(s.halt)}` : ""}.</div>`;
+  h += `<div style="${f};font-size:12px;margin-bottom:4px">Today: ${sum.trades} share trade(s), <b>${money(sum.pnl)}</b>, ${bp(sum.refBp)} at decision prices; ${sum.optTrades} option trade(s), <b>${money(sum.optPnl)}</b>; ${sum.orders} share order(s)${CFG.MAX_CHANGES > 0 ? " of " + CFG.MAX_CHANGES : ""}; ${CFG.FAST_ENABLED ? `${sum.fastActs} action(s) by the fast model; ` : ""}${sum.triggers} trigger order(s) fired; ${sum.wakes} early wake(s); ${sum.calls} model calls, about $${sum.usd.toFixed(2)} (${models})${s.thrift ? ". Budget share used: later decisions ran on the cheaper model" : ""}${s.halt ? `. <b>Stopped:</b> ${esc(s.halt)}` : ""}.</div>`;
+  if (riskUnit(s)) { const rt = riskTable(todayTrades(s));
+    h += `<div style="${f};font-size:12px;margin-bottom:4px">Sized from the stop: $${riskUnit(s)} at risk a share trade (${+(CFG.RISK_PCT * 100).toFixed(2)}% of the account), day's loss limit −$${dayLossLimit(s)}${s.lossStop ? `, <b>reached at ${hhmm(s.lossStop.m)}</b> (${money(s.lossStop.usd)}): nothing new was opened after that` : ", not reached"}${rt ? `. Today in risk units: ${rt.total_in_risk_units >= 0 ? "+" : "−"}${Math.abs(rt.total_in_risk_units).toFixed(2)} over ${rt.trades_sized_from_their_stop} trade(s), worst ${rt.worst_trade_in_risk_units}` : ""}.${(s.play || []).length ? ` Stocks in play offered to it: ${s.play.map(x => esc(x.sym)).join(", ")}.` : ""}</div>`; }
   { const decs = s.decs || [], strong = decs.filter(r => /strong model/.test(r.who || "")), fc = fillCost(s), b = (v) => (v == null ? "—" : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)} bp`);
     { const ef = exitFeedback(todayTrades(s)), ps = passedStats(s.passed), st = Object.keys(stopsOf(mem)), b = (v) => (v == null ? "—" : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)} bp`);
       if (ef) h += `<div style="${f};font-size:12px;margin-bottom:4px">Its exits today (${ef.trades_measured} trade(s) measured on 1-minute bars): mean best point ${b(ef.mean_best_point_bp)}, mean worst point ${b(ef.mean_worst_point_bp)}, mean result ${b(ef.mean_result_bp)}${ef.share_of_best_point_kept != null ? ` (${Math.round(ef.share_of_best_point_kept * 100)}% of the best point kept)` : ""}${ef.after_exit_30min_mean_bp != null ? `; 30 minutes after its exits the price had gone ${b(ef.after_exit_30min_mean_bp)} further its way (+ = it left early)` : ""}.</div>`;
       if (ps) h += `<div style="${f};font-size:12px;margin-bottom:4px">Trades it named and passed on: ${ps.passed_and_measured}; 30 minutes on they would have made ${b(ps.mean_30min_bp)} on average (${Math.round(ps.would_have_won * 100)}% would have won).</div>`;
       if (st.length) h += `<div style="${f};font-size:12px;margin-bottom:4px">Setups it has stopped (weekly review): ${st.map(esc).join(", ")}.</div>`; }
-    if (decs.length) h += `<div style="${f};font-size:12px;margin-bottom:4px">Decisions recorded: ${strong.length} by the strong model (${strong.filter(r => r.act === "no decision").length} with no answer, ${strong.filter(r => r.act === "missed").length} missed), ${s.fastActs || 0} action(s) in ${s.fastCalls || 0} fast-model calls.${fc.trades ? ` Its fills cost ${b(fc.round_trip_bp)} a round trip against the prices it decided at (in ${b(fc.entry_bp)}, out ${b(fc.exit_bp)}; + is worse).` : ""}</div>`;
+    if (decs.length) h += `<div style="${f};font-size:12px;margin-bottom:4px">Decisions recorded: ${strong.length} by the strong model (${strong.filter(r => r.act === "no decision").length} with no answer, ${strong.filter(r => r.act === "missed").length} missed)${CFG.FAST_ENABLED ? `, ${s.fastActs || 0} action(s) in ${s.fastCalls || 0} fast-model calls` : ""}${s.looks ? `, ${s.looks} closer look(s)` : ""}.${fc.trades ? ` Its fills cost ${b(fc.round_trip_bp)} a round trip against the prices it decided at (in ${b(fc.entry_bp)}, out ${b(fc.exit_bp)}; + is worse).` : ""}</div>`;
     if ((s.news || []).length) h += `<div style="${f};font-size:12px;margin-bottom:4px">Headlines shown to it: ${s.news.length} (${s.news.filter(x => x.k).length} about a single stock, ${s.news.filter(x => x.held).length} on a stock it held at the time); ${s.newsWakes || 0} early call(s) on a new headline.</div>`;
     if (s.dayType) h += `<div style="${f};font-size:12px;margin-bottom:4px">Day type it called: <b>${esc(String(s.dayType).replace(/_/g, " "))}</b>${s.went && s.went[CFG.TICKER] ? `. ${CFG.TICKER} went ${esc(s.went[CFG.TICKER].open_to_close_pct)}% open to close, range ${esc(s.went[CFG.TICKER].day_range_pct)}%${s.went[CFG.TICKER].range_vs_20d_average != null ? ` (${esc(s.went[CFG.TICKER].range_vs_20d_average)}× its 20-day average)` : ""}, closed ${esc(s.went[CFG.TICKER].closed_in_range || "—")}` : ""}.</div>`; }
   if (s.playbook) h += `<div style="${f};font-size:12px;margin:4px 0;color:#333"><b>Its plan for the day:</b> ${esc(s.playbook)}</div>`;
@@ -3066,6 +3502,6 @@ function eodSection(s, mem) {
   return h;
 }
 
-module.exports = { replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
+module.exports = { unknownSyms, playList, playView, chartOf, cleanLook, callDecide, sizeFromStop, riskUnit, dayLossLimit, optMaxLoss, dayResultUsd, lossCheck, riskTable, restKind, placeRest, dropRests, restCheck, restOf, isRestOrder, cleanAlarms, alarmsOf, setAlarms, NAMES, replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
   buildDay, barAt, buildPacket, modelRequest, parseDecision, hardError, plan, etParts, freshDay, memOf, summarize,
-  _setIO: (x) => { _io = x; }, _setBlocks: (x) => { _blk = x || {}; }, _setOptIO: (x) => { _optIO = x; }, _reset: () => { _busy = false; _blk = {}; _news = { day: "", at: 0, seeded: false, map: new Map() }; _vol = { day: "", at: 0, prof: null }; _cacheOff = false; _cacheTried = false; _strictOff = false; _strictTried = false; _oview = {}; _hist = { day: "", bars: {} }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };
+  _setIO: (x) => { _io = x; }, _setBlocks: (x) => { _blk = x || {}; }, _setOptIO: (x) => { _optIO = x; }, _reset: () => { _busy = false; _blk = {}; _play = []; _swept = false; _news = { day: "", at: 0, seeded: false, map: new Map() }; _vol = { day: "", at: 0, prof: null }; _cacheOff = false; _cacheTried = false; _strictOff = false; _strictTried = false; _oview = {}; _hist = { day: "", bars: {} }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };
