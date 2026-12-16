@@ -4,7 +4,7 @@
 const H = require("./helpers"); H.quiet();
 // The fixture below is a day of the build before 12/15 (10% budget, sizes as a share of it, a fast model). Those switches still
 // exist, so the view is checked on them; the last section checks the page with the route of the build as deployed.
-Object.assign(require(H.R("constants.js")), { AGENT_SLEEVE_FAST: true, AGENT_SLEEVE_RISK_SIZING: false, AGENT_SLEEVE_NOTIONAL_PCT: 0.10, AGENT_SLEEVE_PLAY: false, AGENT_SLEEVE_LOOK: false, AGENT_SLEEVE_REST_ORDERS: false,
+Object.assign(require(H.R("constants.js")), { AGENT_SLEEVE_RUN: false, AGENT_SLEEVE_FAST: true, AGENT_SLEEVE_RISK_SIZING: false, AGENT_SLEEVE_NOTIONAL_PCT: 0.10, AGENT_SLEEVE_PLAY: false, AGENT_SLEEVE_LOOK: false, AGENT_SLEEVE_REST_ORDERS: false,
   AGENT_SLEEVE_FIRST_MIN: 580, AGENT_SLEEVE_PLAN_FROM: 576, AGENT_SLEEVE_EVENTS: false, AGENT_SLEEVE_INTRA: false,   // and: the plan at 9:36, the first decision at 9:40, no event clock
   AGENT_SLEEVE_QUOTES: false, AGENT_SLEEVE_SCALE: false, AGENT_SLEEVE_REACH: false });   // no quote or borrow check, no scale-out, no same-day expiries, overnight holds or pre-market orders
 const A = require(H.R("agentSleeve.js"));
@@ -245,7 +245,21 @@ for (const [name, payload, want] of [["no session yet", d0, /No session yet toda
     H.ok(/Looked closer at AAPL, XLK first/.test(lN) && /resting order/.test(lN) && /loss limit/.test(lN) && !/The fast model was called/.test(lN) && !/undefined|NaN|\[object|>null<|\$null/.test(allN), "deployed build, the log: a decision says what it looked at first; a resting order's fill and the loss limit are marked; nothing renders as undefined", (allN.match(/.{30}(undefined|NaN|\[object|>null<).{30}/) || [""])[0]);
     dN.day.lossStop = { at: "9:58", usd: -481.92 }; dN.day.resultUsd = -481.92;
     const RL = run(dN); RL.f.renderAgent(JSON.parse(JSON.stringify(dN)));
-    H.ok(/Today's loss limit was reached at 9:58 \( ?−\$481\.92\): nothing new is opened today\. What is open keeps its stops and targets\./.test(TX(RL.els["ag-head"].innerHTML)) && /\(100% used\)/.test(TX(RL.els["ag-today"].innerHTML)), "deployed build: the loss limit, once reached, is the first thing on the tab", TX(RL.els["ag-head"].innerHTML).slice(0, 300)); }
+    H.ok(/Today's loss limit was reached at 9:58 \( ?−\$481\.92\): nothing new is opened today\. What is open keeps its stops and targets\./.test(TX(RL.els["ag-head"].innerHTML)) && /\(100% used\)/.test(TX(RL.els["ag-today"].innerHTML)), "deployed build: the loss limit, once reached, is the first thing on the tab", TX(RL.els["ag-head"].innerHTML).slice(0, 300));
+    // 12/16: no daily loss limit (the build as deployed): the unit is still shown, the limit is said to be off, nothing reads "null" or "0 of those units"
+    const dO = JSON.parse(JSON.stringify(dN)); dO.day.lossStop = null; dO.day.lossLimitUsd = null; dO.day.resultUsd = -96; dO.trades.dayLossUnits = 0;
+    const RO = run(dO); RO.f.renderAgent(JSON.parse(JSON.stringify(dO)));
+    const hO = TX(RO.els["ag-head"].innerHTML), tO = TX(RO.els["ag-today"].innerHTML);
+    H.ok(/At risk per trade \$80\. No daily loss limit\./.test(tO) && /at most 50% of the budget\. There is no daily loss limit\./.test(hO) && !/Once the day is down/.test(hO) && !/% used/.test(tO) && !/undefined|NaN|null/.test(hO + tO),
+      "deployed build, no daily loss limit: the tab shows the risk per trade and says there is no limit", tO.slice(0, 300) + " | " + hO.slice(0, 700));
+    // 12/16: how far a move had run when a position was opened, and its own entry record
+    const dE = JSON.parse(JSON.stringify(dO)); dE.day.positions[0].run = { bp: 120, r: 0.6, ext: 1, ago: 0 }; dE.day.positions[1].run = { bp: -15, r: null, ext: 0.2, ago: 40 };
+    dE.bySetup = Object.assign({}, dE.bySetup, { your_entries: { positions_measured: 36, entered_after_it_had_already_run_30bp_or_more: { trades: 21, mean_bp: -29.5, win_rate: 0.33 }, entered_before_that: { trades: 15, mean_bp: 11.6, win_rate: 0.6 }, entered_at_the_days_extreme: { trades: 30, mean_bp: -16.6 }, rows_estimated_from_5min_bars: 36 } });
+    const RE = run(dE); RE.f.renderAgent(JSON.parse(JSON.stringify(dE)));
+    const nE = TX(RE.els["ag-now"].innerHTML), allE = Object.values(RE.els).map(e => TX(e.innerHTML)).join("\n");
+    H.ok(/When opened it had already moved \+120 bp its way since the open \(0\.60 of an ordinary day's range\), at the day's (high|low) so far/.test(nE) && /When opened it had already moved −15 bp its way since the open/.test(nE)
+      && /Its own entries over 36 positions: 21 were opened after the symbol had already moved 30 bp or more its way \( ?−29\.5 bp on average\), 15 before that \( ?\+11\.6 bp\)\. 30 of them were opened at the day's high or low so far\. 36 of these are estimates rebuilt from 5-minute bars\./.test(allE) && !/undefined|NaN/.test(allE),
+      "deployed build: a position says how far the move had already run when it was opened; the record says how its late entries did against its early ones", (allE.match(/Its own entries[^.]*\.[^.]*\./) || [nE.slice(0, 400)])[0]); }
   // styles: the tab's own, scoped to it; nothing of the old layout is left in the page
   H.ok(/#tab-agent\{--ag-text:/.test(page) && (page.match(/\/\* ── AGENT TAB \(12\/15 rework\)/g) || []).length === 1 && !/id="ag-tiles"/.test(page) && [...page.matchAll(/\n(#tab-agent[^{\n]*|@media[^{\n]*)\{/g)].length > 40 && !/\n\.ag-[a-z-]+[ {.:]/.test(page), "the tab's styles are one block, every rule scoped to #tab-agent, so no other tab is restyled");
   H.done();

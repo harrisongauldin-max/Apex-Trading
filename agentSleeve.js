@@ -198,7 +198,11 @@ const CFG = {
   // $1,500). POS_MAX_PCT caps one position's share of the budget, so a tight stop cannot take it all; the budget itself went
   // from 10% to 40% of the account so that three positions at the median stop (74 bp) fit. The numbers are mine.
   // AGENT_SLEEVE_RISK_SIZING false restores the share-of-budget sizing.
-  RISK_SIZING: C.AGENT_SLEEVE_RISK_SIZING !== false, RISK_PCT: 0.001, RISK_MIN_PCT: 25, POS_MAX_PCT: 50, DAY_LOSS_R: 4, OPT_MAX_LOSS_R: 4,
+  // 12/16 (Harrison: "we do not need a limit yet"): the day's loss limit is OFF (AGENT_SLEEVE_DAY_LOSS_R = 0). On its first day it
+  // was not reached, but from 11:50 to 13:45 the model opened nothing because it stood about one unit away, and my "under 1%"
+  // was wrong: with stops reached at a full unit (sd 0.82 units a trade on 12/16, not 0.46) a no-edge day touches -4 units on
+  // roughly 6-11% of days. A number above 0 turns it back on at that many units; everything it did is still in the code.
+  RISK_SIZING: C.AGENT_SLEEVE_RISK_SIZING !== false, RISK_PCT: 0.001, RISK_MIN_PCT: 25, POS_MAX_PCT: 50, DAY_LOSS_R: C.AGENT_SLEEVE_DAY_LOSS_R > 0 ? +C.AGENT_SLEEVE_DAY_LOSS_R : 0, OPT_MAX_LOSS_R: 4,
   // Who thinks, and how hard. All three take the same request shape (tool_choice auto + a strict tool + an effort level);
   // checked against Anthropic's migration guides for Sonnet 5.5, Opus 5.5 and Fable 5.2 on 12/11.
   MODEL:          C.AGENT_SLEEVE_MODEL || "claude-opus-5-5",          EFFORT: C.AGENT_SLEEVE_EFFORT || "medium",   MAX_TOKENS: 6000,       TIMEOUT_MS: 60000,
@@ -258,6 +262,16 @@ const CFG = {
   // the levels around the price. One extra round (about the cost of one more decision), at most LOOK_MAX_PER_DAY a day,
   // never on the cheaper model.
   LOOK_ENABLED: C.AGENT_SLEEVE_LOOK !== false, LOOK_MAX_SYMS: 2, LOOK_MAX_PER_DAY: 8, LOOK_BARS_1MIN: 30,
+  // HOW FAR A MOVE HAS RUN (12/16; Harrison: "obviously we need to work on entry logic", then "yes build"). Of its 36 share
+  // positions of 12/14-12/16, the 21 opened after the symbol had already moved 30 bp or more its way averaged -30 bp and the
+  // other 15 made +12 (t -2.7; three days, a split found after the fact); 30 of the 36 were opened at the extreme of the day
+  // so far. Nothing here is a rule. Each symbol's row gains its move from the open as a share of its average day range and the
+  // minutes since its day high and low; each entry records how far the move had run (p.run); the record keeps the split
+  // (`your_entries`, shown from ENTRY_REC_MIN positions); harness test T19 (flowChase.js) asks the same question of ten years
+  // of bars, and its table, once run, is shown with the plan (`follow_or_wait_base_rates`). RULE_MIN_TRADES is the count the
+  // review must be able to name before it writes an entry rule: its lessons were being rewritten from one day at a time.
+  // AGENT_SLEEVE_RUN false = none of it.
+  RUN_ENABLED: C.AGENT_SLEEVE_RUN !== false, RUN_LATE_BP: 30, RUN_EXTREME: 0.9, ENTRY_REC_MIN: 5, RULE_MIN_TRADES: 10,
   // INTRADAY BASE RATES (item 5). The history tool knows daily bars only, and the day type was called "range" on two
   // trend-down days running. In the same extra round as the closer look the model may put up to INTRA_MAX_Q questions to
   // about a year of INTRA_TF-minute bars: on days when a condition held at a time of day, what did this symbol do from
@@ -350,6 +364,8 @@ function defaultIO() {
     model: (body, timeoutMs) => req("https://api.anthropic.com/v1/messages", { method: "POST", body: JSON.stringify(body) }, timeoutMs || CFG.TIMEOUT_MS,
       { "x-api-key": C.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" }),
     hasKey: () => !!C.ANTHROPIC_API_KEY,
+    // one stored value by key (read-only): where the harness keeps a finished long test. null if there is no store or no value.
+    kv: async (key) => { if (!C.REDIS_URL || !C.REDIS_TOKEN) return null; const r = await req(`${C.REDIS_URL}/get/${encodeURIComponent(key)}`, {}, 8000, { Authorization: `Bearer ${C.REDIS_TOKEN}` }); return r && r.status === 200 && r.body && r.body.result ? JSON.parse(r.body.result) : null; },
   };
 }
 const io = () => _io || (_io = defaultIO());
@@ -764,7 +780,7 @@ function breakdown(trades, passed) {
   const tb = (m) => (m == null ? null : m < 630 ? "entered before 10:30" : m < 840 ? "entered 10:30-14:00" : "entered after 14:00");
   const hb = (x) => (x == null ? null : x < 10 ? "held under 10 min" : x <= 60 ? "held 10-60 min" : "held over 60 min");
   const fills = ts.filter(t => t.retBp != null);
-  return { share_trades: ts.length, all: ts.length ? stat(ts) : null, by_setup: group(t => t.setup || null), by_fund: group(t => t.sym || CFG.TICKER), by_side: group(t => dirWord(t.dir)), by_time_of_entry: group(t => tb(t.em)), by_holding_time: group(t => hb(t.mins)), by_who_opened: group(t => t.by || null), by_how_it_ended: group(t => t.why || null), held_overnight: ts.some(t => t.nights) ? stat(ts.filter(t => t.nights)) : undefined, by_confidence: confTable(ts), your_exits: exitRecord(ts), other_exits_replayed: exitReplay(ts), in_risk_units: riskTable(ts) || undefined,
+  return { share_trades: ts.length, all: ts.length ? stat(ts) : null, by_setup: group(t => t.setup || null), by_fund: group(t => t.sym || CFG.TICKER), by_side: group(t => dirWord(t.dir)), by_time_of_entry: group(t => tb(t.em)), by_holding_time: group(t => hb(t.mins)), by_who_opened: group(t => t.by || null), by_how_it_ended: group(t => t.why || null), held_overnight: ts.some(t => t.nights) ? stat(ts.filter(t => t.nights)) : undefined, by_confidence: confTable(ts), your_exits: exitRecord(ts), your_entries: entryRecord(ts) || undefined, other_exits_replayed: exitReplay(ts), in_risk_units: riskTable(ts) || undefined,
            stops: (() => { const a = ts.filter(t => t.sm != null); return a.length ? { trades_whose_stop_was_moved: a.length, mean_bp: r2(_mean(a.map(t => t.refBp))), never_moved: ts.filter(t => t.why && t.sm == null).length } : null; })(),
            measured_cost_bp_per_round_trip: fills.length ? r2(_mean(fills.map(t => t.refBp - t.retBp))) : null, exit_feedback: exitFeedback(ts), passed_trades: passedStats(passed) };
 }
@@ -806,7 +822,7 @@ const recOf = (s, t) => ({ day: s.day, rev: s.rev, sym: t.sym || CFG.TICKER, dir
   a15: t.fb && t.fb.a15 != null ? t.fb.a15 : undefined, a30: t.fb && t.fb.a30 != null ? t.fb.a30 : undefined, aC: t.fb && t.fb.aC != null ? t.fb.aC : undefined,
   // its attached exits as distances from the entry (bp; the stop negative), the time limit in minutes, and the nightly replay of other exits
   sd: t.stop0 > 0 && t.entryRef > 0 ? r2(t.dir * (t.stop0 / t.entryRef - 1) * 1e4) : undefined, td: t.targetAt > 0 && t.entryRef > 0 ? r2(t.dir * (t.targetAt / t.entryRef - 1) * 1e4) : undefined,
-  rk: t.risk > 0 ? t.risk : undefined, usd: t.risk > 0 && t.pnl != null ? t.pnl : undefined, so: t.soSet ? (t.soHit ? 1 : 0) : undefined,
+  rk: t.risk > 0 ? t.risk : undefined, usd: t.risk > 0 && t.pnl != null ? t.pnl : undefined, so: t.soSet ? (t.soHit ? 1 : 0) : undefined, rn: t.run ? [t.run.bp, t.run.r, t.run.ext, t.run.ago] : undefined,
   tl: t.until != null && t.entryM != null ? Math.round(t.until - t.entryM) : undefined, rx: t.rx ? REPLAY_KEYS().map(k => (t.rx[k] != null ? t.rx[k] : null)) : undefined });
 const REPLAY_KEYS = () => CFG.TRAIL_REPLAY.flatMap(w => ["a" + w, "o" + w]).concat(["hold"]);
 const _median = (v) => { const x = (v || []).filter(n => n != null && Number.isFinite(+n)).map(Number).sort((a, b) => a - b); return x.length ? r2(x.length % 2 ? x[(x.length - 1) / 2] : (x[x.length / 2 - 1] + x[x.length / 2]) / 2) : null; };
@@ -882,10 +898,10 @@ const capHit = (s) => CFG.MAX_CHANGES > 0 && s.changes >= CFG.MAX_CHANGES;
 const shownLine = (l) => clip(String(l).replace(/ \[(?:\d+ trigger orders?:|wake |alarm )[^\]]*\]/g, ""), CFG.LINE_SHOWN_MAX);
 // What does not change during a session, taken out of a decision packet so it can be sent first and read from the cache.
 // -> { fixed, now }: the two halves; every field is in exactly one of them, at the path it had in the packet.
-const FIXED_TOP = ["notebook", "recent_lessons", "funds_you_can_hold", "premarket"];
+const FIXED_TOP = ["notebook", "recent_lessons", "funds_you_can_hold", "premarket", "follow_or_wait_base_rates"];
 const FIXED_TODAY = ["day_type_you_called", "playbook"], FIXED_OPTS = ["on", "structures", "size", "positions_limit", "max_loss_per_position_usd", "entries_limit", "system_closes_at"];
 const FIXED_TICKER = ["tracks", "prior_close", "prior_day", "daily_closes_last_20", "avg_day_range_pct"], FIXED_CONTEXT = ["note", "daily_closes_last_5"], FIXED_FUND = ["tracks", "daily_closes_last_5", "avg_day_range_pct"];
-const FIXED_RECORD = ["closed_trades", "mean_bp_per_trade", "win_rate", "beat_share_of_coin_flip_twins", "judged_at_trades", "assumed_cost_bp_round_trip", "last_10_trades", "setups_you_stopped", "options", "confidence", "your_exits"];
+const FIXED_RECORD = ["closed_trades", "mean_bp_per_trade", "win_rate", "beat_share_of_coin_flip_twins", "judged_at_trades", "assumed_cost_bp_round_trip", "last_10_trades", "setups_you_stopped", "options", "confidence", "your_exits", "your_entries"];
 function splitPacket(pk) {
   const now = JSON.parse(JSON.stringify(pk)), fixed = {};
   const move = (from, to, keys) => { if (!from || typeof from !== "object") return; for (const k of keys) if (k in from) { to[k] = from[k]; delete from[k]; } };
@@ -906,14 +922,14 @@ function buildPacket(x) {
   const sc = scorecard(mem);
   const funds = CFG.UNIVERSE.filter(k => k !== CFG.TICKER).map(k => {
     const b = upTo(days[k]), l = b[b.length - 1], c = ctx && ctx[k], p = px[k] || (l && l.c);
-    return l ? { symbol: k, tracks: CFG.FUND_NOTE[k], last: r2(p), day_pct: pct(p, c && c.prevClose), from_open_pct: pct(p, days[k].open), vs_vwap_pct: pct(p, l.vwap), rel_volume: relVol(days, k, m), avg_day_range_pct: (fundStats(c) || {}).avg_daily_range_pct,
+    return l ? { symbol: k, tracks: CFG.FUND_NOTE[k], last: r2(p), day_pct: pct(p, c && c.prevClose), from_open_pct: pct(p, days[k].open), vs_vwap_pct: pct(p, l.vwap), rel_volume: relVol(days, k, m), avg_day_range_pct: (fundStats(c) || {}).avg_daily_range_pct, ...(CFG.RUN_ENABLED ? Object.fromEntries(runCols(tapeOf(days[k], m, c), p, m).map((v, i) => [RUN_COLS[i], v])) : {}),
                  last_6_closes_5min: b.slice(-6).map(z => r2(z.c)), daily_closes_last_5: c ? c.closes.slice(-5) : [] } : { symbol: k, tracks: CFG.FUND_NOTE[k], last: null };
   });
   return {
-    time_et: hhmm(m), day, minutes_to_close: Math.round(960 - m), woken_by: wokenBy || null, events: eventClock(s, m),
+    time_et: hhmm(m), day, minutes_to_close: Math.round(960 - m), woken_by: wokenBy || null, events: eventClock(s, m), follow_or_wait_base_rates: chaseView(),
     funds_you_can_hold: CFG.UNIVERSE, stocks_you_can_hold: stocksView(days, ctx, px, m), stocks_in_play: playView(s, days, ctx, px, m) || undefined,
     [CFG.TICKER]: { tracks: CFG.FUND_NOTE[CFG.TICKER], last: r2(P), prior_close: r2(c1 && c1.prevClose), open: r2(d && d.open), day_pct: pct(P, c1 && c1.prevClose), from_open_pct: pct(P, d && d.open),
-                    vwap: r2(last && last.vwap), day_high: r2(last && Math.max(last.hi, P)), day_low: r2(last && Math.min(last.lo, P)), rel_volume: relVol(days, CFG.TICKER, m), avg_day_range_pct: (fundStats(c1) || {}).avg_daily_range_pct,
+                    vwap: r2(last && last.vwap), day_high: r2(last && Math.max(last.hi, P)), day_low: r2(last && Math.min(last.lo, P)), rel_volume: relVol(days, CFG.TICKER, m), avg_day_range_pct: (fundStats(c1) || {}).avg_daily_range_pct, ...(CFG.RUN_ENABLED ? Object.fromEntries(runCols(tapeOf(d, m, c1), P, m).map((v, i) => [RUN_COLS[i], v])) : {}),
                     opening_range_first_15min: or.length ? { high: r2(Math.max(...or.map(z => z.h))), low: r2(Math.min(...or.map(z => z.l))) } : null,
                     prior_day: c1 ? { high: r2(c1.prevHigh), low: r2(c1.prevLow), close: r2(c1.prevClose) } : null,
                     closes_5min_today: bs.map(z => r2(z.c)), daily_closes_last_20: c1 ? c1.closes : [] },
@@ -939,7 +955,7 @@ function buildPacket(x) {
     record: { closed_trades: sc.n, mean_bp_per_trade: r2(sc.meanBp), win_rate: sc.n ? +(sc.win).toFixed(2) : null,
               beat_share_of_coin_flip_twins: sc.n >= 10 ? +sc.twinPct.toFixed(2) : null, judged_at_trades: CFG.REVIEW_TRADES, assumed_cost_bp_round_trip: 2 * CFG.COST_BP,
               last_10_trades: ((mem && mem.trades) || []).slice(-10).map(t => ({ day: t.day, side: dirWord(t.dir), symbol: t.sym || CFG.TICKER, setup: t.setup || undefined, minutes: t.mins, result_bp: t.refBp })),
-              by_setup: setupTable(allTrades(s, mem)), exits: exitLine(allTrades(s, mem)), confidence: confTable((mem && mem.trades) || []) || undefined, your_exits: exitRecord((mem && mem.trades) || []) || undefined, setups_you_stopped: Object.keys(stopsOf(mem)).length ? stopsOf(mem) : undefined,
+              by_setup: setupTable(allTrades(s, mem)), exits: exitLine(allTrades(s, mem)), confidence: confTable((mem && mem.trades) || []) || undefined, your_exits: exitRecord((mem && mem.trades) || []) || undefined, your_entries: entryRecord((mem && mem.trades) || []) || undefined, setups_you_stopped: Object.keys(stopsOf(mem)).length ? stopsOf(mem) : undefined,
               options: optRecord(mem) },
     notebook: (mem && mem.notebook) || "",
     recent_lessons: ((mem && mem.lessons) || []).slice(-3),
@@ -950,6 +966,86 @@ function buildPacket(x) {
 function byReason(o) { const g = {}; for (const [k, why] of Object.entries(o || {})) (g[why] || (g[why] = [])).push(k); return Object.entries(g).map(([why, symbols]) => ({ symbols, why })); }
 // the stocks, one short row each. days: 5-minute sessions; mins: 1-minute sessions (the fast model). A stock closed today, or
 // with no price, is listed under not_today with the reason.
+// ---------- how far a move has run (12/16) ----------
+// a symbol's session so far: its open, the day's high and low and the minute each was last made (bars are tagged with the minute they close at)
+function tapeOf(d, m, c) {
+  const b = d ? d.bars.filter(z => z.m <= m) : []; if (!b.length || !(d.open > 0)) return null;
+  let hiM = b[0].m, loM = b[0].m;
+  for (let i = 1; i < b.length; i++) { if (b[i].hi > b[i - 1].hi) hiM = b[i].m; if (b[i].lo < b[i - 1].lo) loM = b[i].m; }
+  const l = b[b.length - 1], fs = fundStats(c);
+  return { open: d.open, hi: l.hi, lo: l.lo, hiM, loM, adr: fs && fs.avg_daily_range_pct > 0 ? fs.avg_daily_range_pct : null };
+}
+// three figures for a symbol's row: its move from the open as a share of its average day range (signed), and the minutes since its day high and low
+const RUN_COLS = ["run_from_open_vs_avg_range", "min_since_day_high", "min_since_day_low"];
+const runCols = (t, p, m) => (t && p > 0 ? [t.adr ? r2((p / t.open - 1) * 100 / t.adr) : null, Math.max(0, Math.round(m - (p >= t.hi ? m : t.hiM))), Math.max(0, Math.round(m - (p <= t.lo ? m : t.loM)))] : [null, null, null]);
+// an entry against the tape: how far the symbol had already gone the trade's way since the open (bp, and as a share of its average
+// day range), where in the day's range the entry sits (1 = at the extreme on the trade's side: buying the high, shorting the low),
+// and the minutes since that extreme was made (0 = this entry is making it)
+function runAtTape(t, dir, price, m) {
+  if (!t || !(price > 0) || !(t.open > 0) || !dir) return null;
+  const hi = Math.max(t.hi, price), lo = Math.min(t.lo, price), pos = hi > lo ? (price - lo) / (hi - lo) : 0.5;
+  const made = dir > 0 ? (price >= t.hi ? m : t.hiM) : (price <= t.lo ? m : t.loM);
+  return { bp: Math.round(dir * (price / t.open - 1) * 1e4), r: t.adr ? r2(dir * (price / t.open - 1) * 100 / t.adr) : null, ext: r2(dir > 0 ? pos : 1 - pos), ago: Math.max(0, Math.round(m - made)) };
+}
+const runAt = (s, sym, dir, price, m) => (CFG.RUN_ENABLED && s && s.tape && s.tape[sym] ? runAtTape(s.tape[sym], dir, price, m) : null);
+const setTape = (s, days, m) => { if (!CFG.RUN_ENABLED || !days) return; const o = {}; for (const k of TRADABLE()) { const t = tapeOf(days[k], m, s.ctx && s.ctx[k]); if (t) o[k] = t; } s.tape = o; };
+// its own entries, measured: record rows carry rn = [bp already run, share of the average day range, place in the day's range, minutes since
+// the extreme]. A measurement for it to act on, not a rule. null until ENTRY_REC_MIN positions carry one.
+function entryRecord(ts) {
+  const a = (ts || []).filter(t => t && t.refBp != null && Array.isArray(t.rn) && t.rn[0] != null);
+  if (!CFG.RUN_ENABLED || a.length < CFG.ENTRY_REC_MIN) return null;
+  const st = (x) => (x.length ? { trades: x.length, mean_bp: r2(_mean(x.map(t => t.refBp))), win_rate: +(x.filter(t => t.refBp > 0).length / x.length).toFixed(2) } : { trades: 0 });
+  const late = (t) => t.rn[0] >= CFG.RUN_LATE_BP, stock = (t) => !CFG.UNIVERSE.includes(t.sym || CFG.TICKER), ex = a.filter(t => t.rn[2] != null);
+  return { positions_measured: a.length, measured: "from the session's open to your entry, in the trade's direction",
+           [`entered_after_it_had_already_run_${CFG.RUN_LATE_BP}bp_or_more`]: st(a.filter(late)), entered_before_that: st(a.filter(t => !late(t))),
+           stocks_entered_late: st(a.filter(t => late(t) && stock(t))), stocks_entered_early: st(a.filter(t => !late(t) && stock(t))), funds_entered_late: st(a.filter(t => late(t) && !stock(t))), funds_entered_early: st(a.filter(t => !late(t) && !stock(t))),
+           entered_at_the_days_extreme: st(ex.filter(t => t.rn[2] >= CFG.RUN_EXTREME)), entered_away_from_the_extreme: st(ex.filter(t => t.rn[2] < CFG.RUN_EXTREME)),
+           median_already_run_bp: _median(a.map(t => t.rn[0])), rows_estimated_from_5min_bars: a.filter(t => t.rnE).length || undefined,
+           read_it_as: `late = you joined a move that had already happened. If the late groups keep doing worse than the early ones, enter earlier, wait for a pullback, or pass. A group under ${CFG.RULE_MIN_TRADES} trades says little. Measurements, not rules.` };
+}
+// record rows with no entry measurement (everything before 12/16, and later a position opened before the day's first decision, when there
+// is no tape yet): measured from that day's 5-minute bars. The entry price is taken as the close of the last bar at or before the entry
+// minute, so these rows are marked estimated (rnE). A row is tried until its day's bars have been read once (rnT), so a failed read is
+// tried again (three times at most) and a row that cannot be measured is not asked for every day. -> rows filled, or -1 if a read failed.
+async function backfillRuns(mem) {
+  const rows = ((mem && mem.trades) || []).filter(t => t && !t.rn && !t.rnT && !(t.rnN >= 3) && t.day && t.em != null && t.dir);
+  let n = 0, failed = false;
+  for (const day of [...new Set(rows.map(t => t.day))].slice(-15)) {
+    const mine = rows.filter(t => t.day === day), syms = [...new Set(mine.map(t => t.sym || CFG.TICKER))];
+    let raw = null; try { raw = await fetchBarsMulti(syms, `${day}T09:00:00Z`, `${day}T21:30:00Z`); } catch (_) { raw = null; }
+    if (!raw || !Object.keys(raw).length) { failed = true; for (const t of mine) t.rnN = (t.rnN || 0) + 1; continue; }   // nothing came back: a failed read or no bars at all; three tries, then the row is left
+    for (const t of mine) {
+      t.rnT = 1;
+      const d = buildDay(raw[t.sym || CFG.TICKER] || [], day); if (!d || !(d.open > 0)) continue;
+      const b = d.bars.filter(z => z.m <= t.em), price = b.length ? b[b.length - 1].c : d.open;
+      const r = runAtTape(b.length ? tapeOf(d, t.em, null) : { open: d.open, hi: d.open, lo: d.open, hiM: t.em, loM: t.em, adr: null }, t.dir, price, t.em);
+      if (r) { t.rn = [r.bp, r.r, r.ext, r.ago]; t.rnE = 1; delete t.rnT; delete t.rnN; n++; }
+    }
+  }
+  return failed ? -1 : n;
+}
+// before a plan or a review: measure any record row that has no entry measurement yet, and fetch T19's table if there is one. Never throws.
+async function entryPrep(mem, s, log) {
+  if (!CFG.RUN_ENABLED) return;
+  if (mem) {
+    let n = -1; try { n = await backfillRuns(mem); } catch (_) { n = -1; }
+    if (n > 0) log("scan", `[AGENT-SLEEVE] entry record: ${n} earlier position(s) measured against their day's 5-minute bars (estimated)`);
+  }
+  try { await chaseLoad(); } catch (_) {}
+}
+// harness test T19's table (flowChase.js), once it has been run: from this process's finished job, else from where the harness stored it.
+// Read at most every 6 hours; never blocks a decision for long (one small read with a timeout).
+let _chase = { at: 0, tab: null };
+async function chaseLoad() {
+  if (!CFG.RUN_ENABLED) return null;
+  const J = global.__apexJobs && global.__apexJobs.T19;
+  if (J && J.state === "done" && J.result) { try { _chase = { at: Date.now(), tab: require("./flowChase").agentTable(J.result) }; } catch (_) {} return _chase.tab; }
+  if (_chase.tab || Date.now() - _chase.at < 6 * 3600e3 || !io().kv) return _chase.tab;
+  _chase.at = Date.now();
+  try { const v = await io().kv("apex:harness:T19"); if (v && v.result) _chase.tab = require("./flowChase").agentTable(v.result); } catch (_) {}
+  return _chase.tab;
+}
+const chaseView = () => (CFG.RUN_ENABLED && _chase.tab ? _chase.tab : undefined);
 function stocksView(days, ctx, px, m, mins) {
   if (!STOCKS().length) return null;
   const rows = [], not_today = {};
@@ -960,9 +1056,9 @@ function stocksView(days, ctx, px, m, mins) {
     if (mins) { const b1 = mins[k] ? mins[k].bars.filter(z => z.m <= m) : [], ago = b1.filter(z => z.m <= m - 5).pop(); rows.push([k, r2(p), pct(p, d.open), pct(p, l.vwap), ago ? pct(p, ago.c) : null]); continue; }
     const ago = b.filter(z => z.m <= m - 30).pop();
     const fs = fundStats(c);
-    rows.push([k, r2(p), pct(p, c && c.prevClose), pct(p, d.open), pct(p, l.vwap), ago ? pct(p, ago.c) : null, l.hi > l.lo ? r2((Math.min(Math.max(p, l.lo), l.hi) - l.lo) / (l.hi - l.lo)) : null, relVol(days, k, m), fs ? fs.avg_daily_range_pct : null]);
+    rows.push([k, r2(p), pct(p, c && c.prevClose), pct(p, d.open), pct(p, l.vwap), ago ? pct(p, ago.c) : null, l.hi > l.lo ? r2((Math.min(Math.max(p, l.lo), l.hi) - l.lo) / (l.hi - l.lo)) : null, relVol(days, k, m), fs ? fs.avg_daily_range_pct : null].concat(CFG.RUN_ENABLED ? runCols(tapeOf(d, m, c), p, m) : []));
   }
-  return { columns: mins ? ["symbol", "last", "from_open_pct", "vs_vwap_pct", "last_5min_pct"] : ["symbol", "last", "day_pct", "from_open_pct", "vs_vwap_pct", "last_30min_pct", "place_in_day_range_0_to_1", "rel_volume", "avg_day_range_pct"], rows, not_today: byReason(not_today) };
+  return { columns: mins ? ["symbol", "last", "from_open_pct", "vs_vwap_pct", "last_5min_pct"] : ["symbol", "last", "day_pct", "from_open_pct", "vs_vwap_pct", "last_30min_pct", "place_in_day_range_0_to_1", "rel_volume", "avg_day_range_pct"].concat(CFG.RUN_ENABLED ? RUN_COLS : []), rows, not_today: byReason(not_today) };
 }
 // today's stocks in play, one row each: the tape now, and what the morning scan measured
 function playView(s, days, ctx, px, m) {
@@ -973,9 +1069,9 @@ function playView(s, days, ctx, px, m) {
     const k = r.sym, d = days && days[k], b = d ? d.bars.filter(z => z.m <= m) : [], l = b[b.length - 1], c = ctx && ctx[k], p = (px && px[k]) || (l && l.c);
     if (!(p > 0) || !l) { not_now[k] = "no price yet"; continue; }
     const ago = b.filter(z => z.m <= m - 30).pop(), fs = fundStats(c);
-    rows.push([k, r2(p), pct(p, c && c.prevClose), pct(p, d.open), pct(p, l.vwap), ago ? pct(p, ago.c) : null, l.hi > l.lo ? r2((Math.min(Math.max(p, l.lo), l.hi) - l.lo) / (l.hi - l.lo)) : null, r.rvol, r.gap, fs && fs.avg_daily_range_pct != null ? fs.avg_daily_range_pct : r.atr, r.etb]);
+    rows.push([k, r2(p), pct(p, c && c.prevClose), pct(p, d.open), pct(p, l.vwap), ago ? pct(p, ago.c) : null, l.hi > l.lo ? r2((Math.min(Math.max(p, l.lo), l.hi) - l.lo) / (l.hi - l.lo)) : null, r.rvol, r.gap, fs && fs.avg_daily_range_pct != null ? fs.avg_daily_range_pct : r.atr, r.etb].concat(CFG.RUN_ENABLED ? runCols(tapeOf(d, m, c), p, m) : []));
   }
-  return { for_today_only: true, columns: ["symbol", "last", "day_pct", "from_open_pct", "vs_vwap_pct", "last_30min_pct", "place_in_day_range_0_to_1", "opening_rel_volume", "gap_pct", "avg_day_range_pct", "can_be_shorted"], rows, not_now: Object.keys(not_now).length ? byReason(not_now) : undefined };
+  return { for_today_only: true, columns: ["symbol", "last", "day_pct", "from_open_pct", "vs_vwap_pct", "last_30min_pct", "place_in_day_range_0_to_1", "opening_rel_volume", "gap_pct", "avg_day_range_pct", "can_be_shorted"].concat(CFG.RUN_ENABLED ? RUN_COLS : []), rows, not_now: Object.keys(not_now).length ? byReason(not_now) : undefined };
 }
 // what the FAST model is shown each minute: prices, the strong model's guidance, what is held. No headlines, no notebook.
 function buildFastPacket(x) {
@@ -1035,10 +1131,23 @@ const SHARES_HELP = (CFG.RISK_SIZING ? [
   "`budget.one_position_at_most_pct_of_budget` percent of it, and a size larger than what is free is cut to fit (the decision line says so).",
   "`orders` lists only the symbols you want changed: long, short or flat. An empty list changes nothing. Asking for the opposite side of a",
   "position you hold closes it and opens the other side.",
-  "THE DAY'S LOSS LIMIT. `loss_limit` shows today's result, closed and open, shares and options together, against the limit (" + CFG.DAY_LOSS_R + " risk",
+  ...(CFG.RUN_ENABLED ? ["HOW FAR IT HAS ALREADY RUN. Every symbol's row ends with `run_from_open_vs_avg_range` (its move since the open as a share of its average",
+  "day range, with the move's sign: 0.5 = it has already travelled half an ordinary day), `min_since_day_high` and `min_since_day_low` (0 = it",
+  "is making that extreme now). `record.your_entries` (shown once " + CFG.ENTRY_REC_MIN + " positions are measured) is the record of your own entries by this measure:",
+  "how the ones opened after the symbol had already run " + CFG.RUN_LATE_BP + " bp or more your way did against the ones opened before, for stocks and for funds,",
+  "and the ones opened at the day's extreme against the ones opened away from it. When this was written (12/16) 30 of your 36 measured entries",
+  "had sold the low or bought the high of the day so far; `your_entries` has the count now. A measurement, not a rule: read it before you join a move, and when you do enter late say in",
+  "`reason` why this one is different. An entry order need not sit at a break: a trigger order to go long when the price comes BACK DOWN to a",
+  "level (or short when it comes back up) rests at the broker as a limit order, and is an entry too.",
+  "`follow_or_wait_base_rates`, when present, is this system's own test on years of bars: after a symbol had moved a given multiple of its usual",
+  "move for that time of day, what the next 60 minutes did in the direction of that move. A base rate for the tape, not a test of you.",
+  "In your notebook a line marked RULE carries the count of trades it rests on; a line marked HYPOTHESIS is a guess from one day, to be tested, not obeyed."] : []),
+  ...(CFG.DAY_LOSS_R > 0 ? ["THE DAY'S LOSS LIMIT. `loss_limit` shows today's result, closed and open, shares and options together, against the limit (" + CFG.DAY_LOSS_R + " risk",
   "units). When it is reached nothing new is opened for the rest of the day and standing entry orders are taken down; what is open keeps its",
   "stops and targets and you go on managing it. It is a circuit breaker for a runaway day, not a target: an ordinary losing day ends well",
-  "inside it. `record.in_risk_units` (in the plan and the review) is your record in units of what you risked: a loser far past -1 is a stop",
+  "inside it."] : ["THERE IS NO DAILY LOSS LIMIT. Each trade's size is its own limit. A losing morning is not a reason to stop taking good setups or",
+  "to take smaller ones; an earlier note of yours about a loss limit no longer applies."]),
+  "`record.in_risk_units` (in the plan and the review) is your record in units of what you risked: a loser far past -1 is a stop",
   "that did not hold.",
   "ADD AND TRIM. `add` buys more of a position you hold (same side), sized the same way against the position's CURRENT stop; `trim` closes",
   "the percent of the position you name in `size_pct` (10 to 90) and keeps the rest. A position is scored ONCE, as the share-weighted result",
@@ -1112,7 +1221,7 @@ const SYSTEM = {
     ...(CFG.REACH_ENABLED ? [
     "OVERNIGHT. Everything is closed at 15:55 unless you name it in `overnight`: the complete list of share positions to keep past the close,",
     "resent at every decision while you want them kept. At most " + CFG.OVERNIGHT_MAX + " positions, together at most " + CFG.OVERNIGHT_BUDGET_PCT + "% of the budget, each with a stop, only in the",
-    "six funds, only into a full session, and never after the day's loss limit; `today.overnight` shows what will and will not be kept and",
+    "six funds" + (CFG.DAY_LOSS_R > 0 ? ", only into a full session, and never after the day's loss limit" : " and only into a full session") + "; `today.overnight` shows what will and will not be kept and",
     "why, so trim before the close if it is too large. A kept position is the same trade tomorrow: its entry price, stop, target and risk",
     "stay, and it is scored once, from entry to exit, with the night in it. Its stop is NOT watched while the market is closed: a gap is",
     "taken at the open, and the loss can be larger than the risk you sized. Keep a position overnight for a reason that needs the night (a",
@@ -1249,6 +1358,9 @@ const SYSTEM = {
     "results split by fund, side, time of day, holding time and who opened the trade, with what your fills have really cost.",
     "`by_how_it_ended` splits them by what closed the trade (its attached stop, target or time limit, a trigger order, an alarm, the close, or",
     "your own decision); `stops` says how the trades whose stop you moved did; `by_confidence` says whether the chances you stated meant anything.",
+    ...(CFG.RUN_ENABLED ? ["`record_by_setup.your_entries` measures how far a symbol had already run when you entered, and how the late entries did against the early",
+    "ones. `follow_or_wait_base_rates`, when present, is the system's test of that question on years of bars. In your notebook a line marked",
+    "HYPOTHESIS is a guess from one day, to be tested at ordinary size, not a rule to plan the day around; a line marked RULE carries its count."] : []),
     "`day_type`: your call on what kind of day this is. It is graded in tonight's review against what the day did.",
     "`playbook`: the trades you intend to take today: in which funds, at which levels, which side, where each is wrong, and which option structure",
     "fits the day you expect (a credit spread or condor for a range, a debit spread or a long option for a move).",
@@ -1290,6 +1402,14 @@ const SYSTEM = {
     "Ask only what would change what you write. Four questions asked together will show one stray result by chance now and then: trust an answer",
     "only with n of 20 or more and a clear gap from the base rate, and say in your own words what it changed. Daily bars only: nothing here",
     "speaks about moves inside a day beyond open to close. It is optional: if nothing is worth asking, write at once."] : []),
+    ...(CFG.RUN_ENABLED ? ["ENTRY RULES NEED THE RECORD. One day cannot make a rule and cannot unmake one: a rule written from one day's trades has already been",
+    "followed the next day and lost. A rule about entries (what to trade, when, in which direction, how to get in) may be written in the notebook",
+    "or the lesson as a RULE only if your whole record supports it: name the split it rests on (in `record_by_setup`: `by_fund`, `by_side`,",
+    "`by_time_of_entry`, `by_who_opened`, `your_entries` and the rest) and its count, and the group you rely on must hold at least " + CFG.RULE_MIN_TRADES + " trades.",
+    "Write it like \"RULE (stock shorts entered late: 14 trades, -40 bp): ...\". Anything seen today only is written \"HYPOTHESIS (1 day): ...\" and",
+    "stays one until the record has the count. Go through the notebook you were given: an entry rule in it without a count becomes a",
+    "hypothesis or is dropped. `record_by_setup.your_entries` measures how far a symbol had already run when you entered;",
+    "`follow_or_wait_base_rates`, when present, is the system's test of the same question on years of bars. Use both to judge today's entries."] : []),
     "`notebook`: your full rewritten notebook, built to be useful to you at tomorrow's decisions (rules you trust, things that failed, open questions).",
     "`lesson`: the single most important thing from today, in one or two sentences.",
   ].join("\n"),
@@ -1685,7 +1805,7 @@ function scorecard(mem) {
 // ───────────────────────── state ─────────────────────────
 const DAY_DEFAULTS = () => ({ playbook: "", planDone: false, planTries: 0, reviewDone: false, reviewTries: 0, lesson: null, wake: null, wakes: 0, lastCallAt: 0,
   thrift: false, allow: null, ctx: null, byModel: {}, planAlt: false, decideAlt: false, dayType: null,
-  sym: null, obook: [], oseq: 0, oflight: [], opend: null, optTrades: [], optChanges: 0, lastPx: null,
+  tape: null, sym: null, obook: [], oseq: 0, oflight: [], opend: null, optTrades: [], optChanges: 0, lastPx: null,
   trig: [], trigSeq: 0, trigFired: 0, guidance: "", decs: [], went: null, passed: [], fbDone: false, news: [], newsWoke: [], newsWakes: 0, newsWakeAt: {}, eq: null, lastStrongAt: 0, fastM: 0, fastCalls: 0, fastActs: 0, fastFails: 0, fastOff: null });
 function freshDay(day) {
   return Object.assign({ day, mode: CFG.MODE, model: CFG.MODEL, rev: CFG.REV, skip: null, halt: null, book: {}, pos: 0, qty: 0, entryPx: null, entryRef: null, entryM: null,
@@ -1832,7 +1952,7 @@ function riskUnit(s) {
   return s.unit > 0 ? s.unit : s.eq > 0 ? Math.max(1, Math.round(CFG.RISK_PCT * s.eq)) : null;
 }
 const fixUnit = (s) => { if (CFG.RISK_SIZING && !(s.unit > 0) && s.eq > 0) s.unit = Math.max(1, Math.round(CFG.RISK_PCT * s.eq)); };   // called where the day's equity is first read; the views never write
-const dayLossLimit = (s) => { const u = riskUnit(s); return u ? CFG.DAY_LOSS_R * u : null; };
+const dayLossLimit = (s) => { const u = riskUnit(s); return u && CFG.DAY_LOSS_R > 0 ? CFG.DAY_LOSS_R * u : null; };   // null = no limit for the day
 const optMaxLoss = (s) => { const u = riskUnit(s); return u ? CFG.OPT_MAX_LOSS_R * u : CFG.OPT_MAX_LOSS_USD; };
 // The shares for a new position (or for more of one that is held: `pos`), from the distance to its stop.
 // -> { qty, risk (dollars between entry and stop), cut: null | "the free budget" | "the position cap" } | { none: why }
@@ -1920,6 +2040,7 @@ const WHO = (kind) => (kind == null ? null : kind === "" ? "strong model" : kind
 function applyEntry(s, dir, qty, px, ref, m, note, sym, by, setup, x) {
   const p = bookOf(s)[sym || CFG.TICKER] = { dir, qty, entryPx: px, entryRef: ref, entryM: m, note: note || null, by: by || (note === "adopted" ? "adopted from the broker" : null),
                                    pid: (s.pseq = (s.pseq || 0) + 1), setup: setup || (note === "adopted" ? null : "other"), best: 0, worst: 0, adds: 0 };
+  if (note !== "adopted") { const rn = runAt(s, sym || CFG.TICKER, dir, ref > 0 ? ref : px, m); if (rn) p.run = rn; }   // how far the move had already run when this was opened
   if (x) {
     const at = ref > 0 ? ref : px;
     if (x.stop && (dir > 0 ? x.stop < at : x.stop > at)) { p.stop = x.stop; p.stop0 = x.stop; }
@@ -1985,7 +2106,7 @@ function applyExit(s, sym, px, ref, m, reason, est, part) {
   if (refBp != null) { p.best = Math.max(p.best || 0, refBp); p.worst = Math.min(p.worst || 0, refBp); }
   const t = { sym, dir: p.dir, qty: q, entryM: p.entryM, exitM: m, entryPx: r4(p.entryPx), exitPx: px, entryRef: r4(p.entryRef), exitRef: ref,
               pnl: +(p.dir * (px - p.entryPx) * q).toFixed(2), retBp: est ? null : r2(p.dir * (px / p.entryPx - 1) * 1e4),
-              refBp, reason, est: !!est || p.note === "adopted", by: p.by || null, pid: p.pid || null, setup: p.setup || null, best: r2(p.best || 0), worst: r2(p.worst || 0), part: whole ? undefined : true, adds: p.adds || undefined,
+              refBp, reason, est: !!est || p.note === "adopted", by: p.by || null, pid: p.pid || null, setup: p.setup || null, best: r2(p.best || 0), worst: r2(p.worst || 0), part: whole ? undefined : true, adds: p.adds || undefined, run: p.run || undefined,
               conf: p.conf || undefined, stop0: p.stop0 != null ? p.stop0 : undefined, stopAt: p.stop || undefined, targetAt: p.target || undefined, stopMoves: p.stopMoves || undefined, stopTightened: p.stopTightened || undefined, until: p.until != null ? p.until : undefined, risk: p.risk != null ? r2(p.risk * q / p.qty) : undefined, spread: p.spread != null ? p.spread : undefined, soAt: p.so ? p.so.px : undefined,
               entryDay: p.entryDay || undefined, entryM0: p.entryM0 != null ? p.entryM0 : undefined, heldBefore: p.heldBefore || undefined, nights: p.nights || undefined, dpnl: p.dayRef > 0 ? +(p.dir * (px - p.dayRef) * q).toFixed(2) : undefined };
   s.trades.push(t);
@@ -2074,7 +2195,7 @@ function posTrades(s) {
     const last = g[g.length - 1], first = g[0];
     out.push({ sym: first.sym || CFG.TICKER, dir: first.dir, qty: g.reduce((x, t) => x + t.qty, 0), entryM: Math.min(...g.map(t => t.entryM)), exitM: Math.max(...g.map(t => t.exitM)),
                refBp: wavg(t => t.refBp), retBp: g.some(t => t.retBp == null) ? null : wavg(t => t.retBp), pnl: r2(g.reduce((x, t) => x + (t.pnl || 0), 0)), by: first.by || null, setup: first.setup || null,
-               reason: last.reason, est: g.some(t => t.est), pieces: g.length, adds: last.adds || 0, pid: first.pid != null ? first.pid : null,
+               reason: last.reason, est: g.some(t => t.est), pieces: g.length, adds: last.adds || 0, pid: first.pid != null ? first.pid : null, run: first.run || null,
                conf: first.conf || null, stopMoves: last.stopMoves || 0, stopTightened: last.stopTightened || 0, hadStop: g.some(t => t.stop0 != null), hadTarget: g.some(t => t.targetAt != null), entryRef: first.entryRef || null, stop0: (g.find(t => t.stop0 != null) || {}).stop0 || null, targetAt: last.targetAt || null, until: last.until != null ? last.until : null, rx: last.rx || null, entryDay: first.entryDay || null, entryM0: first.entryM0 != null ? first.entryM0 : null, heldBefore: first.heldBefore || 0, nights: first.nights || 0, soSet: g.some(t => t.soAt != null), soHit: g.some(t => /scale-out/.test(t.reason || "")), risk: g.some(t => t.risk != null) ? r2(g.reduce((x, t) => x + (t.risk || 0), 0)) : null,
                best: Math.max(...g.map(t => t.best != null ? t.best : -Infinity)), worst: Math.min(...g.map(t => t.worst != null ? t.worst : Infinity)),
                fb: last.fb ? { a15: last.fb.a15, a30: last.fb.a30, aC: last.fb.aC } : null });
@@ -2695,6 +2816,7 @@ async function runPlan(s, now, state, log) {
   fixUnit(s);
   await readEarnings(s, log);
   await assetsNow(s, [...CFG.UNIVERSE, ...STOCKS()]);
+  await entryPrep(mem, s, log);
   let daysP = null, preP = null;
   try { const rawP = await fetchBarsMulti(DATASYMS(), `${s.day}T09:00:00Z`, new Date(now).toISOString()); daysP = {}; preP = {}; for (const k of DATASYMS()) { daysP[k] = buildDay(rawP[k] || [], s.day); preP[k] = (daysP[k] && daysP[k].pre) || preOf(rawP[k], s.day); } } catch (_) { daysP = null; preP = null; }
   const d = daysP ? daysP[CFG.TICKER] : buildDay(await fetchBars(CFG.TICKER, `${s.day}T09:00:00Z`, new Date(now).toISOString()), s.day);
@@ -2720,7 +2842,7 @@ async function runPlan(s, now, state, log) {
       return [k, f ? { last_close: r2((s.ctx[k] || {}).prevClose), return_5d_pct: f.return_5d_pct, return_20d_pct: f.return_20d_pct, avg_daily_range_pct: f.avg_daily_range_pct, pct_below_20d_high_close: f.pct_below_20d_high_close, correlation_with_SPY: cr != null ? cr : null } : null]; })) } : null,
     vix_minus_spy_realized_vol_20d: (() => { const f = fundStats(s.ctx[CFG.TICKER]); return f && f.realized_vol_20d_annual_pct != null && state.vix > 0 ? r2(state.vix - f.realized_vol_20d_annual_pct) : null; })(),
     correlation_20d: correlations(s.ctx), other_apex_sleeves_hold: otherBooks(state),
-    record_by_setup: breakdown(allTrades(s, mem), allPassed(s, mem)), setups_you_stopped: stopsOf(mem), last_week_note: (mem.stops && mem.stops.note) || null,
+    follow_or_wait_base_rates: chaseView(), record_by_setup: breakdown(allTrades(s, mem), allPassed(s, mem)), setups_you_stopped: stopsOf(mem), last_week_note: (mem.stops && mem.stops.note) || null,
     record: { closed_trades: sc.n, mean_bp_per_trade: r2(sc.meanBp), win_rate: sc.n ? +sc.win.toFixed(2) : null, beat_share_of_coin_flip_twins: sc.n >= 10 ? +sc.twinPct.toFixed(2) : null, judged_at_trades: CFG.REVIEW_TRADES,
               last_days: ((mem.days) || []).slice(-5).map(x => ({ day: x.day, trades: x.trades, result_bp: x.refBp })) },
     limits: { first_decision_at: hhmm(CFG.FIRST), opening_orders: PRE_OPEN() ? CFG.OPEN_ORDERS_MAX : undefined, decisions_every_minutes: CFG.STEP, fast_model_acts_every_minute: CFG.FAST_ENABLED, trigger_orders_standing: CFG.MAX_TRIGGERS, expected_share_trades_per_day: CFG.TRADES_PER_DAY, share_positions_at_once: CFG.UNIVERSE.length, positions_share_a_budget_of_pct_of_account: Math.round(CFG.NOTIONAL_PCT * 100), risk_per_share_trade_usd: riskUnit(s) || undefined, day_loss_limit_usd: dayLossLimit(s) ? -dayLossLimit(s) : undefined, one_position_at_most_pct_of_budget: CFG.RISK_SIZING ? CFG.POS_MAX_PCT : undefined, orders_per_day: CFG.MAX_CHANGES > 0 ? CFG.MAX_CHANGES : "no limit", early_wakes_per_day: CFG.MAX_WAKES, no_new_position_from: hhmm(CFG.NO_ENTRY_FROM), flat_from: hhmm(CFG.FLAT_MIN),
@@ -2789,6 +2911,7 @@ async function runPlan(s, now, state, log) {
 async function runReview(s, now, state, log) {
   const mem = memOf(state);
   s.reviewTries++;
+  await entryPrep(mem, s, log);
   let closes = [], went = null, fundsWent = [];
   try {
     const days = await daysNow(s.day, now), d = days[CFG.TICKER];
@@ -2806,14 +2929,14 @@ async function runReview(s, now, state, log) {
   const packet = { day: s.day, morning_plan_written: !!s.playbook, day_type_you_called: s.dayType || null, how_the_day_went: went,
     stock_headlines_shown_untrusted: (s.news || []).filter(x => x.k && tradedStocks.has(x.k)).slice(-16).map(x => ({ stock: x.k, shown_at: hhmm(x.m), you_held_it: !!x.held, headline: x.h })), funds_open_to_close: fundsWent, playbook: s.playbook || "", [CFG.TICKER]: { prior_close: r2(c1.prevClose), closes_5min_today: closes },
     pace: { closed_share_trades: posTrades(s).length, expected: CFG.TRADES_PER_DAY, actions_by_fast_model: s.fastActs || 0, trigger_orders_fired: s.trigFired || 0 },
-    record_by_setup: breakdown(allTrades(s, mem), allPassed(s, mem)), today_by_setup: breakdown(todayTrades(s), s.passed), setups_you_stopped: stopsOf(mem),
+    follow_or_wait_base_rates: chaseView(), record_by_setup: breakdown(allTrades(s, mem), allPassed(s, mem)), today_by_setup: breakdown(todayTrades(s), s.passed), setups_you_stopped: stopsOf(mem),
     decisions: s.log, trades: s.trades.map(t => ({ side: dirWord(t.dir), symbol: t.sym || CFG.TICKER, setup: t.setup || null, opened_by: t.by || null, position: t.pid || null, piece: t.part ? "trim" : "final", shares: t.qty, in: hhmm(t.entryM), out: hhmm(t.exitM), entry: r2(t.entryRef), exit: r2(t.exitRef), result_bp: r2(t.refBp), fill_result_bp: t.retBp,
       best_point_bp: t.best != null ? t.best : null, worst_point_bp: t.worst != null ? t.worst : null, minutes_to_best: t.fb ? t.fb.bestMin : null, after_exit_15min_bp: t.fb ? t.fb.a15 : null, after_exit_30min_bp: t.fb ? t.fb.a30 : null, after_exit_to_close_bp: t.fb ? t.fb.aC : null, why_closed: clip(t.reason, 60) })),
     trades_you_passed_on: (s.passed || []).map(x => ({ at: hhmm(x.m), side: dirWord(x.dir), symbol: x.sym, setup: x.setup, why: x.why, would_have_made_30min_bp: x.bp30 != null ? x.bp30 : null, would_have_made_to_close_bp: x.bpC != null ? x.bpC : null })),
     option_trades: (s.optTrades || []).map(t => ({ underlying: t.und, structure: t.type, legs: t.strike, expiry: t.exp, opened_by: t.by || null, max_loss_usd: t.maxLoss, result_pct_of_max_loss: t.pct, in: t.entryM != null ? hhmm(t.entryM) : null, out: hhmm(t.exitM), value_in: t.premIn, value_out: t.premOut, dollars: t.pnl, underlying_move_bp_its_way: t.dirBp, why_closed: clip(t.reason, 60) })),
     kept_overnight: (s.kept || []).length ? s.kept.map(k => { const p = peekBook(s)[k]; return p ? { symbol: k, side: dirWord(p.dir), shares: p.qty, entry: r2(p.entryRef || p.entryPx), stop: p.stop || null, at_the_close: r2(p.dayRef) } : { symbol: k }; }) : undefined,
     day_result_bp: r2(posTrades(s).reduce((a, t) => a + (t.refBp || 0), 0)), option_dollars: r2((s.optTrades || []).reduce((a, t) => a + (t.pnl || 0), 0)), orders_used: s.changes, early_wakes_used: s.wakes || 0, stopped_early: s.halt || null,
-    risk: riskUnit(s) ? { risk_per_share_trade_usd: riskUnit(s), day_loss_limit_usd: -dayLossLimit(s), day_result_usd: dayResultUsd(s, s.lastPx), loss_limit_reached_at: s.lossStop ? hhmm(s.lossStop.m) : null, today_in_risk_units: riskTable(todayTrades(s)) } : undefined,
+    risk: riskUnit(s) ? { risk_per_share_trade_usd: riskUnit(s), day_loss_limit_usd: dayLossLimit(s) ? -dayLossLimit(s) : null, day_result_usd: dayResultUsd(s, s.lastPx), loss_limit_reached_at: s.lossStop ? hhmm(s.lossStop.m) : null, today_in_risk_units: riskTable(todayTrades(s)) } : undefined,
     record: { closed_trades: sc.n, mean_bp_per_trade: r2(sc.meanBp), net_after_cost_bp: r2(sc.netMeanBp), win_rate: sc.n ? +sc.win.toFixed(2) : null, beat_share_of_coin_flip_twins: sc.n >= 10 ? +sc.twinPct.toFixed(2) : null, judged_at_trades: CFG.REVIEW_TRADES },
     notebook: mem.notebook || "", recent_lessons: (mem.lessons || []).slice(-5) };
   const weekEnd = isWeekEnd(s.day);
@@ -3237,6 +3360,7 @@ async function runDecision(s, m, px, days, now, state, log, wokenBy, deps) {
   try { let tmr = null; optPricing = await Promise.race([optionPricing(s, px, m, now, state).catch(() => null), new Promise(r => { tmr = setTimeout(() => r(null), CFG.OPT_VIEW_WAIT_MS); })]); clearTimeout(tmr); } catch (_) { optPricing = null; }
   await assetsNow(s, TRADABLE().filter(k => !(s.play || []).some(x => x.sym === k)));
   const quotes = await quotesNow(openSyms(), now);
+  setTape(s, days, m); await chaseLoad();                             // the tape each entry is measured against until the next decision; T19's table if the harness has one
   const packet = buildPacket({ m, px, day: s.day, days, ctx: s.ctx, s, mem, state, vix: state.vix, gamma: gammaOf(state), headlines: newsForPacket(nv), wokenBy, optPricing, quotes });
   const kept = wokenBy ? [] : alarmsOf(s);                            // an alarm that has just fired is spent, and the others go with it: this decision sets its own
   setAlarms(s, []);                                                   // alarms last until the next decision
@@ -3780,7 +3904,7 @@ function dashboard(state, now = Date.now()) {
     const whyOf = (k, p) => { const rows = (s.decs || []).filter(d => d && d.why && Math.floor(d.m) <= p.entryM && d.m >= p.entryM - 6 && String(d.act || "").includes(k)); return rows.length ? clip(rows[rows.length - 1].why, 300) : null; };
     const positions = Object.entries(peekBook(s)).map(([k, p]) => { const last = s.lastPx && s.lastPx[k], ref = p.entryRef || p.entryPx;
       return { valueUsd: last > 0 ? r2(p.qty * last) : r2(p.qty * p.entryPx), heldMin: nowMin != null && p.entryM != null ? Math.max(0, Math.round(nowMin - p.entryM)) : null, priceAgeSec: s.pxAt && s.pxAt[k] ? Math.max(0, Math.round((now - s.pxAt[k]) / 1000)) : null,
-               scaleOut: p.so ? { price: p.so.px, pct: p.so.pct, done: !!p.so.done } : null, spreadBp: p.spread != null ? p.spread : null,
+               scaleOut: p.so ? { price: p.so.px, pct: p.so.pct, done: !!p.so.done } : null, spreadBp: p.spread != null ? p.spread : null, run: p.run || null,
                stop: p.stop || null, target: p.target || null, untilET: p.until != null ? hhmm(p.until) : null, minutesLeft: p.until != null && nowMin != null ? Math.max(0, Math.round(p.until - nowMin)) : null, stopMoves: p.stopMoves || 0, confidence: p.conf || null,
                fillBp: last > 0 && p.entryPx > 0 ? r2(p.dir * (last / p.entryPx - 1) * 1e4) : null,
                by: p.by || null, why: p.entryM != null ? whyOf(k, p) : null, lateConfirm: p.note === "confirmed late" || p.note === "adopted",
@@ -3861,11 +3985,11 @@ function eodCSV(s) {
   if (!s || !s.trades || !s.trades.length) return "";
   return csv(["day", "mode", "model", "side", "shares", "entryET", "exitET", "entryFill", "exitFill", "entryBar", "exitBar", "pnl", "fillBp", "barBp", "reason", "estimated", "symbol", "openedBy", "minutesHeld", "entryCostBp", "exitCostBp",
        "positionId", "piece", "setup", "timesAddedTo", "bestPointBp", "worstPointBp", "minutesToBest", "after15minBp", "after30minBp", "afterToCloseBp",
-       "confidencePct", "howItEnded", "stopAtEntry", "stopAtExit", "targetAtExit", "stopMoves", "stopTightened", "timeLimitET", ...REPLAY_KEYS().map(k => k === "hold" ? "replayHeldToEndBp" : `replayTrail${k.slice(1)}${k[0] === "a" ? "AddedBp" : "InsteadBp"}`), "riskUsd", "resultInRiskUnits", "spreadAtEntryBp", "enteredOn", "nightsHeld"],
+       "confidencePct", "howItEnded", "stopAtEntry", "stopAtExit", "targetAtExit", "stopMoves", "stopTightened", "timeLimitET", ...REPLAY_KEYS().map(k => k === "hold" ? "replayHeldToEndBp" : `replayTrail${k.slice(1)}${k[0] === "a" ? "AddedBp" : "InsteadBp"}`), "riskUsd", "resultInRiskUnits", "spreadAtEntryBp", "enteredOn", "nightsHeld", "alreadyRunBp", "alreadyRunVsAvgRange", "placeInDayRangeItsWay", "minSinceThatExtreme"],
     s.trades.map(t => [s.day, s.mode, s.model, dirWord(t.dir), t.qty, hhmm(t.entryM), hhmm(t.exitM), t.entryPx, t.exitPx, t.entryRef, t.exitRef, t.pnl, t.retBp, t.refBp, t.reason || "", t.est ? 1 : 0, t.sym || CFG.TICKER,
                        t.by || "", t.entryM != null && t.exitM != null ? Math.round(t.exitM - t.entryM) + (t.heldBefore || 0) : "", slipIn(t), slipOut(t),
                        t.pid, t.part ? "trim" : "final", t.setup || "", t.adds || 0, t.best, t.worst, t.fb ? t.fb.bestMin : null, t.fb ? t.fb.a15 : null, t.fb ? t.fb.a30 : null, t.fb ? t.fb.aC : null,
-                       t.conf != null ? t.conf : "", exitKind(t.reason), t.stop0 != null ? t.stop0 : "", t.stopAt != null ? t.stopAt : "", t.targetAt != null ? t.targetAt : "", t.stopMoves || 0, t.stopTightened || 0, t.until != null ? hhmm(t.until) : "", ...REPLAY_KEYS().map(k => (t.rx && t.rx[k] != null ? t.rx[k] : "")), t.risk != null ? t.risk : "", t.risk > 0 && t.pnl != null ? r2(t.pnl / t.risk) : "", t.spread != null ? t.spread : "", t.entryDay ? `${t.entryDay} ${hhmm(t.entryM0)}` : "", t.nights || 0]));
+                       t.conf != null ? t.conf : "", exitKind(t.reason), t.stop0 != null ? t.stop0 : "", t.stopAt != null ? t.stopAt : "", t.targetAt != null ? t.targetAt : "", t.stopMoves || 0, t.stopTightened || 0, t.until != null ? hhmm(t.until) : "", ...REPLAY_KEYS().map(k => (t.rx && t.rx[k] != null ? t.rx[k] : "")), t.risk != null ? t.risk : "", t.risk > 0 && t.pnl != null ? r2(t.pnl / t.risk) : "", t.spread != null ? t.spread : "", t.entryDay ? `${t.entryDay} ${hhmm(t.entryM0)}` : "", t.nights || 0, t.run ? t.run.bp : "", t.run && t.run.r != null ? t.run.r : "", t.run && t.run.ext != null ? t.run.ext : "", t.run ? t.run.ago : ""]));
 }
 // one row per trade it named and did not take, with what it would have made (bp in that trade's direction)
 function eodPassedCSV(s) {
@@ -3931,7 +4055,7 @@ function eodDay(s, mem) {
     record: { share_trades: sc.n, judged_at: CFG.REVIEW_TRADES, mean_bp: r2(sc.meanBp), mean_bp_after_assumed_cost: r2(sc.netMeanBp), win_rate: sc.win == null ? null : +sc.win.toFixed(3), ahead_of_share_of_coin_flip_twins: +sc.twinPct.toFixed(3), needs: CFG.PASS_PCTL, verdict: sc.verdict,
               by_kind_of_trade: breakdown(mem.trades || [], mem.passed || []), setups_stopped: stopsOf(mem), last_week_note: (mem.stops && mem.stops.note) || null, options: { closed: oAll.length, usd: r2(oAll.reduce((a, t) => a + t.pnl, 0)), won: oAll.filter(t => t.pnl > 0).length, pass_line: "none set" },
               days: (mem.days || []).slice(-10).map(d => ({ day: d.day, share_trades: d.trades, share_usd: d.pnl, share_bp: d.refBp, option_trades: d.optTrades || 0, option_usd: d.optPnl || 0, calls: d.calls, usd: d.usd, stopped: d.halt || null })) },
-    review: { lesson: s.lesson || null, written: !!s.reviewDone, earlier_lessons: (mem.lessons || []).filter(x => x.day !== s.day).slice(-5) },
+    review: { lesson: s.lesson || null, written: !!s.reviewDone, notebook_lines_marked: CFG.RUN_ENABLED ? { rule: ((mem.notebook || "").match(/\bRULE\b/g) || []).length, hypothesis: ((mem.notebook || "").match(/\bHYPOTHESIS\b/g) || []).length } : undefined, earlier_lessons: (mem.lessons || []).filter(x => x.day !== s.day).slice(-5) },
     notebook: mem.notebook || "",
     last_guidance_to_fast_model: s.guidance || "",
     decision_lines: s.log || [],
@@ -3960,7 +4084,7 @@ function eodSection(s, mem) {
   const models = Object.entries(s.byModel || {}).map(([k, v]) => `${esc(k)} ${v.calls} calls $${(+v.usd).toFixed(2)}`).join(", ") || esc(s.model);
   h += `<div style="${f};font-size:12px;margin-bottom:4px">Today: ${sum.trades} share trade(s), <b>${money(sum.pnl)}</b>, ${bp(sum.refBp)} at decision prices; ${sum.optTrades} option trade(s), <b>${money(sum.optPnl)}</b>; ${sum.orders} share order(s)${CFG.MAX_CHANGES > 0 ? " of " + CFG.MAX_CHANGES : ""}; ${CFG.FAST_ENABLED ? `${sum.fastActs} action(s) by the fast model; ` : ""}${sum.triggers} trigger order(s) fired; ${sum.wakes} early wake(s); ${sum.calls} model calls, about $${sum.usd.toFixed(2)} (${models})${s.thrift ? ". Budget share used: later decisions ran on the cheaper model" : ""}${s.halt ? `. <b>Stopped:</b> ${esc(s.halt)}` : ""}.</div>`;
   if (riskUnit(s)) { const rt = riskTable(todayTrades(s));
-    h += `<div style="${f};font-size:12px;margin-bottom:4px">Sized from the stop: $${riskUnit(s)} at risk a share trade (${+(CFG.RISK_PCT * 100).toFixed(2)}% of the account), day's loss limit −$${dayLossLimit(s)}${s.lossStop ? `, <b>reached at ${hhmm(s.lossStop.m)}</b> (${money(s.lossStop.usd)}): nothing new was opened after that` : ", not reached"}${rt ? `. Today in risk units: ${rt.total_in_risk_units >= 0 ? "+" : "−"}${Math.abs(rt.total_in_risk_units).toFixed(2)} over ${rt.trades_sized_from_their_stop} trade(s), worst ${rt.worst_trade_in_risk_units}` : ""}.${(s.play || []).length ? ` Stocks in play offered to it: ${s.play.map(x => esc(x.sym)).join(", ")}.` : ""}</div>`; }
+    h += `<div style="${f};font-size:12px;margin-bottom:4px">Sized from the stop: $${riskUnit(s)} at risk a share trade (${+(CFG.RISK_PCT * 100).toFixed(2)}% of the account)${dayLossLimit(s) ? `, day's loss limit −$${dayLossLimit(s)}${s.lossStop ? `, <b>reached at ${hhmm(s.lossStop.m)}</b> (${money(s.lossStop.usd)}): nothing new was opened after that` : ", not reached"}` : ", no daily loss limit"}${rt ? `. Today in risk units: ${rt.total_in_risk_units >= 0 ? "+" : "−"}${Math.abs(rt.total_in_risk_units).toFixed(2)} over ${rt.trades_sized_from_their_stop} trade(s), worst ${rt.worst_trade_in_risk_units}` : ""}.${(s.play || []).length ? ` Stocks in play offered to it: ${s.play.map(x => esc(x.sym)).join(", ")}.` : ""}</div>`; }
   { const decs = s.decs || [], strong = decs.filter(r => /strong model/.test(r.who || "")), fc = fillCost(s), b = (v) => (v == null ? "—" : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)} bp`);
     { const ef = exitFeedback(todayTrades(s)), ps = passedStats(s.passed), st = Object.keys(stopsOf(mem)), b = (v) => (v == null ? "—" : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)} bp`);
       if (ef) h += `<div style="${f};font-size:12px;margin-bottom:4px">Its exits today (${ef.trades_measured} trade(s) measured on 1-minute bars): mean best point ${b(ef.mean_best_point_bp)}, mean worst point ${b(ef.mean_worst_point_bp)}, mean result ${b(ef.mean_result_bp)}${ef.share_of_best_point_kept != null ? ` (${Math.round(ef.share_of_best_point_kept * 100)}% of the best point kept)` : ""}${ef.after_exit_30min_mean_bp != null ? `; 30 minutes after its exits the price had gone ${b(ef.after_exit_30min_mean_bp)} further its way (+ = it left early)` : ""}.</div>`;
@@ -3987,6 +4111,6 @@ function eodSection(s, mem) {
   return h;
 }
 
-module.exports = { positionsView, sendExt, overnightCheck, carryOver, EXPIRIES, quotesNow, quoteBlock, quotesView, assetsNow, assetBlock, eventsOn, eventClock, earningsFrom, earningsNow, readEarnings, preOf, PRE_OPEN, watchFrom, cleanIntra, intraTable, intraAnswer, intraLabel, INTRA_WHEN, INTRA_THEN, unknownSyms, playList, playView, chartOf, cleanLook, callDecide, sizeFromStop, riskUnit, dayLossLimit, optMaxLoss, dayResultUsd, lossCheck, riskTable, restKind, placeRest, dropRests, restCheck, restOf, isRestOrder, cleanAlarms, alarmsOf, setAlarms, NAMES, replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
+module.exports = { tapeOf, runCols, runAtTape, RUN_COLS, entryRecord, backfillRuns, chaseLoad, chaseView, _setChase: (t) => { _chase = { at: Date.now(), tab: t || null }; }, positionsView, sendExt, overnightCheck, carryOver, EXPIRIES, quotesNow, quoteBlock, quotesView, assetsNow, assetBlock, eventsOn, eventClock, earningsFrom, earningsNow, readEarnings, preOf, PRE_OPEN, watchFrom, cleanIntra, intraTable, intraAnswer, intraLabel, INTRA_WHEN, INTRA_THEN, unknownSyms, playList, playView, chartOf, cleanLook, callDecide, sizeFromStop, riskUnit, dayLossLimit, optMaxLoss, dayResultUsd, lossCheck, riskTable, restKind, placeRest, dropRests, restCheck, restOf, isRestOrder, cleanAlarms, alarmsOf, setAlarms, NAMES, replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
   buildDay, barAt, buildPacket, modelRequest, parseDecision, hardError, plan, etParts, freshDay, memOf, summarize,
-  _setIO: (x) => { _io = x; }, _setBlocks: (x) => { _blk = x || {}; }, _setOptIO: (x) => { _optIO = x; }, _reset: () => { _busy = false; _blk = {}; _play = []; _swept = false; _qt = {}; _intra = { day: "", tab: {} }; _news = { day: "", at: 0, seeded: false, map: new Map() }; _vol = { day: "", at: 0, prof: null }; _cacheOff = false; _cacheTried = false; _strictOff = false; _strictTried = false; _oview = {}; _hist = { day: "", bars: {} }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };
+  _setIO: (x) => { _io = x; }, _setBlocks: (x) => { _blk = x || {}; }, _setOptIO: (x) => { _optIO = x; }, _reset: () => { _busy = false; _blk = {}; _play = []; _swept = false; _qt = {}; _intra = { day: "", tab: {} }; _chase = { at: 0, tab: null }; _news = { day: "", at: 0, seeded: false, map: new Map() }; _vol = { day: "", at: 0, prof: null }; _cacheOff = false; _cacheTried = false; _strictOff = false; _strictTried = false; _oview = {}; _hist = { day: "", bars: {} }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };

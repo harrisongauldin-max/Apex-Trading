@@ -8,7 +8,7 @@
 const H = require("./helpers"); H.quiet();
 // These sections were written when the plan came at 9:36 and the first decision at 9:40; they keep that clock (it is a switch).
 // The deployed clock (the plan before the open, opening orders, the first decision at 9:35) is tested in agentopen.test.js.
-Object.assign(require(H.R("constants.js")), { AGENT_SLEEVE_FIRST_MIN: 580, AGENT_SLEEVE_PLAN_FROM: 576 });
+Object.assign(require(H.R("constants.js")), { AGENT_SLEEVE_FIRST_MIN: 580, AGENT_SLEEVE_PLAN_FROM: 576, AGENT_SLEEVE_DAY_LOSS_R: 4, AGENT_SLEEVE_RUN: false });   // 12/16: as deployed the day's loss limit is off and every row and entry carries how far the move has run; these tests keep the 12/15 build (both are switches; tests/agententry.test.js has the new one)
 const A = require(H.R("agentSleeve.js")), C = require(H.R("constants.js")), SIP = require(H.R("stocksInPlay.js"));
 A.CFG._pollMs = 0; A.CFG.OPT_TEST = null;
 const DAY = "2026-12-11";
@@ -82,7 +82,7 @@ const readCsv = (text) => { const rows = text.split("\n").map(r => r.split(","))
       const rt = A.riskTable(A.posTrades(s).map(t => ({ rk: t.risk, usd: t.pnl })));
       H.ok(rt.trades_sized_from_their_stop === 1 && Math.abs(rt.mean_result_in_risk_units - pt.pnl / pt.risk) < 0.006 && rec.in_risk_units.trades_sized_from_their_stop === 1 && A.riskTable([{ refBp: 3 }]) === null, "the record in risk units: dollars made over dollars risked; absent until a trade was sized from its stop", JSON.stringify(rt));
       const hd = A.eodCSV(s).split("\n")[0].split(","), row = A.eodCSV(s).split("\n")[2].split(",");
-      H.ok(hd.slice(-5).join() === "riskUsd,resultInRiskUnits,spreadAtEntryBp,enteredOn,nightsHeld" && Math.abs(+row[row.length - 5] - ts[1].risk) < 0.01 && Math.abs(+row[row.length - 4] - ts[1].pnl / ts[1].risk) < 0.006 && row[row.length - 3] === "1" && row[row.length - 1] === "0", "the trades file carries the dollars risked, the result in units and the spread it was opened at", row.slice(-5).join()); }
+      H.ok(hd.slice(-9).join() === "riskUsd,resultInRiskUnits,spreadAtEntryBp,enteredOn,nightsHeld,alreadyRunBp,alreadyRunVsAvgRange,placeInDayRangeItsWay,minSinceThatExtreme" && Math.abs(+row[row.length - 9] - ts[1].risk) < 0.01 && Math.abs(+row[row.length - 8] - ts[1].pnl / ts[1].risk) < 0.006 && row[row.length - 7] === "1" && row[row.length - 5] === "0" && row.slice(-4).join("") === "", "the trades file carries the dollars risked, the result in units and the spread it was opened at (the 12/16 entry columns follow, empty on this build)", row.slice(-9).join()); }
 
     // ---------- 4. the day's loss limit ----------
     w = world({ pxFor: { SPY: (sm) => (sm >= 598 ? 690 : 720), TLT: () => 86, GLD: () => 288 }, script: byTime({

@@ -1734,8 +1734,8 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
     const onlyT8 = String(req.query.tests || "").toUpperCase() === "T8";
     const onlyB2 = String(req.query.tests || "").toUpperCase() === "B2";
     const onlyB3 = String(req.query.tests || "").toUpperCase() === "B3";
-    const onlyT17 = String(req.query.tests || "").toUpperCase() === "T17", onlyT18 = String(req.query.tests || "").toUpperCase() === "T18";
-    const bigTest = onlyT17 ? "T17" : onlyT18 ? "T18" : null;
+    const onlyT17 = String(req.query.tests || "").toUpperCase() === "T17", onlyT18 = String(req.query.tests || "").toUpperCase() === "T18", onlyT19 = String(req.query.tests || "").toUpperCase() === "T19";
+    const bigTest = onlyT17 ? "T17" : onlyT18 ? "T18" : onlyT19 ? "T19" : null;
     // v1.7: T17 runs as a background job (eight tickers of 5-minute history, one after another: 10-20 minutes, longer than a
     // web request should stay open). &start=1 starts it (outside market hours only); every other call reports where it is.
     const marketHours = wd && h >= 9.25 && h < 16.25 && req.query.force !== "1";
@@ -1860,9 +1860,40 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
           J.progress[J.progress.length - 1] = "computed";
           return { result, report: FT.t18Report(result, J.sources), line: `${result.grade}${result.score ? ` (alpha t ${result.score.full.t == null ? "n/a" : result.score.full.t.toFixed(2)})` : result.note ? ` — ${result.note}` : ""}` };
         };
+        // T19 (12/16): 15-minute bars, split-adjusted, for the agent sleeve's twelve stocks and six funds, one symbol after another;
+        // each symbol's bars are reduced to one row a day and dropped before the next download.
+        const fetch15 = async (tk) => {
+          const out = []; let token = null, pages = 0, tries = 0; const tk0 = Date.now();
+          for (;;) {
+            if (Date.now() - tk0 > 240000) { J.sources[tk + " note"] = "stopped at the 4-minute budget"; break; }
+            const url = `${ALPACA_DATA}/stocks/${tk}/bars?timeframe=15Min&start=2016-01-01T00:00:00Z&end=${endT}&adjustment=split&feed=sip&limit=10000` + (token ? `&page_token=${encodeURIComponent(token)}` : "");
+            let r = null; try { r = await withTimeout(nf(url, { headers: alpacaHeaders() }), 30000); } catch (_) { r = null; }
+            if (r && r.status === 429 && tries < 6) { tries++; await new Promise(z => setTimeout(z, 3000 * tries)); continue; }
+            if (!r || !r.ok) { J.sources[tk + " note"] = `fetch stopped (HTTP ${r ? r.status : "timeout"}) after ${pages} pages`; break; }
+            const d = await r.json(); tries = 0;
+            if (Array.isArray(d.bars)) for (const b of d.bars) { const q = FB.etParts(b.t); if (q.m >= 570 && q.m < 960) out.push({ t: b.t, o: b.o, c: b.c }); }
+            token = d.next_page_token || null; pages++;
+            if (!token || pages > 150) break;
+          }
+          return { out, pages };
+        };
+        const runT19 = async () => {
+          const FC = require("./flowChase"), by = {}; let nBars = 0;
+          for (const tk of FC.ALL()) {
+            if (!alive()) return null;
+            J.progress.push(`${tk}: downloading`);
+            const got = await fetch15(tk); nBars += got.out.length;
+            by[tk] = got.out.length >= 5000 ? FC.rowsOf(got.out) : null;       // the bars are dropped here, before the next symbol
+            J.progress[J.progress.length - 1] = by[tk] ? `${tk}: ${got.out.length} bars, ${by[tk].days} days to ${by[tk].to}` : `${tk}: not enough history (${got.out.length} bars)`;
+          }
+          J.sources["Alpaca 15-minute bars (split-adjusted)"] = `${FC.ALL().length} symbols, ${nBars} bars`;
+          const dly = await benchmark(); if (!alive()) return null;
+          const result = FC.t19(by, dly, { asOf: asOfT });
+          return { result, report: FC.t19Report(result, J.sources), line: `${result.grade}${result.score ? ` (alpha t ${result.score.full.t == null ? "n/a" : result.score.full.t.toFixed(2)}${result.reversal ? "; the reversal reading is met" : ""})` : result.note ? ` — ${result.note}` : ""}` };
+        };
         (async () => {
           try {
-            const o = await (bigTest === "T17" ? runT17() : runT18());
+            const o = await (bigTest === "T17" ? runT17() : bigTest === "T18" ? runT18() : runT19());
             if (!o || !alive()) return;
             Object.assign(J, { result: o.result, report: o.report, state: "done", finishedAt: Date.now() });
             logEvent("scan", `[FLOW-HARNESS] ${bigTest} ran in ${((J.finishedAt - run) / 1000).toFixed(0)}s — ${o.line}`);
