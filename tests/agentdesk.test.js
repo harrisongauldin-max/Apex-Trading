@@ -8,7 +8,7 @@
 const H = require("./helpers"); H.quiet();
 // These sections were written when the plan came at 9:36 and the first decision at 9:40; they keep that clock (it is a switch).
 // The deployed clock (the plan before the open, opening orders, the first decision at 9:35) is tested in agentopen.test.js.
-Object.assign(require(H.R("constants.js")), { AGENT_SLEEVE_FIRST_MIN: 580, AGENT_SLEEVE_PLAN_FROM: 576 });
+Object.assign(require(H.R("constants.js")), { AGENT_SLEEVE_FIRST_MIN: 580, AGENT_SLEEVE_PLAN_FROM: 576, AGENT_SLEEVE_DAY_LOSS_R: 4 });   // 12/16: the day's loss limit is off as deployed; these tests keep it on at four units (it is a switch)
 const A = require(H.R("agentSleeve.js")), C = require(H.R("constants.js")), SIP = require(H.R("stocksInPlay.js"));
 A.CFG._pollMs = 0; A.CFG.OPT_TEST = null;
 const DAY = "2026-12-11";

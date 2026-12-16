@@ -245,7 +245,13 @@ for (const [name, payload, want] of [["no session yet", d0, /No session yet toda
     H.ok(/Looked closer at AAPL, XLK first/.test(lN) && /resting order/.test(lN) && /loss limit/.test(lN) && !/The fast model was called/.test(lN) && !/undefined|NaN|\[object|>null<|\$null/.test(allN), "deployed build, the log: a decision says what it looked at first; a resting order's fill and the loss limit are marked; nothing renders as undefined", (allN.match(/.{30}(undefined|NaN|\[object|>null<).{30}/) || [""])[0]);
     dN.day.lossStop = { at: "9:58", usd: -481.92 }; dN.day.resultUsd = -481.92;
     const RL = run(dN); RL.f.renderAgent(JSON.parse(JSON.stringify(dN)));
-    H.ok(/Today's loss limit was reached at 9:58 \( ?−\$481\.92\): nothing new is opened today\. What is open keeps its stops and targets\./.test(TX(RL.els["ag-head"].innerHTML)) && /\(100% used\)/.test(TX(RL.els["ag-today"].innerHTML)), "deployed build: the loss limit, once reached, is the first thing on the tab", TX(RL.els["ag-head"].innerHTML).slice(0, 300)); }
+    H.ok(/Today's loss limit was reached at 9:58 \( ?−\$481\.92\): nothing new is opened today\. What is open keeps its stops and targets\./.test(TX(RL.els["ag-head"].innerHTML)) && /\(100% used\)/.test(TX(RL.els["ag-today"].innerHTML)), "deployed build: the loss limit, once reached, is the first thing on the tab", TX(RL.els["ag-head"].innerHTML).slice(0, 300));
+    // 12/16: no daily loss limit (the build as deployed): the unit is still shown, the limit is said to be off, nothing reads "null" or "0 of those units"
+    const dO = JSON.parse(JSON.stringify(dN)); dO.day.lossStop = null; dO.day.lossLimitUsd = null; dO.day.resultUsd = -96; dO.trades.dayLossUnits = 0;
+    const RO = run(dO); RO.f.renderAgent(JSON.parse(JSON.stringify(dO)));
+    const hO = TX(RO.els["ag-head"].innerHTML), tO = TX(RO.els["ag-today"].innerHTML);
+    H.ok(/At risk per trade \$80\. No daily loss limit\./.test(tO) && /at most 50% of the budget\. There is no daily loss limit\./.test(hO) && !/Once the day is down/.test(hO) && !/% used/.test(tO) && !/undefined|NaN|null/.test(hO + tO),
+      "deployed build, no daily loss limit: the tab shows the risk per trade and says there is no limit", tO.slice(0, 300) + " | " + hO.slice(0, 700)); }
   // styles: the tab's own, scoped to it; nothing of the old layout is left in the page
   H.ok(/#tab-agent\{--ag-text:/.test(page) && (page.match(/\/\* ── AGENT TAB \(12\/15 rework\)/g) || []).length === 1 && !/id="ag-tiles"/.test(page) && [...page.matchAll(/\n(#tab-agent[^{\n]*|@media[^{\n]*)\{/g)].length > 40 && !/\n\.ag-[a-z-]+[ {.:]/.test(page), "the tab's styles are one block, every rule scoped to #tab-agent, so no other tab is restyled");
   H.done();

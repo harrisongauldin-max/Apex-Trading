@@ -198,7 +198,11 @@ const CFG = {
   // $1,500). POS_MAX_PCT caps one position's share of the budget, so a tight stop cannot take it all; the budget itself went
   // from 10% to 40% of the account so that three positions at the median stop (74 bp) fit. The numbers are mine.
   // AGENT_SLEEVE_RISK_SIZING false restores the share-of-budget sizing.
-  RISK_SIZING: C.AGENT_SLEEVE_RISK_SIZING !== false, RISK_PCT: 0.001, RISK_MIN_PCT: 25, POS_MAX_PCT: 50, DAY_LOSS_R: 4, OPT_MAX_LOSS_R: 4,
+  // 12/16 (Harrison: "we do not need a limit yet"): the day's loss limit is OFF (AGENT_SLEEVE_DAY_LOSS_R = 0). On its first day it
+  // was not reached, but from 11:50 to 13:45 the model opened nothing because it stood about one unit away, and my "under 1%"
+  // was wrong: with stops reached at a full unit (sd 0.82 units a trade on 12/16, not 0.46) a no-edge day touches -4 units on
+  // roughly 6-11% of days. A number above 0 turns it back on at that many units; everything it did is still in the code.
+  RISK_SIZING: C.AGENT_SLEEVE_RISK_SIZING !== false, RISK_PCT: 0.001, RISK_MIN_PCT: 25, POS_MAX_PCT: 50, DAY_LOSS_R: C.AGENT_SLEEVE_DAY_LOSS_R > 0 ? +C.AGENT_SLEEVE_DAY_LOSS_R : 0, OPT_MAX_LOSS_R: 4,
   // Who thinks, and how hard. All three take the same request shape (tool_choice auto + a strict tool + an effort level);
   // checked against Anthropic's migration guides for Sonnet 5.5, Opus 5.5 and Fable 5.2 on 12/11.
   MODEL:          C.AGENT_SLEEVE_MODEL || "claude-opus-5-5",          EFFORT: C.AGENT_SLEEVE_EFFORT || "medium",   MAX_TOKENS: 6000,       TIMEOUT_MS: 60000,
@@ -1035,10 +1039,12 @@ const SHARES_HELP = (CFG.RISK_SIZING ? [
   "`budget.one_position_at_most_pct_of_budget` percent of it, and a size larger than what is free is cut to fit (the decision line says so).",
   "`orders` lists only the symbols you want changed: long, short or flat. An empty list changes nothing. Asking for the opposite side of a",
   "position you hold closes it and opens the other side.",
-  "THE DAY'S LOSS LIMIT. `loss_limit` shows today's result, closed and open, shares and options together, against the limit (" + CFG.DAY_LOSS_R + " risk",
+  ...(CFG.DAY_LOSS_R > 0 ? ["THE DAY'S LOSS LIMIT. `loss_limit` shows today's result, closed and open, shares and options together, against the limit (" + CFG.DAY_LOSS_R + " risk",
   "units). When it is reached nothing new is opened for the rest of the day and standing entry orders are taken down; what is open keeps its",
   "stops and targets and you go on managing it. It is a circuit breaker for a runaway day, not a target: an ordinary losing day ends well",
-  "inside it. `record.in_risk_units` (in the plan and the review) is your record in units of what you risked: a loser far past -1 is a stop",
+  "inside it."] : ["THERE IS NO DAILY LOSS LIMIT. Each trade's size is its own limit. A losing morning is not a reason to stop taking good setups or",
+  "to take smaller ones; an earlier note of yours about a loss limit no longer applies."]),
+  "`record.in_risk_units` (in the plan and the review) is your record in units of what you risked: a loser far past -1 is a stop",
   "that did not hold.",
   "ADD AND TRIM. `add` buys more of a position you hold (same side), sized the same way against the position's CURRENT stop; `trim` closes",
   "the percent of the position you name in `size_pct` (10 to 90) and keeps the rest. A position is scored ONCE, as the share-weighted result",
@@ -1112,7 +1118,7 @@ const SYSTEM = {
     ...(CFG.REACH_ENABLED ? [
     "OVERNIGHT. Everything is closed at 15:55 unless you name it in `overnight`: the complete list of share positions to keep past the close,",
     "resent at every decision while you want them kept. At most " + CFG.OVERNIGHT_MAX + " positions, together at most " + CFG.OVERNIGHT_BUDGET_PCT + "% of the budget, each with a stop, only in the",
-    "six funds, only into a full session, and never after the day's loss limit; `today.overnight` shows what will and will not be kept and",
+    "six funds" + (CFG.DAY_LOSS_R > 0 ? ", only into a full session, and never after the day's loss limit" : " and only into a full session") + "; `today.overnight` shows what will and will not be kept and",
     "why, so trim before the close if it is too large. A kept position is the same trade tomorrow: its entry price, stop, target and risk",
     "stay, and it is scored once, from entry to exit, with the night in it. Its stop is NOT watched while the market is closed: a gap is",
     "taken at the open, and the loss can be larger than the risk you sized. Keep a position overnight for a reason that needs the night (a",
@@ -1832,7 +1838,7 @@ function riskUnit(s) {
   return s.unit > 0 ? s.unit : s.eq > 0 ? Math.max(1, Math.round(CFG.RISK_PCT * s.eq)) : null;
 }
 const fixUnit = (s) => { if (CFG.RISK_SIZING && !(s.unit > 0) && s.eq > 0) s.unit = Math.max(1, Math.round(CFG.RISK_PCT * s.eq)); };   // called where the day's equity is first read; the views never write
-const dayLossLimit = (s) => { const u = riskUnit(s); return u ? CFG.DAY_LOSS_R * u : null; };
+const dayLossLimit = (s) => { const u = riskUnit(s); return u && CFG.DAY_LOSS_R > 0 ? CFG.DAY_LOSS_R * u : null; };   // null = no limit for the day
 const optMaxLoss = (s) => { const u = riskUnit(s); return u ? CFG.OPT_MAX_LOSS_R * u : CFG.OPT_MAX_LOSS_USD; };
 // The shares for a new position (or for more of one that is held: `pos`), from the distance to its stop.
 // -> { qty, risk (dollars between entry and stop), cut: null | "the free budget" | "the position cap" } | { none: why }
@@ -2813,7 +2819,7 @@ async function runReview(s, now, state, log) {
     option_trades: (s.optTrades || []).map(t => ({ underlying: t.und, structure: t.type, legs: t.strike, expiry: t.exp, opened_by: t.by || null, max_loss_usd: t.maxLoss, result_pct_of_max_loss: t.pct, in: t.entryM != null ? hhmm(t.entryM) : null, out: hhmm(t.exitM), value_in: t.premIn, value_out: t.premOut, dollars: t.pnl, underlying_move_bp_its_way: t.dirBp, why_closed: clip(t.reason, 60) })),
     kept_overnight: (s.kept || []).length ? s.kept.map(k => { const p = peekBook(s)[k]; return p ? { symbol: k, side: dirWord(p.dir), shares: p.qty, entry: r2(p.entryRef || p.entryPx), stop: p.stop || null, at_the_close: r2(p.dayRef) } : { symbol: k }; }) : undefined,
     day_result_bp: r2(posTrades(s).reduce((a, t) => a + (t.refBp || 0), 0)), option_dollars: r2((s.optTrades || []).reduce((a, t) => a + (t.pnl || 0), 0)), orders_used: s.changes, early_wakes_used: s.wakes || 0, stopped_early: s.halt || null,
-    risk: riskUnit(s) ? { risk_per_share_trade_usd: riskUnit(s), day_loss_limit_usd: -dayLossLimit(s), day_result_usd: dayResultUsd(s, s.lastPx), loss_limit_reached_at: s.lossStop ? hhmm(s.lossStop.m) : null, today_in_risk_units: riskTable(todayTrades(s)) } : undefined,
+    risk: riskUnit(s) ? { risk_per_share_trade_usd: riskUnit(s), day_loss_limit_usd: dayLossLimit(s) ? -dayLossLimit(s) : null, day_result_usd: dayResultUsd(s, s.lastPx), loss_limit_reached_at: s.lossStop ? hhmm(s.lossStop.m) : null, today_in_risk_units: riskTable(todayTrades(s)) } : undefined,
     record: { closed_trades: sc.n, mean_bp_per_trade: r2(sc.meanBp), net_after_cost_bp: r2(sc.netMeanBp), win_rate: sc.n ? +sc.win.toFixed(2) : null, beat_share_of_coin_flip_twins: sc.n >= 10 ? +sc.twinPct.toFixed(2) : null, judged_at_trades: CFG.REVIEW_TRADES },
     notebook: mem.notebook || "", recent_lessons: (mem.lessons || []).slice(-5) };
   const weekEnd = isWeekEnd(s.day);
@@ -3960,7 +3966,7 @@ function eodSection(s, mem) {
   const models = Object.entries(s.byModel || {}).map(([k, v]) => `${esc(k)} ${v.calls} calls $${(+v.usd).toFixed(2)}`).join(", ") || esc(s.model);
   h += `<div style="${f};font-size:12px;margin-bottom:4px">Today: ${sum.trades} share trade(s), <b>${money(sum.pnl)}</b>, ${bp(sum.refBp)} at decision prices; ${sum.optTrades} option trade(s), <b>${money(sum.optPnl)}</b>; ${sum.orders} share order(s)${CFG.MAX_CHANGES > 0 ? " of " + CFG.MAX_CHANGES : ""}; ${CFG.FAST_ENABLED ? `${sum.fastActs} action(s) by the fast model; ` : ""}${sum.triggers} trigger order(s) fired; ${sum.wakes} early wake(s); ${sum.calls} model calls, about $${sum.usd.toFixed(2)} (${models})${s.thrift ? ". Budget share used: later decisions ran on the cheaper model" : ""}${s.halt ? `. <b>Stopped:</b> ${esc(s.halt)}` : ""}.</div>`;
   if (riskUnit(s)) { const rt = riskTable(todayTrades(s));
-    h += `<div style="${f};font-size:12px;margin-bottom:4px">Sized from the stop: $${riskUnit(s)} at risk a share trade (${+(CFG.RISK_PCT * 100).toFixed(2)}% of the account), day's loss limit −$${dayLossLimit(s)}${s.lossStop ? `, <b>reached at ${hhmm(s.lossStop.m)}</b> (${money(s.lossStop.usd)}): nothing new was opened after that` : ", not reached"}${rt ? `. Today in risk units: ${rt.total_in_risk_units >= 0 ? "+" : "−"}${Math.abs(rt.total_in_risk_units).toFixed(2)} over ${rt.trades_sized_from_their_stop} trade(s), worst ${rt.worst_trade_in_risk_units}` : ""}.${(s.play || []).length ? ` Stocks in play offered to it: ${s.play.map(x => esc(x.sym)).join(", ")}.` : ""}</div>`; }
+    h += `<div style="${f};font-size:12px;margin-bottom:4px">Sized from the stop: $${riskUnit(s)} at risk a share trade (${+(CFG.RISK_PCT * 100).toFixed(2)}% of the account)${dayLossLimit(s) ? `, day's loss limit −$${dayLossLimit(s)}${s.lossStop ? `, <b>reached at ${hhmm(s.lossStop.m)}</b> (${money(s.lossStop.usd)}): nothing new was opened after that` : ", not reached"}` : ", no daily loss limit"}${rt ? `. Today in risk units: ${rt.total_in_risk_units >= 0 ? "+" : "−"}${Math.abs(rt.total_in_risk_units).toFixed(2)} over ${rt.trades_sized_from_their_stop} trade(s), worst ${rt.worst_trade_in_risk_units}` : ""}.${(s.play || []).length ? ` Stocks in play offered to it: ${s.play.map(x => esc(x.sym)).join(", ")}.` : ""}</div>`; }
   { const decs = s.decs || [], strong = decs.filter(r => /strong model/.test(r.who || "")), fc = fillCost(s), b = (v) => (v == null ? "—" : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)} bp`);
     { const ef = exitFeedback(todayTrades(s)), ps = passedStats(s.passed), st = Object.keys(stopsOf(mem)), b = (v) => (v == null ? "—" : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)} bp`);
       if (ef) h += `<div style="${f};font-size:12px;margin-bottom:4px">Its exits today (${ef.trades_measured} trade(s) measured on 1-minute bars): mean best point ${b(ef.mean_best_point_bp)}, mean worst point ${b(ef.mean_worst_point_bp)}, mean result ${b(ef.mean_result_bp)}${ef.share_of_best_point_kept != null ? ` (${Math.round(ef.share_of_best_point_kept * 100)}% of the best point kept)` : ""}${ef.after_exit_30min_mean_bp != null ? `; 30 minutes after its exits the price had gone ${b(ef.after_exit_30min_mean_bp)} further its way (+ = it left early)` : ""}.</div>`;
