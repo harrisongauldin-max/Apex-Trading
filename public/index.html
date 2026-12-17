@@ -4102,7 +4102,8 @@ function renderAgent(d) {
   // ───── notebook and lessons ─────
   const ls = (d.lessons || []).slice().reverse();
   set('ag-notes', sec('Its notebook and lessons', '', (ls.length ? box(ls.map(x => `<div class="ag-row"><span><span class="ag-dim">${dayName(x.day)}</span> ${esc(x.lesson)}</span></div>`).join('')) : '')
-    + det('notebook', 'Its notebook (it rewrites this itself)', box(`<div class="ag-pad ag-prose">${d.notebook ? esc(d.notebook) : '<span class="ag-dim">Empty so far.</span>'}</div>`), !ls.length)));
+    + ((d.notesToday || []).length ? box(`<div class="ag-row"><span class="ag-dim">Notes it left today for tonight's review</span></div>` + d.notesToday.map(x => `<div class="ag-row"><span><span class="ag-dim">${esc(x.at)}</span> ${esc(x.text)}</span></div>`).join('')) : '')
+    + det('notebook', 'Its notebook (it rewrites this itself, in the morning plan and the evening review)', box(`<div class="ag-pad ag-prose">${d.notebook ? esc(d.notebook) : '<span class="ag-dim">Empty so far.</span>'}</div>`), !ls.length)));
 }
 // ── AGENT TAB (end) ──
 
