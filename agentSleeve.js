@@ -1582,8 +1582,25 @@ let _cacheOff = false, _cacheTried = false;
 // 12/14: the decide tool grew (attached exits, confidence, option triggers). If the API ever refuses a strict tool definition,
 // the same request goes once more with the tool not strict (every field is checked by the clean* functions either way) and
 // stays that way until the next restart, instead of the refusal stopping the day.
-let _strictOff = false, _strictTried = false;
-const _toolFor = (tool) => (_strictOff && tool && tool.strict ? Object.assign({}, tool, { strict: undefined }) : tool);
+// 12/17 (Harrison: "the decision tool is too large for strict mode ... get working on this"). On 12/16 the API refused the decide
+// request ("The compiled grammar is too large") and every tool of every request was then sent without strict. The limit is on
+// all strict tools of one request TOGETHER (Anthropic's structured-outputs page, read 12/17), and that request carries two: the
+// decide tool and look_closer. The same page's first remedy is to mark only the critical tool strict. So a refusal now steps
+// down one level at a time, for that kind of request only:
+//   0 = every tool as defined · 1 = the main tool strict, the second tool not · 2 = no tool strict (what ran on 12/16 and 12/17)
+// The level that worked is remembered with the tools' own fingerprint (mem.strictKnown), so a restart does not pay for the
+// refused attempts again; it is forgotten when a tool's schema changes or after STRICT_RETRY_DAYS. Whether the decide tool
+// compiles on its own cannot be tested from outside the API: the first live decision shows which level holds.
+let _strictLvl = {}, _strictInit = false;
+const STRICT_RETRY_DAYS = 7;
+const _toolsFor = (kind, tools) => { const lv = _strictLvl[kind] || 0; return tools.map((t, i) => (t && t.strict && (lv >= 2 || (lv === 1 && i > 0)) ? Object.assign({}, t, { strict: undefined }) : t)); };
+const _toolsKey = () => require("crypto").createHash("sha1").update(JSON.stringify(Object.values(TOOLS).map(t => [t.name, t.strict, t.input_schema]))).digest("hex").slice(0, 12);
+const strictWord = () => { const e = Object.entries(_strictLvl).filter(([, v]) => v > 0); return e.length ? e.map(([k, v]) => (v === 1 ? `${k}: the main tool strict, its second tool not` : `${k}: not strict`)).join("; ") : "on"; };
+function strictRecall(mem, now) {
+  if (_strictInit) return; _strictInit = true;
+  const k = mem && mem.strictKnown;
+  if (k && k.key === _toolsKey() && now - (k.at || 0) < STRICT_RETRY_DAYS * 864e5 && k.lv && typeof k.lv === "object") for (const [kind, v] of Object.entries(k.lv)) if (v === 1 || v === 2) _strictLvl[kind] = v;
+}
 function modelRequest(packet, kind = "decide", over = {}) {
   const k = KIND[kind], tool = TOOLS[over.tool || kind], ttl = _cacheOff || over.noCache ? null : CFG.CACHE[kind];
   const system = ttl ? [{ type: "text", text: SYSTEM[kind], cache_control: ttl === "1h" ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" } }] : SYSTEM[kind];   // the cache prefix is tools, then system
@@ -1597,7 +1614,7 @@ function modelRequest(packet, kind = "decide", over = {}) {
   // with the history tool the same first message is sent twice (the question round, then the writing round): mark it so the
   // second round reads it from the cache (5 minutes is ample; a model that writes at once pays a quarter more on this one call)
   if (over.history && !_cacheOff && !over.noCache) content[content.length - 1].cache_control = { type: "ephemeral" };
-  return { model: over.model || k.model(), max_tokens: k.maxTokens(), system, tools: (pre ? [tool, pre] : [tool]).map(_toolFor), tool_choice: k.forced ? { type: "tool", name: tool.name } : { type: "auto" }, output_config: { effort: over.effort || k.effort() },
+  return { model: over.model || k.model(), max_tokens: k.maxTokens(), system, tools: _toolsFor(kind, pre ? [tool, pre] : [tool]), tool_choice: k.forced ? { type: "tool", name: tool.name } : { type: "auto" }, output_config: { effort: over.effort || k.effort() },
            messages: [{ role: "user", content }].concat(over.more || []) };
 }
 const toolInput = (body, name) => { const blk = body && Array.isArray(body.content) ? body.content.find(z => z && z.type === "tool_use" && z.name === name) : null; return (blk && blk.input) || null; };
@@ -2273,7 +2290,15 @@ async function sendExt(symbol, side, qty, limit, clientId) {
 async function sendMarket(symbol, side, qty, clientId) {
   const r = await sendOrder({ symbol, qty: String(qty), side, type: "market", time_in_force: "day", client_order_id: clientId });
   if (r.ok && +r.order.filled_avg_price > 0) return { ok: true, px: +r.order.filled_avg_price, qty: +r.order.filled_qty || qty };
-  return { ok: false, msg: r.msg || "order filled without a price" };
+  return { ok: false, msg: r.msg || "order filled without a price", id: (r.order && r.order.id) || null, cid: clientId };
+}
+// what an order of ours ended up as, by its id or its client id -> { px, qty, status } (px null while nothing has filled) | null if it cannot be read
+async function fillOf(x) {
+  try {
+    const g = await io().trade(x && x.id ? `/orders/${x.id}` : `/orders:by_client_order_id?client_order_id=${encodeURIComponent(x.cid)}`);
+    const o = ok2(g) && g.body && g.body.id ? g.body : null;
+    return o ? { px: +o.filled_qty > 0 && +o.filled_avg_price > 0 ? +o.filled_avg_price : null, qty: +o.filled_qty || 0, status: o.status } : null;
+  } catch (_) { return null; }
 }
 // everything the broker holds. The share check reads it fresh and leaves the list for the option check that follows it
 // (one request for both); the option check uses that list once. Any order sent in between throws the list away.
@@ -2311,12 +2336,36 @@ async function syncBook(s, px, m, log) {
   if (!all) return "wait";
   s.needSync = false;
   const book = bookOf(s);
-  let st = "ok";
+  let st = "ok", working = false;
   for (const k of openSyms()) {
-    const bk = all[k] || { qty: 0, avg: null }, p = book[k], have = p ? p.dir * p.qty : 0;
+    const bk = all[k] || { qty: 0, avg: null }; let p = book[k], have = p ? p.dir * p.qty : 0;
     if (bk.qty === have) continue;
     if (!p && restPending(s, k)) continue;                              // a resting order of ours in this symbol has filled or is filling: restCheck books it with what was decided
     const ref = (px && px[k]) || (p && (p.entryRef || p.entryPx)) || bk.avg || 0;
+    // 12/17: our own exit, trim or add that was sent and not confirmed in time, now seen at the broker. It is booked as what it
+    // was: at its real fill, at the minute it was sent, with the reason it was sent for, and what is left of the position keeps
+    // its stop, target and time limit. (On 12/16 a time-stop exit that filled 18 seconds late was booked at the decision price
+    // as "book corrected from the broker", marked as an estimate, 75 cents from the cash.)
+    const xe = p && s.pendX && s.pendX[k];
+    if (xe && xe.dir === p.dir && m - xe.m <= CFG.PEND_MIN) {
+      const moved = (bk.qty - have) * p.dir * (xe.kind === "add" ? 1 : -1);   // shares added to it (an add) or taken off it (an exit, a trim)
+      if (moved > 0 && moved <= xe.qty) {
+        const f = await fillOf(xe), fp = f && f.px > 0 ? f.px : null;
+        if (f && !fp && !TERMINAL.includes(f.status)) { working = true; continue; }   // the broker still has the order as working and reports no fill: nothing is booked on a guess, the next read looks again
+        if (xe.kind === "add") {
+          applyAdd(s, k, moved, fp || xe.ref, xe.ref); s.changes++;
+          log(fp ? "trade" : "warn", `[AGENT-SLEEVE] ADD confirmed late: ${moved} ${k} @ $${(fp || xe.ref).toFixed(2)}${fp ? "" : " (the fill price could not be read: the decision price is used)"} (sent ${hhmm(xe.m)}; now ${dirWord(p.dir)} ${bookOf(s)[k].qty})`);
+        } else {
+          const part = moved < p.qty ? moved : undefined, t = applyExit(s, k, fp || xe.ref, xe.ref, xe.m, fp ? xe.reason : `${xe.reason} (fill price not read)`, !fp, part); s.changes++;
+          if (part && xe.reason === "trim: scale-out" && bookOf(s)[k] && bookOf(s)[k].so) bookOf(s)[k].so.done = true;   // that scale-out has happened: it is not sent again
+          log(fp ? "trade" : "warn", `[AGENT-SLEEVE] ${part ? "TRIM" : "EXIT"} confirmed late: ${dirWord(p.dir)} ${moved} ${k} @ $${(fp || xe.ref).toFixed(2)}${fp ? "" : " (the fill price could not be read: the decision price is used, marked as an estimate)"} (decision $${xe.ref.toFixed(2)}, ${xe.reason}, sent ${hhmm(xe.m)}) ${money(t.pnl)} ${bp(t.retBp)}`);
+        }
+        delete s.pendX[k]; st = "adopted";
+        const p2 = bookOf(s)[k];
+        if (bk.qty === (p2 ? p2.dir * p2.qty : 0)) continue;                 // the book now equals the broker
+      }
+    }
+    p = bookOf(s)[k]; have = p ? p.dir * p.qty : 0;
     log("warn", `[AGENT-SLEEVE] book ${have} ${k} but the broker holds ${bk.qty} ${k} — adopting the broker's position`);
     if (p) applyExit(s, k, ref, ref, m, "book corrected from the broker", true);
     const pe = !p && s.pend && s.pend[k], late = pe && Math.sign(bk.qty) === pe.dir && m - pe.m <= CFG.PEND_MIN;   // our own unconfirmed entry, now seen filled
@@ -2324,7 +2373,9 @@ async function syncBook(s, px, m, log) {
     else if (bk.qty !== 0) applyEntry(s, Math.sign(bk.qty), Math.abs(bk.qty), bk.avg || ref, ref, m, "adopted", k);
     st = "adopted";
   }
+  if (working) { s.needSync = true; return "wait"; }                   // an unconfirmed order of ours is still working: nothing else is done until it is settled (it stops being waited for after PEND_MIN)
   if (s.pend) for (const k of Object.keys(s.pend)) delete s.pend[k];    // the broker has been read with no order of ours working: every pending entry is settled either way
+  if (s.pendX) for (const k of Object.keys(s.pendX)) delete s.pendX[k];  // and every pending exit, trim or add
   return st;
 }
 
@@ -2341,6 +2392,7 @@ async function exitNow(s, k, ref, m, reason, log, kind = "", part) {
   const r = await sendMarket(k, wasDir > 0 ? "sell" : "buy", qty, cid(s.day, m, kind + (trim ? "trm" : "out") + (s.outTry || ""), k));
   if (r.ok) { s.changes++; const t = applyExit(s, k, r.px, ref, m, reason, false, qty); log("trade", `[AGENT-SLEEVE] ${word.toUpperCase()} ${dirWord(wasDir)} ${qty} ${k} @ $${r.px.toFixed(2)} (decision $${ref.toFixed(2)}, ${reason}) ${money(t.pnl)} ${bp(t.retBp)}`); return true; }
   s.outTry = (s.outTry || 0) + 1; s.needSync = true;
+  (s.pendX || (s.pendX = {}))[k] = { kind: "out", id: r.id || null, cid: r.cid || null, qty, dir: wasDir, ref, m, reason };   // if the broker turns out to have filled it, it is this exit
   log("error", `[AGENT-SLEEVE] exit order not confirmed (${r.msg}) — ${qty} ${k} ${dirWord(wasDir)}; the broker's positions are read before anything else`);
   return false;
 }
@@ -2356,6 +2408,7 @@ async function enterNow(s, k, dir, ref, m, eq, log, share, kind = "", setup, add
     const ra = await sendMarket(k, dir > 0 ? "buy" : "sell", qty, cid(s.day, m, kind + "add", k));
     if (ra.ok) { s.changes++; applyAdd(s, k, ra.qty || qty, ra.px, ref); log("trade", `[AGENT-SLEEVE] ADD ${ra.qty || qty} ${k} @ $${ra.px.toFixed(2)} (decision $${ref.toFixed(2)}) at ${hhmm(m)} (${size}; now ${dirWord(dir)} ${bookOf(s)[k].qty})`); return true; }
     s.needSync = true;
+    (s.pendX || (s.pendX = {}))[k] = { kind: "add", id: ra.id || null, cid: ra.cid || null, qty, dir, ref, m, reason: "add" };
     log("error", `[AGENT-SLEEVE] add order not confirmed (${ra.msg}) — the broker's positions are read before anything else`);
     return false;
   }
@@ -2704,6 +2757,7 @@ function fixedSplit(kind, packet, s) {
   return s.fixN > CFG.FIXED_MAX_VERSIONS ? null : sp;
 }
 async function callModel(kind, packet, s, mem, now, over = {}) {
+  strictRecall(mem, now);
   const split = over.split === undefined ? fixedSplit(kind, packet, s) : over.split;
   const rq = modelRequest(packet, kind, split ? Object.assign({}, over, { split }) : over);
   s.calls++; mem.month.calls++; s.lastCallAt = now;
@@ -2719,13 +2773,25 @@ async function callModel(kind, packet, s, mem, now, over = {}) {
     if (ok2(resp)) s.cacheOff = `the API refused a cached ${kind} request; caching is off until the next restart`;
     else _cacheOff = false;                                                // the refusal was about something else
   }
-  const e4b = resp && resp.status === 400 ? (resp.body && resp.body.error) || {} : null;
-  if (e4b && !_strictOff && !_strictTried && rq.tools.some(x => x.strict) && /tool|schema|strict|input_schema|grammar/i.test(String(e4b.message || "")) && !/tool_choice/i.test(String(e4b.message || ""))) {
-    _strictOff = true; _strictTried = true;
-    try { resp = await io().model(modelRequest(packet, kind, split && !_cacheOff ? Object.assign({}, over, { split }) : over), tmo); } catch (e) { resp = null; }
-    if (ok2(resp)) s.strictOff = `the API refused the strict ${kind} tool (${clip(e4b.message, 120)}); tools are sent without strict until the next restart`;
-    else _strictOff = false;                                               // the refusal was about something else
-  }
+  // a refusal of the tools' strict schemas: step down one level and send the same request again (see _strictLvl)
+  { const lv0 = _strictLvl[kind] || 0; let cur = rq, first = null;
+    for (let step = 0; step < 2; step++) {
+      const e4b = resp && resp.status === 400 ? (resp.body && resp.body.error) || {} : null, nStrict = cur.tools.filter(x => x.strict).length;
+      if (!e4b || !nStrict || !/tool|schema|strict|input_schema|grammar/i.test(String(e4b.message || "")) || /tool_choice/i.test(String(e4b.message || ""))) break;
+      first = first || e4b;
+      _strictLvl[kind] = (_strictLvl[kind] || 0) === 0 && nStrict > 1 ? 1 : 2;
+      cur = modelRequest(packet, kind, split && !_cacheOff ? Object.assign({}, over, { split }) : over);
+      try { resp = await io().model(cur, tmo); } catch (e) { resp = null; }
+    }
+    if (first) {
+      if (ok2(resp)) {
+        const lv = _strictLvl[kind];
+        (s.strictNote = s.strictNote || {})[kind] = lv === 1 ? `the API refused the ${kind} request's two strict tools together (${clip(first.message, 120)}); ${cur.tools[0].name} is strict, ${cur.tools.slice(1).map(t => t.name).join(", ")} is not`
+                                                             : `the API refused the strict ${kind} tool (${clip(first.message, 120)}); tools are sent without strict until the next restart`;
+        s.strictOff = Object.values(s.strictNote).join(" | ");
+        mem.strictKnown = { key: _toolsKey(), at: now, lv: Object.assign({}, _strictLvl) };
+      } else _strictLvl[kind] = lv0;                                       // the refusal was about something else, or the retry did not get through: nothing is concluded
+    } }
   meta.ms = Date.now() - t0;
   if (ok2(resp)) {
     const { tin, tout, read, cost } = usageCost(rq.model, resp.body && resp.body.usage);
@@ -3568,6 +3634,8 @@ async function watch(s, p, now, state, log, deps) {
       : lp > 0 && pp.so && !pp.so.done && (pp.dir > 0 ? lp >= pp.so.px : lp <= pp.so.px) ? "scale" : pp.until != null && p.min >= pp.until ? "time" : null;
     if (why) due.push({ k, why, lp });
   }
+  // 12/17: an exit, trim or add of ours that was not confirmed in time is settled at the next price read, not at the next 5-minute decision
+  if (!due.length && s.needSync && s.pendX && Object.keys(s.pendX).length && (await syncBook(s, Object.assign({}, s.lastPx, live), mm, log)) === "adopted") did = true;
   if (due.length) {
     const px = Object.assign({}, s.lastPx, live);
     if ((await syncBook(s, px, mm, log)) !== "wait") {                // never act on a book that cannot be checked; tried again at the next read
@@ -3575,6 +3643,7 @@ async function watch(s, p, now, state, log, deps) {
         const pp = bookOf(s)[d.k], at = d.lp > 0 ? d.lp : px[d.k];
         if (!pp || !(at > 0)) continue;
         if (d.why === "scale") {                                        // the first target: part is sold, the rest stays with the exits it has
+          if (!pp.so || pp.so.done) continue;                             // 12/17: the book was just read again; a scale-out sent earlier and confirmed late has already happened
           const q = Math.max(1, Math.min(pp.qty - 1, Math.round(pp.qty * pp.so.pct / 100))), before = snapBefore(s, px), lvl = pp.so.px, was = pp.qty;
           pp.so.done = true;
           if (was < 2) continue;
@@ -4084,7 +4153,7 @@ function eodDay(s, mem) {
               headlines_shown: (s.news || []).length, of_which_about_a_stock: (s.news || []).filter(x => x.k).length, headlines_file_complete: (s.news || []).length < CFG.NEWS_LOG_MAX, closer_looks: s.looks || 0, entries_by_resting_order: (s.trades || []).filter(t => t.by === "resting order" && !t.part).length, share_orders_filled: s.changes || 0, option_entries: s.optChanges || 0,
               rows_in_decisions_file: decs.length, decisions_file_complete: decs.length < 600 && (s.log || []).length < 220 },
     spend: { usd: +(+s.usd || 0).toFixed(4), day_share_usd: s.allow != null ? +(+s.allow).toFixed(2) : null, calls: s.calls || 0, tokens_in: s.tokIn || 0, tokens_out: s.tokOut || 0,
-             by_model: Object.entries(s.byModel || {}).map(([model, v]) => ({ model, calls: v.calls, usd: +(+v.usd).toFixed(4), tokens_in: v.tin != null ? v.tin : null, of_which_read_from_cache: v.read || 0, tokens_out: v.tout != null ? v.tout : null })), prompt_cache: s.cacheOff || (_cacheOff ? "off" : "on"), strict_tools: s.strictOff || (_strictOff ? "off" : "on"), fixed_block_versions_today: s.fixN || 0, fixed_block: (s.fixN || 0) > CFG.FIXED_MAX_VERSIONS ? "sent plainly: its text changed too often" : "cached", fixed_block_changes: (s.fixLog || []).length ? s.fixLog.map(x => `${x.m || "?"}: ${x.keys.join(", ")}`) : undefined,
+             by_model: Object.entries(s.byModel || {}).map(([model, v]) => ({ model, calls: v.calls, usd: +(+v.usd).toFixed(4), tokens_in: v.tin != null ? v.tin : null, of_which_read_from_cache: v.read || 0, tokens_out: v.tout != null ? v.tout : null })), prompt_cache: s.cacheOff || (_cacheOff ? "off" : "on"), strict_tools: s.strictOff || strictWord(), fixed_block_versions_today: s.fixN || 0, fixed_block: (s.fixN || 0) > CFG.FIXED_MAX_VERSIONS ? "sent plainly: its text changed too often" : "cached", fixed_block_changes: (s.fixLog || []).length ? s.fixLog.map(x => `${x.m || "?"}: ${x.keys.join(", ")}`) : undefined,
              answer_seconds_strong: ms.length ? { median: +(ms[Math.floor(ms.length / 2)] / 1000).toFixed(1), slowest: +(ms[ms.length - 1] / 1000).toFixed(1) } : null,
              month_usd: +((mem.month || {}).usd || 0).toFixed(2), month_calls: (mem.month || {}).calls || 0 },
     results: { day_result_usd: riskUnit(s) ? dayResultUsd(s, s.lastPx) : null, in_risk_units: riskTable(todayTrades(s)), share_trades: sum.trades, share_usd: sum.pnl, share_bp_at_decision_prices: sum.refBp, share_bp_at_fills: r2(posTrades(s).reduce((a, t) => a + (t.retBp || 0), 0)), fills_against_decision_prices: fillCost(s),
@@ -4151,4 +4220,4 @@ function eodSection(s, mem) {
 
 module.exports = { tapeOf, runCols, runAtTape, RUN_COLS, entryRecord, backfillRuns, chaseLoad, chaseView, _setChase: (t) => { _chase = { at: Date.now(), tab: t || null }; }, positionsView, sendExt, overnightCheck, carryOver, EXPIRIES, quotesNow, quoteBlock, quotesView, assetsNow, assetBlock, eventsOn, eventClock, earningsFrom, earningsNow, readEarnings, preOf, PRE_OPEN, watchFrom, cleanIntra, intraTable, intraAnswer, intraLabel, INTRA_WHEN, INTRA_THEN, unknownSyms, playList, playView, chartOf, cleanLook, callDecide, sizeFromStop, riskUnit, dayLossLimit, optMaxLoss, dayResultUsd, lossCheck, riskTable, restKind, placeRest, dropRests, restCheck, restOf, isRestOrder, cleanAlarms, alarmsOf, setAlarms, NAMES, replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
   buildDay, barAt, buildPacket, modelRequest, parseDecision, hardError, plan, etParts, freshDay, memOf, summarize,
-  _setIO: (x) => { _io = x; }, _setBlocks: (x) => { _blk = x || {}; }, _setOptIO: (x) => { _optIO = x; }, _reset: () => { _busy = false; _blk = {}; _play = []; _swept = false; _qt = {}; _intra = { day: "", tab: {} }; _chase = { at: 0, tab: null }; _news = { day: "", at: 0, seeded: false, map: new Map() }; _vol = { day: "", at: 0, prof: null }; _cacheOff = false; _cacheTried = false; _strictOff = false; _strictTried = false; _oview = {}; _hist = { day: "", bars: {} }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };
+  _setIO: (x) => { _io = x; }, _setBlocks: (x) => { _blk = x || {}; }, _setOptIO: (x) => { _optIO = x; }, _strict: () => Object.assign({}, _strictLvl), _toolsKey, _reset: () => { _strictLvl = {}; _strictInit = false; _busy = false; _blk = {}; _play = []; _swept = false; _qt = {}; _intra = { day: "", tab: {} }; _chase = { at: 0, tab: null }; _news = { day: "", at: 0, seeded: false, map: new Map() }; _vol = { day: "", at: 0, prof: null }; _cacheOff = false; _cacheTried = false; _oview = {}; _hist = { day: "", bars: {} }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };
