@@ -133,14 +133,31 @@ async function sendResendEmail(subject, html, attachments = []) {
   }
 }
 
+// 12/18 (Harrison's EOD email read "1 trade executed today. Realized today: +$20.00" on a day the account made $799): the
+// subject, the realized tile and the closing line counted the option book only. This is every sleeve's closed trades for the
+// ET day `dayET`, each from its own state. A sleeve that is off, in shadow, or still holding another day's state adds nothing.
+// -> { n, usd, parts: [{ name, n, usd, what }], text }
+function sleeveDays(st, dayET) {
+  const parts = [], r2 = (x) => +(+x || 0).toFixed(2), sum = (a, f) => a.reduce((x, t) => x + (Number.isFinite(+f(t)) ? +f(t) : 0), 0);
+  const etDay = (ms) => new Date(ms).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const add = (name, n, usd, what) => { if (n > 0) parts.push({ name, n, usd: r2(usd), what: what || `${n}` }); };
+  const live = (s) => !!s && s.day === dayET && s.mode === "live";
+  try { const ct = ((st && st.closedTrades) || []).filter(t => t && t.closeTime && etDay(t.closeTime) === dayET); add("option book", ct.length, sum(ct, t => (typeof t.pnl === "number" ? t.pnl : 0))); } catch (_) {}
+  try { const s = st && st._qmom; if (live(s)) add("QQQ momentum", (s.trades || []).length, sum(s.trades || [], t => t.pnl)); } catch (_) {}
+  try { const s = st && st._agentSleeve;
+    if (live(s)) { const sh = require('./agentSleeve').posTrades(s).length, op = (s.optTrades || []).filter(t => t && !t.shadow && !t.test && t.pnl != null);
+      add("agent", sh + op.length, sum(s.trades || [], t => t.pnl) + sum(op, t => t.pnl), [sh ? `${sh} share` : "", op.length ? `${op.length} option` : ""].filter(Boolean).join(" + ")); } } catch (_) {}
+  try { const s = st && st._sip; if (live(s)) { const cl = (s.cands || []).filter(c => c && c.status === "closed"); add("stocks in play", cl.length, sum(cl, c => c.pnl)); } } catch (_) {}
+  const money = (v) => `${v >= 0 ? "+" : "−"}$${Math.abs(v).toFixed(2)}`;
+  return { n: parts.reduce((a, p) => a + p.n, 0), usd: r2(parts.reduce((a, p) => a + p.usd, 0)), parts, text: parts.map(p => `${p.name} ${p.what} (${money(p.usd)})`).join(" · ") };
+}
+
 async function sendEmail(type) {
   if (!RESEND_API_KEY || !GMAIL_USER) { logEvent("warn", "Email not configured"); return; }
   // 9/27 FIX (Harrison): subject now shows REALIZED daily P&L (today's closed trades), matching the body's
   // Realized tile. Was (cash - dayStartCash) = a cash-flow delta that matched NEITHER the body nor reality.
-  const _subjToday = new Date().toISOString().slice(0,10);
-  const _subjRealized = (state.closedTrades || [])
-    .filter(t => t.closeTime && new Date(t.closeTime).toISOString().slice(0,10) === _subjToday)
-    .reduce((s,t) => s + (typeof t.pnl === "number" ? t.pnl : 0), 0);
+  // 12/18: all sleeves, not the option book alone (sleeveDays)
+  const _subjRealized = sleeveDays(state, new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" })).usd;
   const subject = type === "morning"
     ? `APEX Morning Briefing - ${new Date().toLocaleDateString()}`
     : `APEX EOD Report - Realized ${_subjRealized>=0?"+":""}$${_subjRealized.toFixed(2)}`;
@@ -794,10 +811,10 @@ function buildEmailHTML(type) {
   // UNREALIZED (open-position mark-to-market = "how did my holdings reprice"). The old single "Daily P&L"
   // was the combined mark, so a green TRADING day read as a loss when a held call was marked down
   // (e.g. 9/23 traded +$186 but showed -$1036 from the SPY-764C markdown). Now shown as two lines.
-  const _todayStr = new Date().toISOString().slice(0,10);
-  const _realizedToday = (state.closedTrades || [])
-    .filter(t => t.closeTime && new Date(t.closeTime).toISOString().slice(0,10) === _todayStr)
-    .reduce((s,t) => s + (typeof t.pnl === "number" ? t.pnl : 0), 0);
+  // 12/18: the closed trades of every sleeve (sleeveDays), not the option book alone. The week and month lines below are
+  // still the option book's, and say so.
+  const _sleeves = sleeveDays(state, new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" }));
+  const _realizedToday = _sleeves.usd;
   const _totalDaily = (state._alpacaTruth && typeof state._alpacaTruth.totalPnL === "number")
     ? state._alpacaTruth.totalPnL
     : (curPortfolio - (state.dayOpenEquity != null ? state.dayOpenEquity : state.dayStartCash));
@@ -849,7 +866,7 @@ function buildEmailHTML(type) {
     <div style="font-size:18px;font-weight:700;color:#00ff88">${fmt(state.cash)}</div>
   </div>
   <div style="background:#0a1628;border:1px solid #0d3050;border-radius:8px;padding:14px">
-    <div style="font-size:10px;color:#336688">REALIZED P&L (today's trades)</div>
+    <div style="font-size:10px;color:#336688">REALIZED P&L (today's trades, all sleeves)</div>
     <div style="font-size:18px;font-weight:700;color:${parseFloat(realizedDay)>=0?"#00ff88":"#ff5555"}">${parseFloat(realizedDay)>=0?"+":""}$${realizedDay}</div>
     <div style="font-size:9px;color:#557799;margin-top:4px">Open positions (since entry): <span style="color:${parseFloat(unrealizedDay)>=0?"#00c488":"#dd7777"}">${parseFloat(unrealizedDay)>=0?"+":""}$${unrealizedDay}</span> · Account change today${(state._alpacaTruth && /^alpaca/.test(state._alpacaTruth.dayBaselineSource || "")) ? " <span style=\"font-size:8px\">(vs Alpaca's prior close)</span>" : ""}: <span style="color:${parseFloat(daily)>=0?"#00c488":"#dd7777"}">${parseFloat(daily)>=0?"+":""}$${daily}</span></div>
   </div>
@@ -867,8 +884,8 @@ function buildEmailHTML(type) {
   <h3 style="color:#336688;font-size:11px;margin:0 0 10px;text-transform:uppercase">Performance</h3>
   <table style="width:100%;font-size:12px;border-collapse:collapse">
     <tr><td style="color:#336688;padding:3px 0">Realized P&L <span style="font-size:9px">(last ${trades.length} trades)</span></td><td style="text-align:right;color:${pnl>=0?"#00ff88":"#ff5555"};font-weight:700">${pnl>=0?"+":""}${fmt(pnl)}</td></tr>
-    <tr><td style="color:#336688;padding:3px 0">Week-to-date realized <span style="font-size:9px">(since Mon)</span></td><td style="text-align:right;color:${parseFloat(weekly)>=0?"#00ff88":"#ff5555"};font-weight:700">${parseFloat(weekly)>=0?"+":""}$${weekly}${weeklyCut}</td></tr>
-    <tr><td style="color:#336688;padding:3px 0">Month-to-date realized</td><td style="text-align:right;color:${parseFloat(monthly)>=0?"#00ff88":"#ff5555"};font-weight:700">${parseFloat(monthly)>=0?"+":""}$${monthly}${monthlyCut}</td></tr>
+    <tr><td style="color:#336688;padding:3px 0">Week-to-date realized <span style="font-size:9px">(option book, since Mon)</span></td><td style="text-align:right;color:${parseFloat(weekly)>=0?"#00ff88":"#ff5555"};font-weight:700">${parseFloat(weekly)>=0?"+":""}$${weekly}${weeklyCut}</td></tr>
+    <tr><td style="color:#336688;padding:3px 0">Month-to-date realized <span style="font-size:9px">(option book)</span></td><td style="text-align:right;color:${parseFloat(monthly)>=0?"#00ff88":"#ff5555"};font-weight:700">${parseFloat(monthly)>=0?"+":""}$${monthly}${monthlyCut}</td></tr>
     <tr><td style="color:#336688;padding:3px 0">Win Rate</td><td style="text-align:right;font-weight:700">${trades.length?Math.round(wins.length/trades.length*100)+"% ("+wins.length+"/"+trades.length+")":"N/A"}</td></tr>
     <tr><td style="color:#336688;padding:3px 0">VIX</td><td style="text-align:right;font-weight:700;color:${state.vix>25?"#ff9944":"#00ff88"}">${state.vix}</td></tr>
     <tr><td style="color:#336688;padding:3px 0">Circuit Breaker</td><td style="text-align:right;font-weight:700;color:${state.circuitOpen?"#00ff88":"#ff5555"}">${state.circuitOpen?"OPEN":"TRIPPED"}</td></tr>
@@ -898,7 +915,7 @@ ${type === "morning" ? `
 </div>` : `
 <div style="background:rgba(0,196,255,0.05);border:1px solid rgba(0,196,255,0.15);border-radius:8px;padding:14px">
   <h3 style="color:#00c4ff;font-size:11px;margin:0 0 6px">END OF DAY SUMMARY</h3>
-  <p style="font-size:12px;color:#cce8ff;margin:0">Market closed. ${state.todayTrades} trade${state.todayTrades!==1?"s":""} executed today. Realized today: ${parseFloat(realizedDay)>=0?"+":""}$${realizedDay} · account change (incl. open positions): ${parseFloat(daily)>=0?"+":""}$${daily}. APEX resumes scanning tomorrow at 10:00 AM ET.</p>
+  <p style="font-size:12px;color:#cce8ff;margin:0">Market closed. ${_sleeves.n} trade${_sleeves.n!==1?"s":""} closed today${_sleeves.parts.length ? `: ${_sleeves.text}` : ""}. Realized today: ${parseFloat(realizedDay)>=0?"+":""}$${realizedDay} · account change (incl. open positions): ${parseFloat(daily)>=0?"+":""}$${daily}. APEX resumes scanning tomorrow at 10:00 AM ET.</p>
 </div>`}
 
 <p style="font-size:10px;color:#336688;text-align:center;margin-top:16px">APEX · autonomous SPY/QQQ options · paper trading · not financial advice</p>
@@ -1588,5 +1605,5 @@ module.exports = {
   sendEmail, sendResendEmail, buildEmailHTML, getBenchmarkComparison,
   buildMonthlyReport, sendMorningBriefing, premarketAssessment,
   updateAfterHoursContext, initReporting, setReportingContext,
-  buildJournalBreakdown, checkFillsAgainstOutcomes, buildRecordCheckSection, buildRedisUsageLine, gateShadowCSV, buildGateShadowSection, buildTrendShadowSection,
+  buildJournalBreakdown, checkFillsAgainstOutcomes, buildRecordCheckSection, buildRedisUsageLine, sleeveDays, gateShadowCSV, buildGateShadowSection, buildTrendShadowSection,
 };

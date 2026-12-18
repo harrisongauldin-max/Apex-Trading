@@ -32,7 +32,21 @@ const monday = dPlus(-((dow + 6) % 7));
   const grab = (k, n = 70) => { const i = txt.indexOf(k); return i < 0 ? "" : txt.slice(i, i + n); };
   H.ok(/Open positions \(since entry\): \$-185\.00/.test(txt), "open positions since entry from Alpaca", grab("Open positions"));
   H.ok(/Account change today: \+\$604\.00/.test(txt) && !/vs Alpaca's prior close/.test(txt), "account change on the snapshot basis, no fallback label", grab("Account change"));
-  H.ok(/Week-to-date realized \(since Mon\) \+\$60\.00/.test(txt), "week-to-date realized from closed trades", grab("Week-to-date"));
+  H.ok(/Week-to-date realized \(option book, since Mon\) \+\$60\.00/.test(txt) && /Month-to-date realized \(option book\)/.test(txt), "week-to-date realized from closed trades, labelled as the option book's", grab("Week-to-date"));
+  // 12/18: the closing line, the tile and the subject count every sleeve's closed trades, not the option book alone
+  H.ok(/Market closed\. 1 trade closed today: option book 1 \(−\$40\.00\)\. Realized today: \$-40\.00 · account change/.test(txt), "with only the option book trading, the closing line names it and its one trade", grab("Market closed", 150));
+  { const keep = [st._qmom, st._sip, st._agentSleeve];
+    st._qmom = { day: etDay, mode: "live", trades: [{ pnl: 637.01 }] };
+    st._sip = { day: etDay, mode: "live", cands: [{ status: "closed", pnl: 5.10 }, { status: "closed", pnl: -5.29 }, { status: "not triggered" }] };
+    st._agentSleeve = { day: etDay, mode: "live", trades: [{ sym: "SPY", pid: 1, qty: 8, pnl: 7.76, part: true, entryM: 572 }, { sym: "SPY", pid: 1, qty: 7, pnl: 85.30, entryM: 572 }], optTrades: [{ pnl: 49 }, { pnl: 12, shadow: true }] };
+    const sd = rep.sleeveDays(st, etDay), t3 = rep.buildEmailHTML("eod").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    H.ok(sd.n === 6 && sd.usd === 738.88 && sd.parts.map(p => p.name).join() === "option book,QQQ momentum,agent,stocks in play" && sd.parts[2].what === "1 share + 1 option" && sd.parts[2].usd === 142.06,
+      "every sleeve's closed trades are counted from its own state: a position sold in two pieces is one trade, a shadow option is not counted", JSON.stringify(sd));
+    H.ok(/Market closed\. 6 trades closed today: option book 1 \(−\$40\.00\) · QQQ momentum 1 \(\+\$637\.01\) · agent 1 share \+ 1 option \(\+\$142\.06\) · stocks in play 2 \(−\$0\.19\)\. Realized today: \+\$738\.88/.test(t3) && /REALIZED P&amp;L \(today's trades, all sleeves\) \+\$738\.88|REALIZED P&L \(today's trades, all sleeves\) \+\$738\.88/.test(t3),
+      "the closing line and the tile show all of them (12/17: the email said 1 trade, +$20.00, on a +$799 day)", (t3.match(/Market closed.{0,220}/) || [""])[0]);
+    st._qmom.day = "2026-01-02"; st._sip.mode = "shadow";
+    H.ok(rep.sleeveDays(st, etDay).parts.map(p => p.name).join() === "option book,agent", "a sleeve holding another day's state, or running in shadow, adds nothing");
+    [st._qmom, st._sip, st._agentSleeve] = keep; }
   H.ok(!/Weekly P&L|Monthly Revenue|Unrealized \(open marks\)/.test(txt), "retired mixed-basis lines are gone");
   H.ok(/Sleeve/.test(txt) && /Trend-swing/.test(txt) && !/\?\/100/.test(txt), "positions table shows the sleeve, not the retired score");
   H.ok(/autonomous SPY\/QQQ options/.test(txt) && !/Spread Trader/.test(txt), "footer updated");
