@@ -59,8 +59,8 @@ function intraHist(n, base = 100) {
       await w.run(570, 571); w.fillRest(w.restOrders()[0].id, 721.55);
       await w.run(571.5, 574.5);
       const b = S(w).book.SPY, t2 = S(w).book.TLT;
-      H.ok(b && b.qty === 22 && b.entryPx === 721.55 && b.stop === 719 && b.target === 726 && b.entryM === 571 && b.until === 616 && b.by === "resting order" && t2 && t2.by === "trigger order" && t2.entryM === 572 && t2.stop === 85 && w.posts.some(x => x.client_order_id === "ag-20261211-572-t2in-TLT") && w.modelCalls.length === 0 && S(w).trig.length === 1 && S(w).trig[0].watch === "IWM",
-        "before any decision: the fill is booked with its stop, target and time limit at 9:31, and the other order is carried out when its level trades at 9:32", JSON.stringify([b, t2 && t2.entryM]));
+      H.ok(b && b.qty === 22 && b.entryPx === 721.55 && b.stop === 719 && b.r0 === 35.34 && b.tgtSaid === 726 && b.target === undefined && b.entryM === 571 && b.untilSaid === 616 && b.until === undefined && b.by === "resting order" && t2 && t2.by === "trigger order" && t2.entryM === 572 && t2.stop === 85 && w.posts.some(x => x.client_order_id === "ag-20261211-572-t2in-TLT") && w.modelCalls.length === 0 && S(w).trig.length === 1 && S(w).trig[0].watch === "IWM",
+        "before any decision: the fill is booked at 9:31 with its stop on the ladder (12/19: the target and time limit are recorded, not armed), and the other order is carried out when its level trades at 9:32", JSON.stringify([b, t2 && t2.entryM]));
       await w.run(575, 581);
       const d1 = w.modelCalls[0], d2 = w.modelCalls[1];
       H.ok(w.modelCalls.length === 2 && d1.packet.time_et === "9:35" && d1.at >= at(575, 12) && d1.packet.positions.length === 2 && d1.packet.today.last_decisions.some(l => /plan: opening orders/.test(l)) && d1.packet.today.last_decisions.some(l => /resting order: the stop order at 721\.5/.test(l)) && d1.packet.today.day_type_you_called === "trend_up" && d2.packet.time_et === "9:40" && d1.packet.SPY.closes_5min_today.length === 1,
@@ -141,6 +141,7 @@ function intraHist(n, base = 100) {
     w = world({ planScript: () => ({ day_type: "trend_up", playbook: "buy strength", notebook: "", opening_orders: [trig("SPY", "above", 720.25, "SPY", "long", 717.5, { target_price: 724 })] }),
       script: (p) => D(p.time_et === "9:35" ? { triggers_keep: true, alarms: [{ symbol: "QQQM", above: 267.2, below: 0 }, { symbol: "TLT", above: 0, below: 86 }], reason: "leave the order" }
         : p.time_et === "10:00" ? { orders: [order("AAPL", "long", 716, { target_price: 722.5, time_stop_min: 120 })], triggers: [trig("MSFT", "above", 721.2, "MSFT", "long", 719), trig("SPY", "below", 715, "SPY", "flat", 0)], triggers_keep: false, reason: "one more, and a level" }
+        : p.time_et === "12:00" ? { orders: [order("AAPL", "flat", 0)], triggers_keep: true, reason: "going nowhere: mine to close (12/19: nothing times a share position out under the ladder)" }
         : p.time_et === "12:05" ? { orders: [order("NVDA", "short", 724)], options_open: [{ structure: "bull_call_spread", underlying: "SPY", expiry: "near", width: "narrow", setup: "trend_pullback", close_above: 0, close_below: 715, time_stop_min: 120 }], triggers_keep: true, reason: "a hedge and a spread" }
         : p.time_et === "14:00" ? { orders: [order("NVDA", "flat", 0)], triggers_keep: true, reason: "cover" } : {}) });
     w.autoRest = true; w.intra = () => intraHist(90); w.lookScript = (p) => (p.time_et === "10:00" ? { charts: ["AAPL"], base_rates: [{ symbol: "SPY", at_time: "now", when: "up_from_open", value: 0, and_when: "none", and_value: 0, then: "to_close" }] } : null);

@@ -11,6 +11,7 @@ const calls = H.mockBroker({
 const S = require(H.R("state.js")); const st = S.state; const LOG = []; S.logEvent = (t, m) => LOG.push(t + ": " + m);
 { const sig = require(H.R("signals.js")); const real = sig.getETTime;
   sig.getETTime = (d) => { const t = real(d); t.setHours(10, 30, 0, 0); return t; }; }
+Object.assign(require(H.R("constants.js")), { AGENT_SLEEVE_LADDER: false });   // 12/19: this file tests the stop, target and time limit as armed before the ladder (tests/agentladder.test.js has the ladder)
 const ex = require(H.R("execution.js")), A = require(H.R("agentSleeve.js")), EE = require(H.R("exitEngine.js")), ST = require(H.R("straddleStrategy.js"));
 ex.initExecution({ dryRunMode: false, syncCash: async () => {} });
 (async () => {

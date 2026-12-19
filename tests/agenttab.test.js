@@ -4,7 +4,7 @@
 const H = require("./helpers"); H.quiet();
 // The fixture below is a day of the build before 12/15 (10% budget, sizes as a share of it, a fast model). Those switches still
 // exist, so the view is checked on them; the last section checks the page with the route of the build as deployed.
-Object.assign(require(H.R("constants.js")), { AGENT_SLEEVE_RUN: false, AGENT_SLEEVE_FAST: true, AGENT_SLEEVE_RISK_SIZING: false, AGENT_SLEEVE_NOTIONAL_PCT: 0.10, AGENT_SLEEVE_PLAY: false, AGENT_SLEEVE_LOOK: false, AGENT_SLEEVE_REST_ORDERS: false,
+Object.assign(require(H.R("constants.js")), { AGENT_SLEEVE_LADDER: false, AGENT_SLEEVE_RUN: false, AGENT_SLEEVE_FAST: true, AGENT_SLEEVE_RISK_SIZING: false, AGENT_SLEEVE_NOTIONAL_PCT: 0.10, AGENT_SLEEVE_PLAY: false, AGENT_SLEEVE_LOOK: false, AGENT_SLEEVE_REST_ORDERS: false,
   AGENT_SLEEVE_FIRST_MIN: 580, AGENT_SLEEVE_PLAN_FROM: 576, AGENT_SLEEVE_EVENTS: false, AGENT_SLEEVE_INTRA: false,   // and: the plan at 9:36, the first decision at 9:40, no event clock
   AGENT_SLEEVE_QUOTES: false, AGENT_SLEEVE_SCALE: false, AGENT_SLEEVE_REACH: false });   // no quote or borrow check, no scale-out, no same-day expiries, overnight holds or pre-market orders
 const A = require(H.R("agentSleeve.js"));
