@@ -156,6 +156,17 @@ const CFG = {
   // Five-minute prices hide the moves that would hit a stop 0.2 D behind, so the top rung is the least tested part.
   // Line set before the first live trade: at 30 positions closed under the ladder, if they are not ahead of the agent's own
   // stated stop, target and time limit replayed on the same entries (`ladder_live`), the ladder is switched off.
+  // THE OPENING READ (12/21, Harrison: "Let's talk about exits and opening call first" ... "yes"). Its plans called "range" on four
+  // of the five days of 12/14-12/18 and all four were trend days (the fifth it called "unclear"). Its own history questions find no edge
+  // in the pre-market gap: at 9:20 there is nothing to call the day with. So the plan no longer guesses (day_type is "unclear" unless it can
+  // name what decides the day) and names the SPY levels that would make it a trend day either way. Three readings are then RECORDED at
+  // 10:05, 10:35 and 11:05 and scored at the review against what the day did: the QQQ momentum sleeve's noise band at its latest check,
+  // SPY against its open and its session VWAP, and SPY against the plan's own levels. None of them is a rule. I first proposed the noise
+  // band as the call; checked against all five days it was right at 10:00 on two (long the wrong way on 12/14, silent on the -1.8% of
+  // 12/15), and the same rule failed the 10-year test on SPY (flowBacktest T2). They are shown to the agent with their running count,
+  // as unproven, until READ_MIN_DAYS days say otherwise. A trend day, by one definition fixed here: the day keeps READ_TREND_KEPT of
+  // its high-low range from open to close.
+  DAY_READ: C.AGENT_SLEEVE_DAY_READ === true, READ_TIMES: [605, 635, 665], READ_LATE_MIN: 20, READ_TREND_KEPT: 0.6, READ_KEEP_DAYS: 60, READ_MIN_DAYS: 20,
   LADDER: C.AGENT_SLEEVE_LADDER === true, LAD_ARM: 0.4, LAD_MID: 0.8, LAD_MID_FLOOR: 0.4, LAD_TIGHT: 1.0, LAD_STEP: 0.2, LAD_MIN_BP: 5, LAD_JUDGED_AT: 30,
   EXIT_REC_MIN: 5,                                    // positions with attached exits before the model is shown its exit record
   // CONFIDENCE (MG-1): each entry states the chance, 50 to 95, that it closes above its costs; the record is kept per band.
@@ -963,7 +974,7 @@ const shownLine = (l) => clip(String(l).replace(/ \[(?:\d+ trigger orders?:|wake
 // What does not change during a session, taken out of a decision packet so it can be sent first and read from the cache.
 // -> { fixed, now }: the two halves; every field is in exactly one of them, at the path it had in the packet.
 const FIXED_TOP = ["notebook", "recent_lessons", "funds_you_can_hold", "premarket", "follow_or_wait_base_rates"];
-const FIXED_TODAY = ["day_type_you_called", "playbook"], FIXED_OPTS = ["on", "structures", "size", "positions_limit", "max_loss_per_position_usd", "entries_limit", "system_closes_at"];
+const FIXED_TODAY = ["day_type_you_called", "playbook", "your_deciding_levels", "opening_read_record"], FIXED_OPTS = ["on", "structures", "size", "positions_limit", "max_loss_per_position_usd", "entries_limit", "system_closes_at"];
 const FIXED_TICKER = ["tracks", "prior_close", "prior_day", "daily_closes_last_20", "avg_day_range_pct"], FIXED_CONTEXT = ["note", "daily_closes_last_5"], FIXED_FUND = ["tracks", "daily_closes_last_5", "avg_day_range_pct"];
 const FIXED_RECORD = ["closed_trades", "mean_bp_per_trade", "win_rate", "beat_share_of_coin_flip_twins", "judged_at_trades", "assumed_cost_bp_round_trip", "last_10_trades", "setups_you_stopped", "options", "confidence", "your_exits", "your_entries"];
 function splitPacket(pk) {
@@ -1006,7 +1017,7 @@ function buildPacket(x) {
     option_positions: optionsView(s, m),
     triggers_standing: trigView(s), option_triggers_standing: (s.otrig || []).length ? s.otrig.map(o => ({ if: `${o.watch} trades ${o.when === "above" ? "at or above" : "at or below"} ${o.price}`, then: `open ${o.structure} on ${o.und} (${o.expiry}, ${o.width})` })) : undefined,
     alarms_set: alarmsOf(s).map(a => ({ symbol: a.sym || CFG.TICKER, above: a.above || null, below: a.below || null })),
-    today: { day_type_you_called: s.dayType || null, playbook: s.playbook || "", notes_today: CFG.NOTES_TODAY && (s.notes || []).length ? s.notes.map(n => `${hhmm(n.m)} ${n.text}${n.cut ? " [cut at " + CFG.NOTE_MAX + " characters]" : ""}`) : undefined, pace: paceView(s, m), orders_used: s.changes, orders_limit: CFG.MAX_CHANGES > 0 ? CFG.MAX_CHANGES : "none", early_wakes_used: s.wakes || 0, early_wakes_limit: CFG.MAX_WAKES, early_wakes_available: !s.thrift && (s.wakes || 0) < CFG.MAX_WAKES,
+    today: { day_type_you_called: s.dayType || null, playbook: s.playbook || "", your_deciding_levels: CFG.DAY_READ && (s.upLvl > 0 || s.dnLvl > 0) ? { trend_up_above: s.upLvl || null, trend_down_below: s.dnLvl || null } : undefined, opening_read: readView(s), opening_read_record: readRecord(mem) || undefined, notes_today: CFG.NOTES_TODAY && (s.notes || []).length ? s.notes.map(n => `${hhmm(n.m)} ${n.text}${n.cut ? " [cut at " + CFG.NOTE_MAX + " characters]" : ""}`) : undefined, pace: paceView(s, m), orders_used: s.changes, orders_limit: CFG.MAX_CHANGES > 0 ? CFG.MAX_CHANGES : "none", early_wakes_used: s.wakes || 0, early_wakes_limit: CFG.MAX_WAKES, early_wakes_available: !s.thrift && (s.wakes || 0) < CFG.MAX_WAKES,
              new_entries_allowed: m < CFG.NO_ENTRY_FROM && !capHit(s) && !s.lossStop, loss_limit: lossView(s, px) || undefined,
              fast_model: CFG.FAST_ENABLED && !s.fastOff ? { acts_every_minute_between_your_decisions: true, its_actions_today: s.fastActs || 0, your_last_guidance: s.guidance || "" } : null,
              trigger_orders_fired_today: s.trigFired || 0, attached_exits_fired_today: s.exitsFired || 0, closer_looks_left: CFG.LOOK_ENABLED ? (s.lookOff ? 0 : Math.max(0, CFG.LOOK_MAX_PER_DAY - (s.looks || 0))) : undefined,
@@ -1038,6 +1049,68 @@ function tapeOf(d, m, c) {
   for (let i = 1; i < b.length; i++) { if (b[i].hi > b[i - 1].hi) hiM = b[i].m; if (b[i].lo < b[i - 1].lo) loM = b[i].m; }
   const l = b[b.length - 1], fs = fundStats(c);
   return { open: d.open, hi: l.hi, lo: l.lo, hiM, loM, adr: fs && fs.avg_daily_range_pct > 0 ? fs.avg_daily_range_pct : null };
+}
+// ───────────────────────── the opening read ─────────────────────────
+// what a day was, by the one definition: a trend day keeps READ_TREND_KEPT of its range from open to close
+const dayWas = (went) => (went && went.share_of_range_kept_open_to_close != null && went.open_to_close_pct != null
+  ? (went.share_of_range_kept_open_to_close >= CFG.READ_TREND_KEPT ? (went.open_to_close_pct > 0 ? "trend_up" : "trend_down") : "range") : null);
+const READ_KEYS = ["qqq_noise_band", "vs_open_and_vwap", "your_levels"];
+// The three readings at minute m, each trend_up, trend_down or range; a reading that cannot be made is left out.
+//   qqq_noise_band: the QQQ momentum sleeve's own record of its latest half-hour check (close against its band)
+//   vs_open_and_vwap: the base fund above both its open and its session VWAP, below both, or between
+//   your_levels: the base fund against the levels this morning's plan named
+function readNow(s, state, d, price, m) {
+  const out = {}, q = state && state._qmom;
+  if (q && q.day === s.day && Array.isArray(q.checks)) { const c = q.checks.filter(x => x && x.m <= m && x.UB > 0 && x.LB > 0).pop(); if (c) out.qqq_noise_band = c.c > c.UB ? "trend_up" : c.c < c.LB ? "trend_down" : "range"; }
+  const b = d && d.bars ? d.bars.filter(z => z.m <= m).pop() : null, p = price > 0 ? price : b ? b.c : null;
+  if (b && d.open > 0 && p > 0 && b.vwap > 0) out.vs_open_and_vwap = p > d.open && p > b.vwap ? "trend_up" : p < d.open && p < b.vwap ? "trend_down" : "range";
+  if (p > 0 && (s.upLvl > 0 || s.dnLvl > 0)) out.your_levels = s.upLvl > 0 && p > s.upLvl ? "trend_up" : s.dnLvl > 0 && p < s.dnLvl ? "trend_down" : "range";
+  return out;
+}
+// at a decision: the reading now, and the first reading at or after each of the three times (one that comes READ_LATE_MIN late is not taken)
+function captureReads(s, state, d, price, m) {
+  if (!CFG.DAY_READ || !s) return;
+  s.readNow = { m: Math.floor(m), r: readNow(s, state, d, price, m) };
+  s.reads = s.reads || {};
+  for (const T of CFG.READ_TIMES) if (m >= T && m < T + CFG.READ_LATE_MIN && !s.reads[T] && Object.keys(s.readNow.r).length) s.reads[T] = s.readNow.r;
+}
+// The five days before this was built, from the session logs of 12/14-12/18 (the sleeve's 10:00, 10:30 and 11:00 checks; 12/14's
+// 11:00 check cannot be told from the log) and from each day file's plan and outcome. Only the band and the 9:20 call are known for them.
+const READ_SEED = [
+  { day: "2026-12-14", was: "trend_down", call: "range",   r: { 605: { qqq_noise_band: "trend_up" }, 635: { qqq_noise_band: "trend_up" } } },
+  { day: "2026-12-15", was: "trend_down", call: "range",   r: { 605: { qqq_noise_band: "range" },    635: { qqq_noise_band: "range" },    665: { qqq_noise_band: "range" } } },
+  { day: "2026-12-16", was: "range",      call: "unclear", r: { 605: { qqq_noise_band: "range" },    635: { qqq_noise_band: "range" },    665: { qqq_noise_band: "range" } } },
+  { day: "2026-12-17", was: "trend_up",   call: "range",   r: { 605: { qqq_noise_band: "trend_up" }, 635: { qqq_noise_band: "trend_up" }, 665: { qqq_noise_band: "trend_up" } } },
+  { day: "2026-12-18", was: "trend_up",   call: "range",   r: { 605: { qqq_noise_band: "range" },    635: { qqq_noise_band: "range" },    665: { qqq_noise_band: "range" } } },
+];
+const readRows = (mem) => { const mine = (mem && mem.dayReads) || [], have = new Set(mine.map(x => x.day)); return READ_SEED.filter(x => !have.has(x.day)).concat(mine).sort((a, b) => (a.day < b.day ? -1 : 1)); };
+// at the review: today's readings and its 9:20 call are filed with what the day was
+function scoreReads(mem, s, went) {
+  if (!CFG.DAY_READ || !mem || !s) return null;
+  const was = dayWas(went); if (!was) return null;
+  const row = { day: s.day, was, call: s.dayType || null, r: s.reads || {} };
+  mem.dayReads = (mem.dayReads || []).filter(x => x.day !== s.day).concat([row]).slice(-CFG.READ_KEEP_DAYS);
+  return row;
+}
+// how often each reading, at each time, named what the day turned out to be; and the 9:20 calls that were made. Counts, not rules.
+function readRecord(mem) {
+  if (!CFG.DAY_READ) return null;
+  const rows = readRows(mem); if (!rows.length) return null;
+  const out = {};
+  for (const k of READ_KEYS) for (const T of CFG.READ_TIMES) {
+    const v = rows.filter(x => x.r && x.r[T] && x.r[T][k]); if (!v.length) continue;
+    (out[k] = out[k] || {})[hhmm(T)] = { right: v.filter(x => x.r[T][k] === x.was).length, of: v.length, said_trend_and_was_the_other_way: v.filter(x => x.r[T][k] !== "range" && x.was !== "range" && x.r[T][k] !== x.was).length || undefined };
+  }
+  const made = rows.filter(x => x.call && x.call !== "unclear" && x.call !== "event_driven");
+  return { days: rows.length, days_were: { trend_up: rows.filter(x => x.was === "trend_up").length, trend_down: rows.filter(x => x.was === "trend_down").length, range: rows.filter(x => x.was === "range").length },
+           your_920_call: { made: made.length, right: made.filter(x => x.call === x.was).length }, readings: out,
+           read_it_as: `a trend day keeps ${Math.round(CFG.READ_TREND_KEPT * 100)}% of its range from open to close. A reading is right when it names what the day became. None of these is proven: counts to watch, not rules, until ${CFG.READ_MIN_DAYS} days are in.` };
+}
+// what a decision is shown: the reading now and the ones filed so far today (the record sits beside it, in the part of the packet that does not change through the day)
+function readView(s) {
+  if (!CFG.DAY_READ || !s || !s.readNow) return undefined;
+  const taken = {}; for (const T of CFG.READ_TIMES) if (s.reads && s.reads[T]) taken[hhmm(T)] = s.reads[T];
+  return { now: s.readNow.r, taken_today: Object.keys(taken).length ? taken : undefined };
 }
 // three figures for a symbol's row: its move from the open as a share of its average day range (signed), and the minutes since its day high and low
 const RUN_COLS = ["run_from_open_vs_avg_range", "min_since_day_high", "min_since_day_low"];
@@ -1203,6 +1276,11 @@ const SHARES_HELP = (CFG.RISK_SIZING ? [
   "`budget.one_position_at_most_pct_of_budget` percent of it, and a size larger than what is free is cut to fit (the decision line says so).",
   "`orders` lists only the symbols you want changed: long, short or flat. An empty list changes nothing. Asking for the opposite side of a",
   "position you hold closes it and opens the other side.",
+  ...(CFG.DAY_READ ? ["THE OPENING READ. `today.opening_read` holds three readings of what kind of day this is: `qqq_noise_band` (the QQQ momentum sleeve's latest",
+  "half-hour check: QQQ above its band, below it, or inside), `vs_open_and_vwap` (" + CFG.TICKER + " above both its open and its VWAP, below both, or between) and",
+  "`your_levels` (" + CFG.TICKER + " against the two prices your plan named). Each says trend_up, trend_down or range. They are recorded at 10:05, 10:35 and 11:05",
+  "and scored each night against what the day became; `today.opening_read_record` is how often each has been right so far, and it is short. They",
+  "are measurements for you to weigh, not a call made for you: none is proven.", ""] : []),
   ...(CFG.RUN_ENABLED ? ["HOW FAR IT HAS ALREADY RUN. Every symbol's row ends with `run_from_open_vs_avg_range` (its move since the open as a share of its average",
   "day range, with the move's sign: 0.5 = it has already travelled half an ordinary day), `min_since_day_high` and `min_since_day_low` (0 = it",
   "is making that extreme now). `record.your_entries` (shown once " + CFG.ENTRY_REC_MIN + " positions are measured) is the record of your own entries by this measure:",
@@ -1447,7 +1525,15 @@ const SYSTEM = {
     "ones. `follow_or_wait_base_rates`, when present, is the system's test of that question on years of bars. In your notebook a line marked",
     "HYPOTHESIS is a guess from one day, to be tested at ordinary size, not a rule to plan the day around; a line marked RULE carries its count."] : []),
     ...(CFG.NOTES_TODAY ? ["`notes_from_a_day_with_no_review`, when present, are the notes you left at a session whose evening review did not run: fold what matters into the notebook now."] : []),
-    "`day_type`: your call on what kind of day this is. It is graded in tonight's review against what the day did.",
+    ...(CFG.DAY_READ ? [
+    "`day_type`: do NOT guess the kind of day at this hour. Answer `unclear` unless you can name what decides it before the open (a scheduled",
+    "release, or a history answer with 20 or more cases and a clear edge); `opening_read_record.your_920_call` is how your calls at this hour",
+    "have done. Give instead `trend_up_above` and `trend_down_below`: the " + CFG.TICKER + " prices beyond which you would call today a trend day in",
+    "that direction, and write the playbook for all three cases: what you do above the first, below the second, and between them. From 10:05",
+    "every decision is shown `today.opening_read`: three readings of the day (the QQQ momentum sleeve's noise band, " + CFG.TICKER + " against its open",
+    "and VWAP, and " + CFG.TICKER + " against the two levels you give here), each recorded at 10:05, 10:35 and 11:05 and scored tonight against what",
+    "the day became. `opening_read_record` is their count so far. None of them is proven: do not plan the day around one.",
+    ] : ["`day_type`: your call on what kind of day this is. It is graded in tonight's review against what the day did."]),
     "`playbook`: the trades you intend to take today: in which funds, at which levels, which side, where each is wrong, and which option structure",
     "fits the day you expect (a credit spread or condor for a range, a debit spread or a long option for a move).",
     "Plan to meet the pace in `limits.expected_share_trades_per_day`: a plan that only waits is not a plan. On a quiet range day, plan range trades",
@@ -1469,6 +1555,8 @@ const SYSTEM = {
     "Call the `write_review` tool exactly once. Do not answer in plain text.",
     "Be honest about what the results show. Separate what was skill from what was luck; one day proves little. Say what you will keep doing,",
     "what you will stop doing and what you will test next.",
+    ...(CFG.DAY_READ ? ["`opening_read` is what three readings said at 10:05, 10:35 and 11:05 and what the day became (`day_was`), with their count over the days",
+    "so far: say which, if any, is earning trust, and treat none as a rule before " + CFG.READ_MIN_DAYS + " days."] : []),
     "Grade your morning `day_type_you_called` against `how_the_day_went`. Read `record_by_setup` (all your share trades, split by fund, side, time",
     "of day, holding time and who opened them, and `measured_cost_bp_per_round_trip` from your real fills): name the kinds of trade that are paying",
     "and the kinds that are not. Check `pace`: if you traded less than expected, say what you passed on and whether passing was right. Count how",
@@ -1597,7 +1685,9 @@ const TOOLS = {
     cancel_triggers: { type: "boolean", description: "true removes the strong model's standing trigger orders." },
     reason: { type: "string", description: "One short sentence." } })) },
   plan: _tool("write_plan", "Record today's day type and playbook. Call this exactly once.", {
-    day_type: { type: "string", enum: ["trend_up", "trend_down", "range", "event_driven", "unclear"], description: "What kind of day you expect." },
+    day_type: { type: "string", enum: ["trend_up", "trend_down", "range", "event_driven", "unclear"], description: CFG.DAY_READ ? "`unclear` unless you can name what decides the day before the open." : "What kind of day you expect." },
+    ...(CFG.DAY_READ ? { trend_up_above: { type: "number", description: `The ${CFG.TICKER} price above which you would call today a trend day up. 0 = none.` },
+                         trend_down_below: { type: "number", description: `The ${CFG.TICKER} price below which you would call today a trend day down. 0 = none.` } } : {}),
     playbook: { type: "string", description: `Today's plan: what to look for, the levels that matter, the trades you intend. At most ${CFG.PLAYBOOK_MAX.toLocaleString("en-US")} characters.` },
     ...(PRE_OPEN() && CFG.REACH_ENABLED ? { premarket_orders: { type: "array", items: ORDER_ITEM, description: `Up to ${CFG.PRE_ORDERS_MAX} orders carried out NOW, before the open, in extended hours: long or short one of the six funds, or flat to close a position kept overnight. Empty = none.` } } : {}),
     ...(PRE_OPEN() ? { opening_orders: { type: "array", items: TRIGGER_ITEM, description: `Up to ${CFG.OPEN_ORDERS_MAX} trigger orders in the six funds, to stand from the opening bell until your first decision at ${hhmm(CFG.FIRST)}. Each needs its stop_price. Empty = none.` } } : {}),
@@ -1821,6 +1911,7 @@ function parseAct(body) {
   return Object.assign({ orders: cleanOrders(inp.orders) }, _optFields(inp), { cancelTriggers: inp.cancel_triggers === true, reason: clip(inp.reason, 160) });
 }
 function parsePlan(body) { const inp = toolInput(body, "write_plan"); return inp && typeof inp.playbook === "string" && inp.playbook.trim() ? { playbook: clip(inp.playbook, CFG.PLAYBOOK_MAX), notebook: _note(inp.notebook), dayType: ["trend_up", "trend_down", "range", "event_driven", "unclear"].includes(inp.day_type) ? inp.day_type : null,
+  upLvl: CFG.DAY_READ && +inp.trend_up_above > 0 ? r2(+inp.trend_up_above) : null, dnLvl: CFG.DAY_READ && +inp.trend_down_below > 0 ? r2(+inp.trend_down_below) : null,
   opening: PRE_OPEN() ? cleanTriggers(inp.opening_orders) : [], pre: PRE_OPEN() && CFG.REACH_ENABLED ? cleanOrders(inp.premarket_orders).slice(0, CFG.PRE_ORDERS_MAX) : [] } : null; }
 function parseReview(body) {
   const inp = toolInput(body, "write_review");
@@ -3110,6 +3201,7 @@ async function runPlan(s, now, state, log) {
     limits: { first_decision_at: hhmm(CFG.FIRST), opening_orders: PRE_OPEN() ? CFG.OPEN_ORDERS_MAX : undefined, decisions_every_minutes: CFG.STEP, fast_model_acts_every_minute: CFG.FAST_ENABLED, trigger_orders_standing: CFG.MAX_TRIGGERS, expected_share_trades_per_day: CFG.TRADES_PER_DAY, share_positions_at_once: CFG.UNIVERSE.length, positions_share_a_budget_of_pct_of_account: Math.round(CFG.NOTIONAL_PCT * 100), risk_per_share_trade_usd: riskUnit(s) || undefined, day_loss_limit_usd: dayLossLimit(s) ? -dayLossLimit(s) : undefined, one_position_at_most_pct_of_budget: CFG.RISK_SIZING ? CFG.POS_MAX_PCT : undefined, orders_per_day: CFG.MAX_CHANGES > 0 ? CFG.MAX_CHANGES : "no limit", early_wakes_per_day: CFG.MAX_WAKES, no_new_position_from: hhmm(CFG.NO_ENTRY_FROM), flat_from: hhmm(CFG.FLAT_MIN),
               options: CFG.OPT_ENABLED ? { on: CFG.OPT_ON, structures: Object.keys(OPT_KINDS), positions_at_once: CFG.OPT_MAX_POS, max_loss_per_position_usd: optMaxLoss(s), entries_per_day: CFG.OPT_MAX_ENTRIES > 0 ? CFG.OPT_MAX_ENTRIES : "no limit", no_new_option_from: hhmm(CFG.OPT_NO_ENTRY_FROM), system_closes_at: "15:45" } : null },
     notes_from_a_day_with_no_review: CFG.NOTES_TODAY && mem.notesCarry ? mem.notesCarry : undefined,
+    opening_read_record: readRecord(mem) || undefined,
     notebook: mem.notebook || "", recent_lessons: (mem.lessons || []).slice(-5), headlines_untrusted: null };
   { const since = lastCloseMs(s.day), nv = newsView(await newsNow(now), s, now, { all: true, windowMin: Math.ceil((now - since) / 60000) + 1, perStock: CFG.NEWS_PLAN_PER_STOCK, market: CFG.NEWS_PLAN_MARKET });
     logNews(s, nv, null, Math.floor(etParts(now).min)); packet.headlines_untrusted = Object.assign({ covers: "since the last close" }, newsForPacket(nv)); }
@@ -3124,7 +3216,8 @@ async function runPlan(s, now, state, log) {
     if (s.planTries >= CFG.PLAN_TRIES) s.planDone = true;
     return;
   }
-  s.playbook = out.playbook; s.dayType = out.dayType; s.planDone = true; if (out.notebook != null) mem.notebook = out.notebook;
+  s.playbook = out.playbook; s.dayType = out.dayType; s.planDone = true;
+  if (CFG.DAY_READ) { s.upLvl = out.upLvl > 0 && (!(out.dnLvl > 0) || out.upLvl > out.dnLvl) ? out.upLvl : null; s.dnLvl = out.dnLvl > 0 && (!(out.upLvl > 0) || out.upLvl > out.dnLvl) ? out.dnLvl : null; }   // levels the wrong way round are dropped if (out.notebook != null) mem.notebook = out.notebook;
   if (mem.notesCarry && mem.notesCarry.day !== s.day) delete mem.notesCarry;                       // an earlier day's unreviewed notes have now been shown to a plan
   log("scan", `[AGENT-SLEEVE] plan for ${s.day} (${model}): day type ${out.dayType || "not given"} — ${clip(out.playbook, 300)}`);
   if ((out.pre || []).length && beforeOpen && etParts(now).min < 569 && !s.halt && CFG.RISK_SIZING) {   // orders it wants carried out before the open, in extended hours
@@ -3190,7 +3283,10 @@ async function runReview(s, now, state, log) {
   const sc = scorecard(mem), c1 = (s.ctx && s.ctx[CFG.TICKER]) || {};
   if (went || fundsWent.length) s.went = { [CFG.TICKER]: went || null, funds_open_to_close_pct: Object.fromEntries((fundsWent || []).map(x => [x.symbol, x.open_to_close_pct])) };
   const tradedStocks = new Set((s.trades || []).map(x => x.sym).filter(k => NAMES().includes(k)));
+  const readRow = scoreReads(mem, s, went);
   const packet = { day: s.day, morning_plan_written: !!s.playbook, day_type_you_called: s.dayType || null, how_the_day_went: went,
+    opening_read: CFG.DAY_READ ? { day_was: readRow ? readRow.was : null, your_levels: s.upLvl > 0 || s.dnLvl > 0 ? { trend_up_above: s.upLvl || null, trend_down_below: s.dnLvl || null } : null,
+      readings_today: Object.fromEntries(CFG.READ_TIMES.filter(T => s.reads && s.reads[T]).map(T => [hhmm(T), s.reads[T]])), record: readRecord(mem) } : undefined,
     stock_headlines_shown_untrusted: (s.news || []).filter(x => x.k && tradedStocks.has(x.k)).slice(-16).map(x => ({ stock: x.k, shown_at: hhmm(x.m), you_held_it: !!x.held, headline: x.h })), funds_open_to_close: fundsWent, playbook: s.playbook || "", [CFG.TICKER]: { prior_close: r2(c1.prevClose), closes_5min_today: closes },
     pace: { closed_share_trades: posTrades(s).length, expected: CFG.TRADES_PER_DAY, actions_by_fast_model: s.fastActs || 0, trigger_orders_fired: s.trigFired || 0 },
     follow_or_wait_base_rates: chaseView(), record_by_setup: breakdown(allTrades(s, mem), allPassed(s, mem)), today_by_setup: breakdown(todayTrades(s), s.passed), setups_you_stopped: stopsOf(mem),
@@ -3626,6 +3722,7 @@ async function runDecision(s, m, px, days, now, state, log, wokenBy, deps) {
   try { let tmr = null; optPricing = await Promise.race([optionPricing(s, px, m, now, state).catch(() => null), new Promise(r => { tmr = setTimeout(() => r(null), CFG.OPT_VIEW_WAIT_MS); })]); clearTimeout(tmr); } catch (_) { optPricing = null; }
   await assetsNow(s, TRADABLE().filter(k => !(s.play || []).some(x => x.sym === k)));
   const quotes = await quotesNow(openSyms(), now);
+  captureReads(s, state, days[CFG.TICKER], px[CFG.TICKER], m);        // the opening read: now, and filed at 10:05, 10:35 and 11:05
   setTape(s, days, m); await chaseLoad();                             // the tape each entry is measured against until the next decision; T19's table if the harness has one
   const packet = buildPacket({ m, px, day: s.day, days, ctx: s.ctx, s, mem, state, vix: state.vix, gamma: gammaOf(state), headlines: newsForPacket(nv), wokenBy, optPricing, quotes });
   const kept = wokenBy ? [] : alarmsOf(s);                            // an alarm that has just fired is spent, and the others go with it: this decision sets its own
@@ -4219,7 +4316,8 @@ function dashboard(state, now = Date.now()) {
       restingUsd: r2(restOf(s).reduce((a, t) => a + t.qty * t.price, 0)), play: (s.play || []).map(x => ({ symbol: x.sym, openingRelVolume: x.rvol, gapPct: x.gap, canShort: !!x.etb, last: s.lastPx && s.lastPx[x.sym] > 0 ? r2(s.lastPx[x.sym]) : null })), looks: s.looks || 0,
       risk, history: (s.hist || []).map(x => ({ at: hhmm(x.m), by: x.who, question: x.q, cases: x.n, meanPct: x.mean, filledPct: x.filled != null ? x.filled : x.share != null ? x.share : null, everyDayPct: x.base, stdErrors: x.se, notAnswered: x.err || null })),
       passed: (s.passed || []).length, cacheOff: s.cacheOff || null,
-      lastDecisionAt: s.lastCallAt || null, dayType: s.dayType || null, playbook: s.playbook || "", lesson: s.lesson || null, pace: { closed: posTrades(s).length, expected: CFG.TRADES_PER_DAY },
+      lastDecisionAt: s.lastCallAt || null, dayType: s.dayType || null, openingRead: CFG.DAY_READ ? { levels: s.upLvl > 0 || s.dnLvl > 0 ? { up: s.upLvl || null, down: s.dnLvl || null } : null, now: s.readNow ? s.readNow.r : null,
+        taken: Object.fromEntries(CFG.READ_TIMES.filter(T => s.reads && s.reads[T]).map(T => [hhmm(T), s.reads[T]])), record: readRecord(mem) } : null, playbook: s.playbook || "", lesson: s.lesson || null, pace: { closed: posTrades(s).length, expected: CFG.TRADES_PER_DAY },
       sharePnl: sum(s.trades || [], t => t.pnl), shareBp: sum(posTrades(s).filter(t => t.refBp != null), t => t.refBp), sharePieces: (s.trades || []).length, optionsPricing: pricingShown(s), optionPnl: sum(s.optTrades || [], t => t.pnl),
       orders: s.changes || 0, wakes: s.wakes || 0, optionEntries: s.optChanges || 0, calls: s.calls || 0, usd: +(+s.usd || 0).toFixed(2), allow: s.allow != null ? +(+s.allow).toFixed(2) : null,
       byModel: Object.entries(s.byModel || {}).map(([model, v]) => ({ model, calls: v.calls, usd: +(+v.usd).toFixed(2) })),
@@ -4322,7 +4420,8 @@ function eodDay(s, mem) {
              entry_orders_rest_at_the_broker: !!(CFG.REST_ORDERS && CFG.RISK_SIZING), unfilled_entry_order_holds_budget_min: CFG.REST_ORDERS && CFG.RISK_SIZING && CFG.REST_HOLD_MIN > 0 ? CFG.REST_HOLD_MIN : undefined,
              options_on: CFG.OPT_ENABLED ? CFG.OPT_ON : [], option_positions_at_once: CFG.OPT_MAX_POS, option_max_loss_usd: optMaxLoss(s),
              decision_model: CFG.MODEL, decision_effort: CFG.EFFORT, fast_model: CFG.FAST_ENABLED ? CFG.FAST_MODEL : null, plan_and_review_model: CFG.PLAN_MODEL, trades_expected_a_day: CFG.TRADES_PER_DAY, month_usd_cap: CFG.MONTH_USD_CAP },
-    plan: { day_type_called: s.dayType || null, playbook: s.playbook || "", written: !!s.playbook },
+    plan: { day_type_called: s.dayType || null, trend_up_above: CFG.DAY_READ ? s.upLvl || null : undefined, trend_down_below: CFG.DAY_READ ? s.dnLvl || null : undefined, playbook: s.playbook || "", written: !!s.playbook },
+    opening_read: CFG.DAY_READ ? { readings: Object.fromEntries(CFG.READ_TIMES.filter(T => s.reads && s.reads[T]).map(T => [hhmm(T), s.reads[T]])), day_was: dayWas(s.went && s.went[CFG.TICKER]), record: readRecord(mem) } : undefined,
     events: { releases_today: eventsOn(s.day).map(e => (e.at != null ? `${hhmm(e.at)} ${e.what}` : e.what)), earnings_list_read: s.earn ? s.earn.known !== false : null, earnings_among_its_stocks: (s.earn && s.earn.by) || {} },
     option_plumbing_test: (mem && mem.optTest && CFG.OPT_TEST && mem.optTest[CFG.OPT_TEST]) || null,
     history_questions: (s.hist || []).map(x => ({ at: hhmm(x.m), asked_by: x.who, question: x.q, cases: x.n, mean_pct: x.mean, pct_of_cases_up: x.up, pct_of_gaps_filled: x.filled, pct_of_cases: x.share != null ? x.share : undefined, every_day_mean_pct: x.base, std_errors_from_every_day: x.se, not_answered: x.err })),
@@ -4398,5 +4497,5 @@ function eodSection(s, mem) {
 }
 
 module.exports = { tapeOf, runCols, runAtTape, RUN_COLS, entryRecord, backfillRuns, chaseLoad, chaseView, _setChase: (t) => { _chase = { at: Date.now(), tab: t || null }; }, positionsView, sendExt, overnightCheck, carryOver, EXPIRIES, quotesNow, quoteBlock, quotesView, assetsNow, assetBlock, eventsOn, eventClock, earningsFrom, earningsNow, readEarnings, preOf, PRE_OPEN, watchFrom, cleanIntra, intraTable, intraAnswer, intraLabel, INTRA_WHEN, INTRA_THEN, unknownSyms, playList, playView, chartOf, cleanLook, callDecide, sizeFromStop, riskUnit, dayLossLimit, optMaxLoss, dayResultUsd, lossCheck, riskTable, restKind, placeRest, dropRests, restCheck, restOf, isRestOrder, cleanAlarms, alarmsOf, setAlarms, NAMES, replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
-  buildDay, barAt, buildPacket, modelRequest, parseDecision, hardError, plan, etParts, freshDay, memOf, summarize, markedLines, freeRests, restStale, ladFloor, ladNext, ladderMove, ladderView, backfillLadder,
+  buildDay, barAt, buildPacket, modelRequest, parseDecision, hardError, plan, etParts, freshDay, memOf, summarize, markedLines, freeRests, restStale, dayWas, readNow, captureReads, scoreReads, readRecord, readView, READ_SEED, ladFloor, ladNext, ladderMove, ladderView, backfillLadder,
   _setIO: (x) => { _io = x; }, _setBlocks: (x) => { _blk = x || {}; }, _setOptIO: (x) => { _optIO = x; }, _strict: () => Object.assign({}, _strictLvl), _toolsKey, _reset: () => { _strictLvl = {}; _strictInit = false; _busy = false; _blk = {}; _play = []; _swept = false; _qt = {}; _intra = { day: "", tab: {} }; _chase = { at: 0, tab: null }; _news = { day: "", at: 0, seeded: false, map: new Map() }; _vol = { day: "", at: 0, prof: null }; _cacheOff = false; _cacheTried = false; _oview = {}; _hist = { day: "", bars: {} }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };

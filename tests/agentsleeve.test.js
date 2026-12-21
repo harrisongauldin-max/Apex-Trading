@@ -5,7 +5,7 @@ const H = require("./helpers"); H.quiet();
 // THE BUILD THESE SECTIONS WERE WRITTEN FOR. 12/15 (the day-trader list): the deployed build sizes a position from its stop, rests
 // entry orders at the broker, has no fast model, offers a closer look and stocks in play. Those are tested in agentdesk.test.js.
 // The sections here keep testing everything else on the settings they were written against, which still exist as switches.
-Object.assign(require(H.R("constants.js")), { AGENT_SLEEVE_LADDER: false, AGENT_SLEEVE_NOTES_TODAY: false, AGENT_SLEEVE_RUN: false, AGENT_SLEEVE_FAST: true, AGENT_SLEEVE_RISK_SIZING: false, AGENT_SLEEVE_NOTIONAL_PCT: 0.10, AGENT_SLEEVE_PLAY: false, AGENT_SLEEVE_LOOK: false, AGENT_SLEEVE_REST_ORDERS: false,
+Object.assign(require(H.R("constants.js")), { AGENT_SLEEVE_LADDER: false, AGENT_SLEEVE_DAY_READ: false, AGENT_SLEEVE_NOTES_TODAY: false, AGENT_SLEEVE_RUN: false, AGENT_SLEEVE_FAST: true, AGENT_SLEEVE_RISK_SIZING: false, AGENT_SLEEVE_NOTIONAL_PCT: 0.10, AGENT_SLEEVE_PLAY: false, AGENT_SLEEVE_LOOK: false, AGENT_SLEEVE_REST_ORDERS: false,
   AGENT_SLEEVE_FIRST_MIN: 580, AGENT_SLEEVE_PLAN_FROM: 576, AGENT_SLEEVE_EVENTS: false, AGENT_SLEEVE_INTRA: false,   // and: the plan at 9:36, the first decision at 9:40, no event clock
   AGENT_SLEEVE_QUOTES: false, AGENT_SLEEVE_SCALE: false, AGENT_SLEEVE_REACH: false });   // no quote or borrow check, no scale-out, no same-day expiries, overnight holds or pre-market orders
 const A = require(H.R("agentSleeve.js")), C = require(H.R("constants.js")), TT = require(H.R("tradingTime.js"));

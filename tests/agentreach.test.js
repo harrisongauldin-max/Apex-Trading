@@ -5,7 +5,7 @@
 // Same fake world as the other agent tests (tests/agentworld.js), on the clock as deployed.
 "use strict";
 const H = require("./helpers"); H.quiet();
-Object.assign(require(H.R("constants.js")), { AGENT_SLEEVE_LADDER: false });   // 12/19: this file tests the stop, target and time limit as armed before the ladder (tests/agentladder.test.js has the ladder)
+Object.assign(require(H.R("constants.js")), { AGENT_SLEEVE_LADDER: false, AGENT_SLEEVE_DAY_READ: false });   // 12/19 and 12/21 (the plan's tool as it was): this file tests the stop, target and time limit as armed before the ladder (tests/agentladder.test.js has the ladder)
 const A = require(H.R("agentSleeve.js")), TT = require(H.R("tradingTime.js"));
 A.CFG._pollMs = 0; A.CFG.OPT_TEST = null;
 const DAY = "2026-12-11", NEXT = "2026-12-14";                          // a Friday, then the Monday
