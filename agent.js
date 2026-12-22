@@ -17,7 +17,7 @@ const { ANTHROPIC_API_KEY, ANTHROPIC_MODEL, PDT_RULE_ACTIVE, PDT_LIMIT,
   AGENT_MACRO_CACHE_MS,
   BEAR_DD_PCT, BEAR_DD_LOOKBACK, BEAR_VIX_SUSTAINED, BEAR_EXIT_DD_PCT, BEAR_EXIT_VIX, BEAR_EXIT_SESSIONS, DEFAULT_VIX, AGENT_ENABLED } = require('./constants');
 const { state , markFresh } = require('./state');
-const { alpacaGet, getStockQuote, getStockBars, getIntradayBars } = require('./broker');
+const { alpacaGet, getStockQuote, getStockBars, getIntradayBars, closeBefore } = require('./broker');
 const { getAccountPhase, effectiveHeatCap , isMarketHours } = require('./signals');
 
 // ─── Module-level cache ──────────────────────────────────────────
@@ -1031,7 +1031,7 @@ async function agentTool_getMarketStatus() {
   try {
     const spyQuote = await getStockQuote("SPY");
     const spyBars  = await getStockBars("SPY", 5);
-    const prevClose= spyBars.length >= 2 ? spyBars[spyBars.length-2].c : null;
+    const prevClose= closeBefore(spyBars, 1);   // 12/22: by the bars' dates, not by position
     const dayChg   = spyQuote && prevClose ? ((spyQuote - prevClose) / prevClose * 100).toFixed(2) : null;
     return {
       spy: { price: spyQuote, dayChangePct: dayChg },

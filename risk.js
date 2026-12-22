@@ -9,7 +9,7 @@ const { CAPITAL_FLOOR, MONTHLY_BUDGET, MAX_HEAT, MAX_SECTOR_PCT,
         WATCHLIST, EARNINGS_SKIP_DAYS, MIN_SCORE, MIN_STOCK_PRICE,
         PDT_DAYS, PREMARKET_NEGATIVE, PREMARKET_STRONG_MOVE, RESISTANCE_BUFFER, SUPPORT_BUFFER, VIX_PAUSE, DEFAULT_VIX,
 } = require('./constants');
-const { alpacaPost, getStockBars } = require('./broker');
+const { alpacaPost, getStockBars, closeBefore } = require('./broker');
 const { effectiveHeatCap, getBusinessDaysAgo, isEntryWindow } = require('./signals');
 const { checkSectorETF } = require('./scoring');
 // NOTE: getOptionsPrice is intentionally NOT required at module top. The
@@ -368,7 +368,9 @@ async function checkAllFilters(stock, price, prefetchedBars = null) { // OPT3: a
   const etHour = new Date().toLocaleString("en-US", {timeZone:"America/New_York", hour:"numeric", hour12:false});
   if (parseInt(etHour) < 12) {
     // OPT3: slice prefetched bars for yesterday price
-    const priceYest = prefetchedBars ? (prefetchedBars[prefetchedBars.length - 2] || prefetchedBars[0])?.c : (await getStockBars(stock.ticker, 2))[0]?.c;
+    // 12/22: the prior session's close by the bars' dates. By position it was the session before that until today's daily bar arrived ("strong pre-market +1.8%" on a +0.73% gap, 12/21)
+    const _pmBars = prefetchedBars || await getStockBars(stock.ticker, 2);
+    const priceYest = closeBefore(_pmBars, 1) || (_pmBars && _pmBars[0] ? _pmBars[0].c : null);
     if (priceYest) {
       const premarketMove = (price - priceYest) / priceYest;
       // Fix 1: Pre-market negative gate only fires BEFORE market settles (first 30min = before 10:00am ET).

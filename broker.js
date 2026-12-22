@@ -40,6 +40,46 @@ function _warnIfStaleBars(ticker, bars) {
   } catch (_) {}
 }
 
+// ── 12/22: A DAILY SERIES FETCHED AT THE OPEN ENDS AT THE PRIOR SESSION ─────────────────────
+// isMarketHours() turns true at 9:30:00, so the first getStockBars of a session runs seconds after the open, before
+// Alpaca has today's daily bar. That series (ending at the prior session) was then cached for 60 minutes, and every reader
+// that takes "today" as the last bar and "yesterday" as the one before it was a day off until about 10:30:
+//   12/18  the macro-reversal rule read 12/17's +3.3% as today's move and closed a fresh fade put eight times in nine
+//          minutes (9:46-9:56), each one re-bought seconds later;
+//   12/21  "[GAP-REVERSAL] Yesterday SPY moved +3.3%" (that was 12/17 against 12/16) and "SPY strong pre-market +1.8%"
+//          on a +0.73% gap, 9:30-10:17.
+// Three parts: (1) such a series is trusted for BARS_NO_TODAY_TTL only, then fetched again; (2) readers that need today's
+// bar can ask (barsEndToday) or have it added from the live price (withToday); (3) the prior close is taken by the bars'
+// dates, not by position (closeBefore).
+const BARS_NO_TODAY_TTL = 2 * 60 * 1000;
+const _etDayStr = (ms) => new Date(ms).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+const _barT = (b) => (b ? b.t || b.timestamp : null);
+// true when the newest bar of a daily series is today's session (ET). Alpaca stamps a daily bar at midnight ET of its session.
+function barsEndToday(bars, nowMs = Date.now()) {
+  if (!Array.isArray(bars) || !bars.length) return false;
+  const t = _barT(bars[bars.length - 1]), ms = t ? new Date(t).getTime() : NaN;
+  return Number.isFinite(ms) && _etDayStr(ms) === _etDayStr(nowMs);
+}
+// The close of the last COMPLETED session (k = 1) or of the one before it (k = 2), whether or not today's bar is in the series yet.
+function closeBefore(bars, k = 1, nowMs = Date.now()) {
+  if (!Array.isArray(bars)) return null;
+  const b = bars[bars.length - k - (barsEndToday(bars, nowMs) ? 1 : 0)];
+  return b && b.c > 0 ? b.c : null;
+}
+// During the session, a daily series that does not have today's bar yet gets one from what is already known: today's
+// 1-minute bars when there are any, otherwise the live price when it is within 10% of the last close (a failed quote
+// falls back to a made-up number in places). Without either the series is returned as it is, and barsEndToday stays
+// false. Never changes the series it was given.
+function withToday(bars, price, intraday, nowMs = Date.now()) {
+  if (!Array.isArray(bars) || !bars.length || barsEndToday(bars, nowMs) || !isMarketHours()) return bars;
+  const last = bars[bars.length - 1].c, m = Array.isArray(intraday) ? intraday.filter(x => x && x.c > 0) : [];
+  let bar = null;
+  if (m.length) bar = { o: m[0].o > 0 ? m[0].o : m[0].c, h: Math.max(...m.map(x => x.h > 0 ? x.h : x.c)), l: Math.min(...m.map(x => x.l > 0 ? x.l : x.c)), c: m[m.length - 1].c, v: m.reduce((a, x) => a + (+x.v || 0), 0) };
+  else if (price > 0 && last > 0 && Math.abs(price / last - 1) <= 0.10) bar = { o: price, h: price, l: price, c: price, v: 0 };
+  if (!bar) return bars;
+  return bars.concat([Object.assign({ t: `${_etDayStr(nowMs)}T05:00:00Z`, forming: true }, bar)]);
+}
+
 function _dryRunActive() {
   try { return require('./state').state._dryRunMode === true; } catch (_) { return false; }
 }
@@ -206,7 +246,8 @@ async function getStockBars(ticker, limit = 60) {
   // Daily bars only update once per day - cache for 60 minutes
   const cacheKey = 'bars:' + ticker + ':' + limit;
   const cached = getCached(cacheKey, BARS_CACHE_TTL);
-  if (cached) return cached;
+  // 12/22: during the session a cached series without today's bar is trusted for two minutes, not sixty (see barsEndToday)
+  if (cached && !(isMarketHours() && !barsEndToday(cached) && !getCached(cacheKey, BARS_NO_TODAY_TTL))) return cached;
   // 6/30 (Harrison): don't fetch bars after hours. Daily bars don't change overnight, nothing that runs
   // after the close needs fresh bars, and Alpaca drops these connections at night (Premature close spam
   // + circuit trips). Serve cache if present (above), otherwise return empty without calling Alpaca.
@@ -231,7 +272,7 @@ async function getStockBars(ticker, limit = 60) {
     for (const feed of feeds) {
       const url  = `/stocks/${ticker}/bars?timeframe=1Day&start=${start}&end=${end}&limit=${_PAGE}&feed=${feed}`;
       const data = await alpacaGet(url, ALPACA_DATA);
-      if (data === ALPACA_CONN_DROP) return [];   // 6/30: connection died — next feed hits the same dead socket, don't cascade
+      if (data === ALPACA_CONN_DROP) return cached || [];   // 6/30: connection died — next feed hits the same dead socket, don't cascade (12/22: the series held, if any, is better than none)
       if (data && data.bars && data.bars.length > 1) {
         const _bars = _tail(data.bars);
         _warnIfStaleBars(ticker, _bars);
@@ -241,10 +282,10 @@ async function getStockBars(ticker, limit = 60) {
     }
     // Last resort - no feed param
     const last = await alpacaGet(`/stocks/${ticker}/bars?timeframe=1Day&start=${start}&end=${end}&limit=${_PAGE}`, ALPACA_DATA);
-    if (last === ALPACA_CONN_DROP) return [];
-    if (last && last.bars) { const _lb = _tail(last.bars); _warnIfStaleBars(ticker, _lb); return _lb; }
-    return [];
-  } catch(e) { return []; }
+    if (last === ALPACA_CONN_DROP) return cached || [];
+    if (last && last.bars && last.bars.length) { const _lb = _tail(last.bars); _warnIfStaleBars(ticker, _lb); return _lb; }
+    return cached || [];
+  } catch(e) { return cached || []; }
 
 }
 
@@ -322,7 +363,7 @@ let _vixCache = { value: 15, ts: 0 };
 
 module.exports = {
   alpacaGet, alpacaPost, alpacaDelete,
-  getStockQuote, getStockBars, getIntradayBars, getDayBars,
+  getStockQuote, getStockBars, getIntradayBars, getDayBars, barsEndToday, closeBefore, withToday,
   getCircuitState, setBrokerLogger,
   alpacaHeaders, withTimeout,
   ALPACA_CONN_DROP,   // 7/1 fix: export so non-broker callers (market.js getNewsForTicker, etc.) can

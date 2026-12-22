@@ -5,7 +5,7 @@
 
 const {
   alpacaGet, alpacaPost, alpacaDelete,
-  getStockBars, getIntradayBars, getStockQuote, getCircuitState,
+  getStockBars, getIntradayBars, getStockQuote, getCircuitState, barsEndToday, withToday,
 } = require('./broker');
 const DAYCTX = require('./dayContext');   // 10/6: day-type / calendar / prior-day context (measurement only)
 const INTERNALS = require('./marketInternals');   // 10/6: 50-stock internals proxy (measurement only)
@@ -912,11 +912,15 @@ async function runScan() {
   if (state._pendingOrder) {
     // pending order in flight — skip entry section
   } else {
-  const [spyPrice, spyBars, spyIntraday] = await Promise.all([
+  const [spyPrice, _spyBarsRaw, spyIntraday] = await Promise.all([
     getStockQuote("SPY").then(p => p || 500),
     getStockBars("SPY", 5),
     getIntradayBars("SPY"),
   ]);
+  // 12/22: everything below takes spyBars' last bar as TODAY and the one before it as YESTERDAY. In the first minutes of a
+  // session the daily series ends at the prior session, so today's bar is added here from the 1-minute bars or the live price
+  // (broker.withToday). See broker.barsEndToday for what this cost on 12/18 and 12/21.
+  const spyBars = withToday(_spyBarsRaw, spyPrice, spyIntraday);
   if (spyPrice) {
     state._liveSPY = spyPrice;
     const spyPrevClose = state._spyPrevClose || spyPrice;
@@ -1246,7 +1250,7 @@ async function runScan() {
     state._prevBreadth = breadthNow;
   }
 
-  if (!dryRunMode && spyBars.length >= 2) {
+  if (!dryRunMode && spyBars.length >= 2 && barsEndToday(spyBars)) {   // 12/22: only with today's bar in the series. Without it "today's move" was the prior session's (12/18: eight closes in nine minutes)
     const prevClose  = spyBars[spyBars.length-2].c;
     const curSPY     = spyBars[spyBars.length-1].c;
     const spyDayMove = (curSPY - prevClose) / prevClose;
