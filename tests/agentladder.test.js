@@ -65,6 +65,19 @@ const to = async (w, sym, px, from, upto) => { w.L[sym] = px; await w.run(from, 
       H.ok(line[hdr.indexOf("howItEnded")] === "ladder" && hdr.indexOf("replayLadderBp") === hdr.indexOf("replayHeldToEndBp") + 1 && hdr.indexOf("replayOwnStopTrailBp") === hdr.indexOf("replayHeldToEndBp") + 2 && hdr.indexOf("replayStatedExitsBp") === hdr.indexOf("replayHeldToEndBp") + 3 && line[hdr.indexOf("stopAtEntry")] === "716.4",
         "the trades file names the exit 'ladder' and has the three new replay columns after the held-to-end one", hdr.join(",").slice(0, 60)); }
 
+    // 12/22: the same closed trade, taken the way the record takes it (pieces -> position -> record row). On 12/21 the position row dropped the
+    // ladder's fields, so no filed row was marked and `ladder_live` read 0 after seven positions; the earlier checks built their rows by hand.
+    { const s = S(w); s.trades[0].rx = { a20: 1, o20: 2, a40: 3, o40: 4, a80: 5, o80: 6, hold: 7, lad: 48, own: 30, old: 20 };
+      const pt = A.posTrades(s)[0], rec = A.recOf(s, pt), er = A.exitReplay([rec]), xr = A.exitRecord([rec, rec, rec, rec, rec]);
+      H.ok(pt.r0 === 50 && pt.lad === 1 && pt.tgtSaid === 727.2 && pt.untilSaid === 610 && rec.ld === 1 && rec.lr === 1 && rec.sd === -50 && rec.td === 100 && rec.tl === 30 && rec.why === "ladder" && rec.rx.length === 10 && rec.rx[9] === 20,
+        "the position and its record row carry the ladder: marked as closed under it, the rung reached, and the target (+100 bp) and time limit (30 min) it stated", JSON.stringify(rec));
+      H.ok(er.ladder_live.positions_closed_under_the_ladder === 1 && near(er.ladder_live.with_the_ladder_mean_bp, 48.61, 0.02) && er.ladder_live.its_stated_exits_replayed_mean_bp === 20 && xr.ended_by_the_ladder === 5 && xr.targets_set === 0 && xr.stops_set === 5,
+        "so the 30-position comparison counts it, and its stated target is not counted as a target that was armed", JSON.stringify([er.ladder_live, xr.targets_set]));
+      const mem = { trades: [{ day: "2026-12-21", sd: -33, rx: [0, 0, 0, 0, 0, 0, 0, 1, 2, 3] }, { day: "2026-12-21", rx: [0, 0, 0, 0, 0, 0, 0] }, { day: "2026-12-18", sd: -50, rx: [0, 0, 0, 0, 0, 0, 0, 1, 2, 3] }, { day: "2026-12-22", sd: -40, rx: [0, 0, 0, 0, 0, 0, 0, 1, 2, 3] }] }, lg = [];
+      await A.ladderPrep(mem, (k, l) => lg.push(l)); await A.ladderPrep(mem, (k, l) => lg.push(l));
+      H.ok(mem.trades[0].ld === 1 && mem.trades[1].ld === undefined && mem.trades[2].ld === undefined && mem.trades[3].ld === undefined && lg.filter(l => /1 position\(s\) of 12\/21 marked as closed under the ladder/.test(l)).length === 1,
+        "the rows of 12/21 that were filed without the mark get it once (only those with a stop of their own); no other day is touched", JSON.stringify([mem.trades.map(t => t.ld), lg])); }
+
     // =============== a short; a trade that never gets going; the model's own changes ===============
     A._reset();
     w = world({ script: byTime({ "9:40": { orders: [order("GLD", "short", 289.44, { target_price: 285 })], reason: "short" } }) });
