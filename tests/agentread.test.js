@@ -7,6 +7,7 @@
 const H = require("./helpers"); H.quiet();
 const fs = require("fs");
 const C = require(H.R("constants.js"));
+C.AGENT_SLEEVE_DAY_READ_SHOWN = true;   // 12/23: this file tests the readings as SHOWN to a decision (12/22-12/23). They are hidden since; tests/agentdaytype.test.js covers that.
 const A = require(H.R("agentSleeve.js"));
 A.CFG._pollMs = 0; A.CFG.OPT_TEST = null;
 const DAY = "2026-12-11";

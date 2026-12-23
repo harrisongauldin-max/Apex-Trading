@@ -166,7 +166,7 @@ const CFG = {
   // 12/15), and the same rule failed the 10-year test on SPY (flowBacktest T2). They are shown to the agent with their running count,
   // as unproven, until READ_MIN_DAYS days say otherwise. A trend day, by one definition fixed here: the day keeps READ_TREND_KEPT of
   // its high-low range from open to close.
-  DAY_READ: C.AGENT_SLEEVE_DAY_READ === true, READ_TIMES: [605, 635, 665], READ_LATE_MIN: 20, READ_TREND_KEPT: 0.6, READ_KEEP_DAYS: 60, READ_MIN_DAYS: 20,
+  DAY_READ: C.AGENT_SLEEVE_DAY_READ === true, READ_SHOWN: C.AGENT_SLEEVE_DAY_READ_SHOWN === true, READ_TIMES: [605, 635, 665], READ_LATE_MIN: 20, READ_TREND_KEPT: 0.6, READ_KEEP_DAYS: 60, READ_MIN_DAYS: 20,
   LADDER: C.AGENT_SLEEVE_LADDER === true, LAD_ARM: 0.4, LAD_MID: 0.8, LAD_MID_FLOOR: 0.4, LAD_TIGHT: 1.0, LAD_STEP: 0.2, LAD_MIN_BP: 5, LAD_JUDGED_AT: 30,
   EXIT_REC_MIN: 5,                                    // positions with attached exits before the model is shown its exit record
   // CONFIDENCE (MG-1): each entry states the chance, 50 to 95, that it closes above its costs; the record is kept per band.
@@ -1027,7 +1027,7 @@ function buildPacket(x) {
     option_positions: optionsView(s, m),
     triggers_standing: trigView(s), option_triggers_standing: (s.otrig || []).length ? s.otrig.map(o => ({ if: `${o.watch} trades ${o.when === "above" ? "at or above" : "at or below"} ${o.price}`, then: `open ${o.structure} on ${o.und} (${o.expiry}, ${o.width})` })) : undefined,
     alarms_set: alarmsOf(s).map(a => ({ symbol: a.sym || CFG.TICKER, above: a.above || null, below: a.below || null })),
-    today: { day_type_you_called: s.dayType || null, playbook: s.playbook || "", your_deciding_levels: CFG.DAY_READ && (s.upLvl > 0 || s.dnLvl > 0) ? { trend_up_above: s.upLvl || null, trend_down_below: s.dnLvl || null } : undefined, opening_read: readView(s), opening_read_record: readRecord(mem) || undefined, notes_today: CFG.NOTES_TODAY && (s.notes || []).length ? s.notes.map(n => `${hhmm(n.m)} ${n.text}${n.cut ? " [cut at " + CFG.NOTE_MAX + " characters]" : ""}`) : undefined, pace: paceView(s, m), orders_used: s.changes, orders_limit: CFG.MAX_CHANGES > 0 ? CFG.MAX_CHANGES : "none", early_wakes_used: s.wakes || 0, early_wakes_limit: CFG.MAX_WAKES, early_wakes_available: !s.thrift && (s.wakes || 0) < CFG.MAX_WAKES,
+    today: { day_type_you_called: s.dayType || null, playbook: s.playbook || "", your_deciding_levels: CFG.DAY_READ && (s.upLvl > 0 || s.dnLvl > 0) ? { trend_up_above: s.upLvl || null, trend_down_below: s.dnLvl || null } : undefined, opening_read: CFG.READ_SHOWN ? readView(s) : undefined, opening_read_record: (CFG.READ_SHOWN && readRecord(mem)) || undefined, notes_today: CFG.NOTES_TODAY && (s.notes || []).length ? s.notes.map(n => `${hhmm(n.m)} ${n.text}${n.cut ? " [cut at " + CFG.NOTE_MAX + " characters]" : ""}`) : undefined, pace: paceView(s, m), orders_used: s.changes, orders_limit: CFG.MAX_CHANGES > 0 ? CFG.MAX_CHANGES : "none", early_wakes_used: s.wakes || 0, early_wakes_limit: CFG.MAX_WAKES, early_wakes_available: !s.thrift && (s.wakes || 0) < CFG.MAX_WAKES,
              new_entries_allowed: m < CFG.NO_ENTRY_FROM && !capHit(s) && !s.lossStop, loss_limit: lossView(s, px) || undefined,
              fast_model: CFG.FAST_ENABLED && !s.fastOff ? { acts_every_minute_between_your_decisions: true, its_actions_today: s.fastActs || 0, your_last_guidance: s.guidance || "" } : null,
              trigger_orders_fired_today: s.trigFired || 0, attached_exits_fired_today: s.exitsFired || 0, closer_looks_left: CFG.LOOK_ENABLED ? (s.lookOff ? 0 : Math.max(0, CFG.LOOK_MAX_PER_DAY - (s.looks || 0))) : undefined,
@@ -1302,7 +1302,15 @@ const SHARES_HELP = (CFG.RISK_SIZING ? [
   "`budget.one_position_at_most_pct_of_budget` percent of it, and a size larger than what is free is cut to fit (the decision line says so).",
   "`orders` lists only the symbols you want changed: long, short or flat. An empty list changes nothing. Asking for the opposite side of a",
   "position you hold closes it and opens the other side.",
-  ...(CFG.DAY_READ ? ["THE OPENING READ. `today.opening_read` holds three readings of what kind of day this is: `qqq_noise_band` (the QQQ momentum sleeve's latest",
+  // 12/23 (Harrison: "yes"): the readings are recorded and scored as before and NOT shown to a decision. The agent sold a condor at 10:35
+  // because "all three opening reads say range", under a paragraph that said none is proven; the day trended and it lost $79. A count that
+  // is not evidence yet is kept out of sight rather than qualified in words. What it is told instead is what the count says.
+  ...(CFG.DAY_READ && !CFG.READ_SHOWN ? ["THE KIND OF DAY. Nothing you are shown tells you whether today will trend or stay in a range, and nothing has been found that does: your own",
+  "call at 9:20 and three mechanical readings taken through the morning are scored every night against what the day became, and so far none",
+  "is right more often than a coin. Those readings are recorded and are not shown to you until one has earned it. So treat the kind of day as",
+  "not known: `today.your_deciding_levels` are the prices at which your plan changes hands, not a forecast. A trade that pays only if the day",
+  "stays in a range, or only if it trends, needs a reason of its own, named in `reason`; your reading of the day type is not one.", ""] : []),
+  ...(CFG.DAY_READ && CFG.READ_SHOWN ? ["THE OPENING READ. `today.opening_read` holds three readings of what kind of day this is: `qqq_noise_band` (the QQQ momentum sleeve's latest",
   "half-hour check: QQQ above its band, below it, or inside), `vs_open_and_vwap` (" + CFG.TICKER + " above both its open and its VWAP, below both, or between) and",
   "`your_levels` (" + CFG.TICKER + " against the two prices your plan named). Each says trend_up, trend_down or range. They are recorded at 10:05, 10:35 and 11:05",
   "and scored each night against what the day became; `today.opening_read_record` is how often each has been right so far, and it is short. They",
@@ -1559,10 +1567,14 @@ const SYSTEM = {
     "`day_type`: do NOT guess the kind of day at this hour. Answer `unclear` unless you can name what decides it before the open (a scheduled",
     "release, or a history answer with 20 or more cases and a clear edge); `opening_read_record.your_920_call` is how your calls at this hour",
     "have done. Give instead `trend_up_above` and `trend_down_below`: the " + CFG.TICKER + " prices beyond which you would call today a trend day in",
-    "that direction, and write the playbook for all three cases: what you do above the first, below the second, and between them. From 10:05",
-    "every decision is shown `today.opening_read`: three readings of the day (the QQQ momentum sleeve's noise band, " + CFG.TICKER + " against its open",
+    "that direction, and write the playbook for all three cases: what you do above the first, below the second, and between them." + (CFG.READ_SHOWN ? " From 10:05" : " Three"),
+    ...(CFG.READ_SHOWN ? ["every decision is shown `today.opening_read`: three readings of the day (the QQQ momentum sleeve's noise band, " + CFG.TICKER + " against its open",
     "and VWAP, and " + CFG.TICKER + " against the two levels you give here), each recorded at 10:05, 10:35 and 11:05 and scored tonight against what",
-    "the day became. `opening_read_record` is their count so far. None of them is proven: do not plan the day around one.",
+    "the day became. `opening_read_record` is their count so far. None of them is proven: do not plan the day around one."]
+    : ["readings of the day (the QQQ momentum sleeve's noise band, " + CFG.TICKER + " against its open and VWAP, and " + CFG.TICKER + " against the two levels you",
+    "give here) are recorded at 10:05, 10:35 and 11:05 and scored tonight against what the day became; `opening_read_record` is their count so",
+    "far. None is proven, and the 5-minute decisions are not shown them: do not write a playbook that waits for one, or that needs the day to",
+    "be of one kind (a condor \"if it is a range day\") without a reason of its own."]),
     ] : ["`day_type`: your call on what kind of day this is. It is graded in tonight's review against what the day did."]),
     "`playbook`: the trades you intend to take today: in which funds, at which levels, which side, where each is wrong, and which option structure",
     "fits the day you expect (a credit spread or condor for a range, a debit spread or a long option for a move).",
