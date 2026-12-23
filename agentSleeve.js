@@ -1074,7 +1074,7 @@ function captureReads(s, state, d, price, m) {
   s.reads = s.reads || {};
   for (const T of CFG.READ_TIMES) if (m >= T && m < T + CFG.READ_LATE_MIN && !s.reads[T] && Object.keys(s.readNow.r).length) s.reads[T] = s.readNow.r;
 }
-// The five days before this was built, from the session logs of 12/14-12/18 (the sleeve's 10:00, 10:30 and 11:00 checks; 12/14's
+// The days before this was built, from the session logs of 12/14-12/21 (the sleeve's 10:00, 10:30 and 11:00 checks; 12/14's
 // 11:00 check cannot be told from the log) and from each day file's plan and outcome. Only the band and the 9:20 call are known for them.
 const READ_SEED = [
   { day: "2026-12-14", was: "trend_down", call: "range",   r: { 605: { qqq_noise_band: "trend_up" }, 635: { qqq_noise_band: "trend_up" } } },
@@ -1082,6 +1082,9 @@ const READ_SEED = [
   { day: "2026-12-16", was: "range",      call: "unclear", r: { 605: { qqq_noise_band: "range" },    635: { qqq_noise_band: "range" },    665: { qqq_noise_band: "range" } } },
   { day: "2026-12-17", was: "trend_up",   call: "range",   r: { 605: { qqq_noise_band: "trend_up" }, 635: { qqq_noise_band: "trend_up" }, 665: { qqq_noise_band: "trend_up" } } },
   { day: "2026-12-18", was: "trend_up",   call: "range",   r: { 605: { qqq_noise_band: "range" },    635: { qqq_noise_band: "range" },    665: { qqq_noise_band: "range" } } },
+  // 12/23: the session between the first five and the first day this ran (12/22). Without it the record said the 9:20 call was right 0 of 4;
+  // on 12/21 the plan said "range", the day kept 0.05 of its range, and the band was inside at every check (the 12/21 and 12/22 reviews).
+  { day: "2026-12-21", was: "range",      call: "range",   r: { 605: { qqq_noise_band: "range" },    635: { qqq_noise_band: "range" },    665: { qqq_noise_band: "range" } } },
 ];
 const readRows = (mem) => { const mine = (mem && mem.dayReads) || [], have = new Set(mine.map(x => x.day)); return READ_SEED.filter(x => !have.has(x.day)).concat(mine).sort((a, b) => (a.day < b.day ? -1 : 1)); };
 // at the review: today's readings and its 9:20 call are filed with what the day was
@@ -3372,6 +3375,15 @@ function pricingShown(s) {
   const out = CFG.OPT_ON.map(und => { const c = _oview[und]; return c && c.day === s.day && c.v ? { underlying: und, readAt: hhmm(c.m), forecastPct: c.fc ? r2(c.fc * 100) : null, columns: PRICING_COLS.slice(1), rows: c.v } : null; }).filter(Boolean);
   return out.length ? out : null;
 }
+// The view as it is held in memory, with nothing read. 12/23: a refresh slower than OPT_VIEW_WAIT_MS left the decision with no view at
+// all, although the last one was still held. It happened at the 10:05 decision on 12/18, 12/21 and 12/22: that refresh is the first after
+// 10:00, so it also fetches the day's volatility forecast for both underlyings. The decision now gets the held view, with its read time.
+function pricingHeld(s) {
+  if (!CFG.OPT_ENABLED || !CFG.OPT_VIEW || s.thrift) return null;
+  const rows = [], read = {}, fcs = {};
+  for (const und of CFG.OPT_ON) { const c = _oview[und]; if (!c || c.day !== s.day || !c.v) continue; for (const r of c.v) rows.push([und].concat(r)); read[und] = hhmm(c.m); if (c.fc) fcs[und] = r2(c.fc * 100); }
+  return rows.length ? { read_at: read, forecast_realized_vol_today_pct: Object.keys(fcs).length ? fcs : null, columns: PRICING_COLS, rows } : null;
+}
 async function optionPricing(s, px, m, now, state) {
   if (!CFG.OPT_ENABLED || !CFG.OPT_VIEW || s.thrift) return null;
   const rows = [], read = {}, fcs = {};
@@ -3390,7 +3402,7 @@ async function optionPricing(s, px, m, now, state) {
   return rows.length ? { read_at: read, forecast_realized_vol_today_pct: Object.keys(fcs).length ? fcs : null, columns: PRICING_COLS, rows } : null;
 }
 // the pricing view a decision was sent, in one cell of the decisions file (12/15: no file showed whether the model received it)
-const opxText = (v) => (v && Array.isArray(v.rows) && v.rows.length ? v.rows.map(r => `${r[0]} ${r[1]} iv ${r[5]}% move ${r[7]}%${r[8] != null ? ` implied/forecast ${r[8]}` : ""}`).join("; ") + ` (read ${Object.entries(v.read_at || {}).map(([k, t]) => `${k} ${t}`).join(", ")})` : "");
+const opxText = (v) => (v && Array.isArray(v.rows) && v.rows.length ? v.rows.map(r => `${r[0]} ${r[1]} iv ${r[5] != null ? r[5] + "%" : "n/a"} move ${r[7]}%${r[8] != null ? ` implied/forecast ${r[8]}` : ""}`).join("; ") + ` (read ${Object.entries(v.read_at || {}).map(([k, t]) => `${k} ${t}`).join(", ")})` : "");
 const optCapHit = (s) => CFG.OPT_MAX_ENTRIES > 0 && ((s && s.optChanges) || 0) >= CFG.OPT_MAX_ENTRIES;
 const optHeld = (state) => ((state && state.positions) || []).find(p => p && p._agentHold) || null;      // a position opened through executeTrade by the 12/11 build
 const obookOf = (s) => s.obook || (s.obook = []);
@@ -3726,6 +3738,7 @@ async function runDecision(s, m, px, days, now, state, log, wokenBy, deps) {
   // what options cost: the read is given OPT_VIEW_WAIT_MS; if it is slower the decision goes ahead without it and the read finishes on its own
   let optPricing = null;
   try { let tmr = null; optPricing = await Promise.race([optionPricing(s, px, m, now, state).catch(() => null), new Promise(r => { tmr = setTimeout(() => r(null), CFG.OPT_VIEW_WAIT_MS); })]); clearTimeout(tmr); } catch (_) { optPricing = null; }
+  if (!optPricing) optPricing = pricingHeld(s);                        // a slow or failed refresh: the view last read, with the time it was read
   await assetsNow(s, TRADABLE().filter(k => !(s.play || []).some(x => x.sym === k)));
   const quotes = await quotesNow(openSyms(), now);
   captureReads(s, state, days[CFG.TICKER], px[CFG.TICKER], m);        // the opening read: now, and filed at 10:05, 10:35 and 11:05
@@ -4503,5 +4516,5 @@ function eodSection(s, mem) {
 }
 
 module.exports = { tapeOf, runCols, runAtTape, RUN_COLS, entryRecord, backfillRuns, chaseLoad, chaseView, _setChase: (t) => { _chase = { at: Date.now(), tab: t || null }; }, positionsView, sendExt, overnightCheck, carryOver, EXPIRIES, quotesNow, quoteBlock, quotesView, assetsNow, assetBlock, eventsOn, eventClock, earningsFrom, earningsNow, readEarnings, preOf, PRE_OPEN, watchFrom, cleanIntra, intraTable, intraAnswer, intraLabel, INTRA_WHEN, INTRA_THEN, unknownSyms, playList, playView, chartOf, cleanLook, callDecide, sizeFromStop, riskUnit, dayLossLimit, optMaxLoss, dayResultUsd, lossCheck, riskTable, restKind, placeRest, dropRests, restCheck, restOf, isRestOrder, cleanAlarms, alarmsOf, setAlarms, NAMES, replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
-  buildDay, barAt, buildPacket, modelRequest, parseDecision, hardError, plan, etParts, freshDay, memOf, summarize, markedLines, freeRests, restStale, dayWas, readNow, captureReads, scoreReads, readRecord, readView, READ_SEED, ladFloor, ladNext, ladderMove, ladderView, backfillLadder, ladderPrep, recOf,
+  buildDay, barAt, buildPacket, modelRequest, parseDecision, hardError, plan, etParts, freshDay, memOf, summarize, markedLines, freeRests, restStale, dayWas, readNow, captureReads, scoreReads, readRecord, readView, READ_SEED, ladFloor, ladNext, ladderMove, ladderView, backfillLadder, ladderPrep, recOf, pricingHeld, opxText,
   _setIO: (x) => { _io = x; }, _setBlocks: (x) => { _blk = x || {}; }, _setOptIO: (x) => { _optIO = x; }, _strict: () => Object.assign({}, _strictLvl), _toolsKey, _reset: () => { _strictLvl = {}; _strictInit = false; _busy = false; _blk = {}; _play = []; _swept = false; _qt = {}; _intra = { day: "", tab: {} }; _chase = { at: 0, tab: null }; _news = { day: "", at: 0, seeded: false, map: new Map() }; _vol = { day: "", at: 0, prof: null }; _cacheOff = false; _cacheTried = false; _oview = {}; _hist = { day: "", bars: {} }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };

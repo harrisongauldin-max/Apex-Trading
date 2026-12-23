@@ -26,9 +26,9 @@ const plan = (o) => () => Object.assign({ day_type: "unclear", playbook: "above 
       H.ok(w(-1.429, 0.71) === "trend_down" && w(-1.798, 0.94) === "trend_down" && w(0.608, 0.39) === "range" && w(2.012, 0.99) === "trend_up" && w(1.444, 0.75) === "trend_up" && w(0.9, 0.6) === "trend_up" && w(-0.9, 0.59) === "range" && A.dayWas(null) === null && A.dayWas({ open_to_close_pct: 1 }) === null,
         "what a day was: 12/14 and 12/15 trend down, 12/16 range, 12/17 and 12/18 trend up, from each day file's own figures; no figures, no label"); }
     { const r = A.readRecord({}), b = r.readings.qqq_noise_band;
-      H.ok(r.days === 5 && r.days_were.trend_up === 2 && r.days_were.trend_down === 2 && r.days_were.range === 1 && r.your_920_call.made === 4 && r.your_920_call.right === 0
-        && b["10:05"].right === 2 && b["10:05"].of === 5 && b["10:05"].said_trend_and_was_the_other_way === 1 && b["10:35"].right === 2 && b["10:35"].of === 5 && b["11:05"].right === 2 && b["11:05"].of === 4 && !r.readings.vs_open_and_vwap && !r.readings.your_levels && /None of these is proven/.test(r.read_it_as),
-        "the record starts from the five days in the logs: the 9:20 call made four times and right on none; the QQQ band right on 2 of 5 at 10:00, once the wrong way (12/14)", JSON.stringify(r)); }
+      H.ok(r.days === 6 && r.days_were.trend_up === 2 && r.days_were.trend_down === 2 && r.days_were.range === 2 && r.your_920_call.made === 5 && r.your_920_call.right === 1
+        && b["10:05"].right === 3 && b["10:05"].of === 6 && b["10:05"].said_trend_and_was_the_other_way === 1 && b["10:35"].right === 3 && b["10:35"].of === 6 && b["11:05"].right === 3 && b["11:05"].of === 5 && !r.readings.vs_open_and_vwap && !r.readings.your_levels && /None of these is proven/.test(r.read_it_as),
+        "the record starts from the six days in the logs (12/14-12/21; 12/21 was left out until 12/23): the 9:20 call made five times and right once (12/21, a range); the QQQ band right on 3 of 6 at 10:00, once the wrong way (12/14)", JSON.stringify(r)); }
 
     // =============== one reading, by hand ===============
     { const d = { open: 720, bars: [{ m: 575, c: 720.5, vwap: 720.2 }, { m: 605, c: 721, vwap: 720.4 }, { m: 610, c: 719, vwap: 720.3 }] }, q = { day: DAY, checks: [{ m: 600, c: 660, UB: 659, LB: 650 }, { m: 630, c: 655, UB: 659, LB: 650 }, { m: 660, c: 649, UB: 659, LB: 650 }] };
@@ -44,8 +44,8 @@ const plan = (o) => () => Object.assign({ day_type: "unclear", playbook: "above 
     w.state._qmom = { day: DAY, checks: [] };
     await w.run(540, 581);
     { const s = S(w), p = w.planCalls[0], pk = packetAt(w, "9:40");
-      H.ok(s.dayType === "unclear" && s.upLvl === 722 && s.dnLvl === 718 && p.packet.opening_read_record.days === 5 && p.body.tools[0].input_schema.properties.trend_up_above && p.body.tools[0].input_schema.properties.trend_down_below
-        && pk.today.your_deciding_levels.trend_up_above === 722 && pk.today.your_deciding_levels.trend_down_below === 718 && pk.today.opening_read.now.vs_open_and_vwap === "range" && pk.today.opening_read.now.your_levels === "range" && pk.today.opening_read.now.qqq_noise_band === undefined && pk.today.opening_read.taken_today === undefined && pk.today.opening_read.record === undefined && pk.today.opening_read_record.days === 5 && pk.today.opening_read_record.your_920_call.right === 0 && !s.reads[605],
+      H.ok(s.dayType === "unclear" && s.upLvl === 722 && s.dnLvl === 718 && p.packet.opening_read_record.days === 6 && p.body.tools[0].input_schema.properties.trend_up_above && p.body.tools[0].input_schema.properties.trend_down_below
+        && pk.today.your_deciding_levels.trend_up_above === 722 && pk.today.your_deciding_levels.trend_down_below === 718 && pk.today.opening_read.now.vs_open_and_vwap === "range" && pk.today.opening_read.now.your_levels === "range" && pk.today.opening_read.now.qqq_noise_band === undefined && pk.today.opening_read.taken_today === undefined && pk.today.opening_read.record === undefined && pk.today.opening_read_record.days === 6 && pk.today.opening_read_record.your_920_call.right === 1 && !s.reads[605],
         "the plan is shown the record, does not name the day, and gives its two levels; before 10:05 a decision sees the reading now and nothing filed", JSON.stringify([s.dayType, s.upLvl, s.dnLvl, pk.today.opening_read])); }
     w.state._qmom.checks.push({ m: 600, c: 660.2, vwap: 659, UB: 661, LB: 655, pos: 0, act: "" });
     await w.run(581.5, 606);
@@ -61,14 +61,14 @@ const plan = (o) => () => Object.assign({ day_type: "unclear", playbook: "above 
         "at 10:35 price is over its level and the band is broken: all three say trend up; at 11:05 the price is under the lower level while the sleeve's last check still says up. Each time is filed once and kept; nothing is traded because of them", JSON.stringify(s.reads)); }
     // the day ends: the readings and the call are filed with what the day was
     { const s = S(w), mem = M(w), row = A.scoreReads(mem, s, { open_to_close_pct: -1.1, share_of_range_kept_open_to_close: 0.8 }), r = A.readRecord(mem);
-      H.ok(row.was === "trend_down" && row.call === "unclear" && mem.dayReads.length === 1 && r.days === 6 && r.your_920_call.made === 4 && r.readings.qqq_noise_band["10:35"].of === 6 && r.readings.qqq_noise_band["10:35"].right === 2 && r.readings.qqq_noise_band["10:35"].said_trend_and_was_the_other_way === 2
+      H.ok(row.was === "trend_down" && row.call === "unclear" && mem.dayReads.length === 1 && r.days === 7 && r.your_920_call.made === 5 && r.readings.qqq_noise_band["10:35"].of === 7 && r.readings.qqq_noise_band["10:35"].right === 3 && r.readings.qqq_noise_band["10:35"].said_trend_and_was_the_other_way === 2
         && r.readings.your_levels["11:05"].right === 1 && r.readings.your_levels["11:05"].of === 1 && r.readings.your_levels["10:35"].right === 0 && r.readings.vs_open_and_vwap["10:05"].of === 1 && r.readings.vs_open_and_vwap["10:05"].right === 0,
         "the review files the day: a trend down. The band's 10:35 'up' was the wrong way; its own lower level, crossed by 11:05, was right; an 'unclear' at 9:20 is not counted as a call", JSON.stringify(r.readings));
       const again = A.scoreReads(mem, Object.assign({}, s, { dayType: "trend_down" }), { open_to_close_pct: -1.1, share_of_range_kept_open_to_close: 0.8 });
-      H.ok(mem.dayReads.length === 1 && again.call === "trend_down" && A.readRecord(mem).your_920_call.made === 5 && A.readRecord(mem).your_920_call.right === 1 && A.scoreReads(mem, s, null) === null && mem.dayReads.length === 1,
+      H.ok(mem.dayReads.length === 1 && again.call === "trend_down" && A.readRecord(mem).your_920_call.made === 6 && A.readRecord(mem).your_920_call.right === 2 && A.scoreReads(mem, s, null) === null && mem.dayReads.length === 1,
         "a day is filed once (a second review replaces it); a 9:20 call that was made is counted and scored; a day with no outcome is not filed");
       const dj = A.eodDay(Object.assign(s, { went: { SPY: { open_to_close_pct: -1.1, share_of_range_kept_open_to_close: 0.8 } } }), mem);
-      H.ok(dj.plan.trend_up_above === 722 && dj.plan.trend_down_below === 718 && dj.plan.day_type_called === "unclear" && dj.opening_read.day_was === "trend_down" && Object.keys(dj.opening_read.readings).join() === "10:05,10:35,11:05" && dj.opening_read.record.days === 6,
+      H.ok(dj.plan.trend_up_above === 722 && dj.plan.trend_down_below === 718 && dj.plan.day_type_called === "unclear" && dj.opening_read.day_was === "trend_down" && Object.keys(dj.opening_read.readings).join() === "10:05,10:35,11:05" && dj.opening_read.record.days === 7,
         "the day file carries the plan's levels, the readings, what the day was and the record", JSON.stringify(dj.opening_read).slice(0, 300)); }
 
     // =============== edges ===============
