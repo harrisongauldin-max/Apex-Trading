@@ -67,12 +67,12 @@ function _sumGO(rows) {
   return g;
 }
 
-// |gamma|*OI aggregated per strike across expiries; returns the heaviest strike.
-function _wall(rows) {
+// |gamma|*OI aggregated per strike across expiries; returns the heaviest strike (of the strikes that pass `keep`, when given).
+function _wall(rows, keep) {
   const byStrike = new Map();
   for (const r of rows || []) {
     const s = +r.strike || 0;
-    if (!(s > 0)) continue;
+    if (!(s > 0) || (keep && !keep(s))) continue;
     byStrike.set(s, (byStrike.get(s) || 0) + Math.abs(+r.gamma || 0) * Math.abs(+r.oi || 0));
   }
   let best = null, bestW = -Infinity;
@@ -140,7 +140,18 @@ function computeGEX(callRows, putRows, spot) {
 
   // walls stay on FUTURE expiries only: 0DTE gamma near expiry is enormous and would swamp them, and the wall-based
   // mean-reversion fades (9 of 10 so far) were built and tested on walls without 0DTE. The regime and flip include it.
-  const callWall = _wall(callRows.filter(r => !r.z0)), putWall = _wall(putRows.filter(r => !r.z0));
+  const _cF = callRows.filter(r => !r.z0), _pF = putRows.filter(r => !r.z0);
+  const callWall = _wall(_cF), putWall = _wall(_pF);
+  // 12/23: WHERE THE WALLS ARE. The call wall is the heaviest call strike and the put wall the heaviest put strike, wherever the
+  // price is (the SpotGamma definition: the strike with the largest call / put gamma). Gamma is largest at the money, so after a
+  // fast move both can sit on the "wrong" side: 12/22 SPY 724.7-729 all day with the call wall at 725 and the put wall at 730;
+  // on every session from 12/14 to 12/22 one of SPY's or QQQ's walls was through the price for part of the day, and on four of
+  // the six for nearly all of SPY's. That is not an error here, and the fades
+  // handle it on purpose (10/14: no fade at a wall the price is already through). What was missing is saying so, and any
+  // measurement of the other convention (the heaviest call strike AT OR ABOVE the price, the heaviest put strike AT OR BELOW it).
+  // Both are reported from here on; callWallUp / putWallDn are MEASUREMENT ONLY and no rule reads them.
+  const callWallUp = _wall(_cF, s => s >= spot), putWallDn = _wall(_pF, s => s <= spot);
+  const _pct = (lvl) => (lvl > 0 ? parseFloat((((lvl - spot) / spot) * 100).toFixed(3)) : null);
   const flip = _flipCached(callRows, putRows, spot);
 
   return {
@@ -156,6 +167,7 @@ function computeGEX(callRows, putRows, spot) {
     callWall, putWall,
     distCallWallPct: (callWall > 0) ? parseFloat((((callWall - spot) / spot) * 100).toFixed(3)) : null,
     distPutWallPct:  (putWall  > 0) ? parseFloat((((putWall  - spot) / spot) * 100).toFixed(3)) : null,
+    callWallUp, putWallDn, distCallWallUpPct: _pct(callWallUp), distPutWallDnPct: _pct(putWallDn),   // 12/23: measurement only
     flipLevel: flip.flipLevel,
     distFlipPct: (flip.flipLevel > 0) ? parseFloat((((flip.flipLevel - spot) / spot) * 100).toFixed(3)) : null,
     flipNote: flip.flipNote,                                 // ok | all-pos | all-neg | no-iv
@@ -208,4 +220,12 @@ function applyWallHysteresis(state, ticker, g, spot, holdMin) {
   return g;
 }
 
-module.exports = { computeGEX, applyRegimeHysteresis, applyWallHysteresis, bsGamma: _bsGamma, bsPrice, impliedVol };
+// 12/23: where the walls in use stand against the price, in words, for the log and the agent. -> { call, put, crossed }
+// call / put: "above" | "below" | "at" | null (no wall). crossed: the call wall is under the put wall.
+function wallSides(g, spot) {
+  if (!g || !(spot > 0)) return { call: null, put: null, crossed: false };
+  const side = (w) => (!(w > 0) ? null : w > spot ? "above" : w < spot ? "below" : "at");
+  return { call: side(g.callWall), put: side(g.putWall), crossed: g.callWall > 0 && g.putWall > 0 && g.callWall < g.putWall };
+}
+
+module.exports = { computeGEX, applyRegimeHysteresis, applyWallHysteresis, wallSides, bsGamma: _bsGamma, bsPrice, impliedVol };

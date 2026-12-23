@@ -2920,13 +2920,15 @@ async function runScan() {
           if (_g) {
             try {
               if (!state._gexLogLast) state._gexLogLast = {};
+              const _ws = GEX.wallSides ? GEX.wallSides(_g, price) : { call: null, put: null, crossed: false };   // 12/23: say where the walls are
               const _gxSig = `${_g.regime}|${_g.regimeNear}|${Math.round((_g.netGexM || 0) / 250)}|${_g.callWall}|${_g.putWall}`;   // 10/15: on change or every 15 min
+              const _gxSide = `${_ws.call}|${_ws.put}|${_g.callWallUp}|${_g.putWallDn}`;   // 12/23: which side of the price the walls are on, and the near-side strikes: on change, at most once a minute (a price sitting on a strike flips these every scan)
               const _gxPrev = state._gexLogLast[liveStock.ticker];
-              if (!_gxPrev || typeof _gxPrev !== "object" || _gxPrev.sig !== _gxSig || (Date.now() - _gxPrev.at) >= 15 * 60000) {
-                state._gexLogLast[liveStock.ticker] = { sig: _gxSig, at: Date.now() };
+              if (!_gxPrev || typeof _gxPrev !== "object" || _gxPrev.sig !== _gxSig || (_gxPrev.side !== _gxSide && (Date.now() - _gxPrev.at) >= 60000) || (Date.now() - _gxPrev.at) >= 15 * 60000) {
+                state._gexLogLast[liveStock.ticker] = { sig: _gxSig, side: _gxSide, at: Date.now() };
                 const _coi = _gc.call.rows.reduce((s, r) => s + (r.oi || 0), 0);
                 const _poi = _gc.put.rows.reduce((s, r) => s + (r.oi || 0), 0);
-                logEvent("scan", `[GEX] ${liveStock.ticker} netGEX=${_g.netGEX} (${_g.netGexM}M) regime=${_g.regime}${_g.n0dte ? ` [0DTE ${_g.net0dteM >= 0 ? "+" : ""}${_g.net0dteM}M; without it: ${_g.regimeEx0}${_g.regimeEx0 !== _g.regime ? " — 0DTE FLIPS THE REGIME" : ""}]` : (_gc.z0 && _gc.z0.shadow ? (() => { try { const z = GEX.computeGEX([..._gc.call.rows, ..._gc.z0.shadow.call], [..._gc.put.rows, ..._gc.z0.shadow.put], price); return z ? ` [0DTE shadow: with it ${z.regime} (${z.netGexM}M)]` : ""; } catch (_) { return ""; } })() : "")} | near=${_g.regimeNear}(${_g.netGexNearM}M) flip=${_g.flipLevel ?? _g.flipNote}${_g.distFlipPct != null ? ` (${_g.distFlipPct}%)` : ""} ${_g.nExpiries}exp | ${_gc.call.rows.length}c/${_gc.put.rows.length}p oi=${_coi}c/${_poi}p ${_gc.call.dte}${_gc.farDte != null ? `-${_gc.farDte}` : ""}DTE`);
+                logEvent("scan", `[GEX] ${liveStock.ticker} netGEX=${_g.netGEX} (${_g.netGexM}M) regime=${_g.regime}${_g.n0dte ? ` [0DTE ${_g.net0dteM >= 0 ? "+" : ""}${_g.net0dteM}M; without it: ${_g.regimeEx0}${_g.regimeEx0 !== _g.regime ? " — 0DTE FLIPS THE REGIME" : ""}]` : (_gc.z0 && _gc.z0.shadow ? (() => { try { const z = GEX.computeGEX([..._gc.call.rows, ..._gc.z0.shadow.call], [..._gc.put.rows, ..._gc.z0.shadow.put], price); return z ? ` [0DTE shadow: with it ${z.regime} (${z.netGexM}M)]` : ""; } catch (_) { return ""; } })() : "")} | near=${_g.regimeNear}(${_g.netGexNearM}M) flip=${_g.flipLevel ?? _g.flipNote}${_g.distFlipPct != null ? ` (${_g.distFlipPct}%)` : ""} ${_g.nExpiries}exp | ${_gc.call.rows.length}c/${_gc.put.rows.length}p oi=${_coi}c/${_poi}p ${_gc.call.dte}${_gc.farDte != null ? `-${_gc.farDte}` : ""}DTE | walls call ${_g.callWall ?? "n/a"}${_ws.call === "below" ? ` (price is THROUGH it; heaviest call strike above: ${_g.callWallUp ?? "none"})` : ""} put ${_g.putWall ?? "n/a"}${_ws.put === "above" ? ` (price is THROUGH it; heaviest put strike below: ${_g.putWallDn ?? "none"})` : ""}${_ws.crossed ? " — call wall under put wall" : ""}`);
               }
             } catch (_gxl) {}
           }
@@ -3342,6 +3344,18 @@ async function runScan() {
           }
         } else {
           recordStandDown("mrf", _mrDec.reason);        // 8/25: tally the decline reason (regime / not-at-level / not-extreme)
+          // 12/23: MEASUREMENT ONLY. A fade the rule declined that it would have taken at the near-side wall (heaviest put strike at or
+          // below the price / heaviest call strike at or above it) goes to the gate-shadow ledger, which marks where the price went next.
+          try {
+            const _sw = MRSTRAT.sideWallShadow ? MRSTRAT.sideWallShadow({ rsi: liveStock.rsi, vwapPct: _mrVwap, adx: liveStock.adx, cvdSlope: _mrCvdSlope }, (state._gexNow && state._gexNow[liveStock.ticker]) || null, price) : null;
+            if (_sw) {
+              const _dtS = (state._dailyMA || {})[liveStock.ticker], _vsT = (_sw.neg || !(_dtS && _dtS.ma50 && _dtS.ma100)) ? "?" : ((_sw.side === "put" && price > _dtS.ma50 && _dtS.ma50 > _dtS.ma100) || (_sw.side === "call" && price < _dtS.ma50 && _dtS.ma50 < _dtS.ma100)) ? "Y" : "N";
+              const _gs0 = Array.isArray(state._gateShadow) ? state._gateShadow[state._gateShadow.length - 1] : null;
+              recordGateShadow("mr-fade-side-wall", "mr-fade", liveStock.ticker, _sw.side, price, { wall: _sw.wall, dist: _sw.distPct, ruleWall: _sw.ruleWall, declined: _sw.declined, vsTrend: _vsT });
+              const _gs1 = Array.isArray(state._gateShadow) ? state._gateShadow[state._gateShadow.length - 1] : null;
+              if (_gs1 && _gs1 !== _gs0) logEvent("filter", `[MR-FADE] ${liveStock.ticker} ${_sw.side} — declined (${_sw.declined}; the rule's wall is ${_sw.ruleWall ?? "n/a"}), but it would fire at the near-side wall ${_sw.wall} (${_sw.distPct}%) [measure-only — no trade; marked in the gate-shadow ledger]`);
+            }
+          } catch (_swErr) { /* measurement only */ }
         }
         }   // end EOD-cutoff else
       } catch (_mrErr) { liveStock._mrFade = null; logEvent("filter", `[MR-FADE] ${liveStock.ticker} error: ${_mrErr && _mrErr.message}`); }

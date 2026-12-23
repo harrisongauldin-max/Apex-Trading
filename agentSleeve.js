@@ -264,7 +264,7 @@ const CFG = {
   // play can be 30 or more). Exits are never refused. The spread at entry is kept with the trade. BORROW: each symbol's
   // record at the broker is read once a day; a short is refused in one that cannot be shorted or is not easy to borrow,
   // and any entry in one that is not tradable. A reading that fails blocks nothing. The limit is mine.
-  QUOTES_ENABLED: C.AGENT_SLEEVE_QUOTES !== false, SPREAD_MAX_BP: 30, QUOTE_SHOW_BP: 4, QUOTE_MAX_AGE_S: 20,
+  QUOTES_ENABLED: C.AGENT_SLEEVE_QUOTES !== false, SPREAD_MAX_BP: 30, QUOTE_SHOW_BP: 4, QUOTE_MAX_AGE_S: 20, CLOSE_REF_MAX_BP: 20,   // 12/23: a last trade this far outside the quote is not taken as the 15:55 reference price
   // SCALE-OUT (item 9): an entry may carry a first target (`scale_out_price`) at which code sells part of the position
   // (`scale_out_pct`, SCALE_MIN_PCT to SCALE_MAX_PCT, half when not given) and leaves the rest with the stop and target it
   // has. Nothing else moves: the stop is not pulled to the entry (its own review of 12/14 blamed that for cutting winners).
@@ -888,12 +888,22 @@ const ladWords = (f) => (f === 0 ? "its entry" : `+${f} of its stop distance`);
 const _median = (v) => { const x = (v || []).filter(n => n != null && Number.isFinite(+n)).map(Number).sort((a, b) => a - b); return x.length ? r2(x.length % 2 ? x[(x.length - 1) / 2] : (x[x.length / 2 - 1] + x[x.length / 2]) / 2) : null; };
 // its own exits, measured (12/15): how often the target, the stop and the time limit ended a trade, and how far away it set them
 // against how far its trades usually run. A measurement for it to act on, not a rule. null until EXIT_REC_MIN positions carry exits.
+// Positions under the ladder that the model closed itself within 6 minutes of the time limit it had stated (12/23: five in the
+// first two days; the move went on its way after every one). Against the ladder replayed alone on the same positions, where there is one.
+function handCloses(a) {
+  if (!CFG.LADDER) return undefined;
+  const K = REPLAY_KEYS(), iL = K.indexOf("lad"), v = (a || []).filter(t => t && t.ld && t.why === "model" && t.tl != null && t.mins != null && Math.abs(t.mins - t.tl) <= 6);
+  if (!v.length) return undefined;
+  const L = v.filter(t => Array.isArray(t.rx) && t.rx[iL] != null), C = v.filter(t => t.aC != null);
+  return { positions: v.length, what_they_made_mean_bp: r2(_mean(v.map(t => t.refBp))), the_ladder_left_alone_mean_bp: L.length ? r2(_mean(L.map(t => t.rx[iL]))) : null,
+           after_the_close_by_hand: C.length ? { measured: C.length, went_on_your_way_to_the_close: C.filter(t => t.aC > 0).length, mean_bp: r2(_mean(C.map(t => t.aC))) } : null };
+}
 function exitRecord(ts) {
   const a = (ts || []).filter(t => t && t.refBp != null && (t.sd != null || t.td != null || t.tl != null));
   if (a.length < CFG.EXIT_REC_MIN) return null;
   const T = a.filter(t => t.td != null && !t.ld), S = a.filter(t => t.sd != null), L = a.filter(t => t.tl != null && !t.ld), win = a.filter(t => t.refBp > 0), lose = a.filter(t => t.refBp <= 0);
   const SO = a.filter(t => t.so != null);
-  return { positions_with_attached_exits: a.length, scale_outs_set: SO.length || undefined, scale_outs_reached: SO.length ? SO.filter(t => t.so === 1).length : undefined, targets_set: T.length, targets_reached: T.filter(t => t.why === "target").length, stops_set: S.length, stops_hit: S.filter(t => t.why === "stop").length, ended_by_time_limit: a.filter(t => t.why === "time").length, ended_by_the_ladder: CFG.LADDER ? a.filter(t => t.why === "ladder").length : undefined,
+  return { positions_with_attached_exits: a.length, scale_outs_set: SO.length || undefined, scale_outs_reached: SO.length ? SO.filter(t => t.so === 1).length : undefined, targets_set: T.length, targets_reached: T.filter(t => t.why === "target").length, stops_set: S.length, stops_hit: S.filter(t => t.why === "stop").length, ended_by_time_limit: a.filter(t => t.why === "time").length, ended_by_the_ladder: CFG.LADDER ? a.filter(t => t.why === "ladder").length : undefined, closed_by_hand_at_the_stated_time: handCloses(a),
            median_target_distance_bp: _median(T.map(t => Math.abs(t.td))), median_stop_distance_bp: _median(S.map(t => Math.abs(t.sd))), median_time_limit_min: _median(L.map(t => t.tl)), median_best_point_bp: _median(a.map(t => t.best)),
            mean_winner_bp: win.length ? r2(_mean(win.map(t => t.refBp))) : null, mean_loser_bp: lose.length ? r2(_mean(lose.map(t => t.refBp))) : null,
            read_it_as: "a target further away than your trades usually run is rarely reached before the time limit; a stop wider than what your winners make needs a high win rate. Measurements, not rules." + (CFG.LADDER ? " Targets and time limits are counted only for the positions on which they were armed, before the ladder." : "") };
@@ -1170,6 +1180,16 @@ async function ladderPrep(mem, log) {
   // 12/21's rows were filed before the fix above: every share position with a stop of its own was on the ladder that day, so they are marked here, once
   let fixed = 0; for (const t of (mem && mem.trades) || []) if (t && t.day === "2026-12-21" && !t.ld && t.sd != null && Math.abs(t.sd) >= CFG.LAD_MIN_BP) { t.ld = 1; fixed++; }
   if (fixed) log("scan", `[AGENT-SLEEVE] exit record: ${fixed} position(s) of 12/21 marked as closed under the ladder (they were filed without the mark)`);
+  // 12/22's AVGO row was filed with a 15:55 reference the fill did not confirm ($387.17; the fill was $388.742, the entry reference $386.3799): +44.39 bp where the
+  // two pieces make +64.73. Every replay that ran to that price (20.45: held to the end, the ladder, its own distance, a trail never hit) is
+  // set to the price it was closed at (+61.13); the move after the exit to the close was measured from it too (+42.88 becomes +2.27). The
+  // stated-exits replay ended at 15:21 and stands. Corrected once.
+  for (const t of (mem && mem.trades) || []) if (t && t.day === "2026-12-22" && t.sym === "AVGO" && !t.fx && t.refBp != null && Math.abs(t.refBp - 44.39) < 0.3) {
+    t.refBp = 64.73; if (t.aC != null && Math.abs(t.aC - 42.88) < 0.3) t.aC = 2.27;
+    if (Array.isArray(t.rx)) { const iOld = REPLAY_KEYS().indexOf("old"); t.rx = t.rx.map((v, i) => (i !== iOld && v != null && Math.abs(v - 20.45) < 0.02 ? 61.13 : v)); }   // every replay that ran to the 15:55 price (held to the end, the ladder, its own distance, an 80 bp trail never hit)
+    t.fx = "12/23: the 15:55 reference 387.17 was 40 bp under the fill 11 s later; the result and the replays that ran to it are restated at the fill 388.742";
+    log("scan", `[AGENT-SLEEVE] record: AVGO of 12/22 restated from +44.39 to +64.73 bp (its 15:55 reference price was 40 bp under the fill)`);
+  }
   let n = -1; try { n = await backfillLadder(mem); } catch (_) { n = -1; }
   if (n > 0) log("scan", `[AGENT-SLEEVE] exit record: ${n} earlier position(s) replayed on 1-minute bars against the ladder, a trail of their own stop distance and their stated exits (entry price estimated from the bar)`);
 }
@@ -1381,7 +1401,11 @@ const SYSTEM = {
     "tightens: you may tighten the stop yourself through `exits`, never loosen or remove it. `target_price` and `time_stop_min` are still",
     "asked for and are NOT armed: every night they are replayed on the same entries against the ladder (your review is shown the result),",
     "so state them as you would if they acted. A position therefore ends by its stop, by your own order to close it, by a scale-out or a",
-    "trigger you set, or by the 15:55 rule: a trade that is going nowhere is yours to close, nothing will time it out. D now matters twice:",
+    "trigger you set, or by the 15:55 rule. Nothing times a position out, and you must not do it by hand: do NOT close a position because the",
+    "minutes you stated have passed. `time_stop_min` is a figure that is scored against the ladder, not a plan to act on. A close of your own",
+    "needs a reason other than the clock, named in `reason`: what has changed since you entered (a level lost, a headline, the tape turning,",
+    "your target reached), or the trade it makes room for in the same decision. That it has had its time is not one: the stop and the ladder decide.",
+    "`your_exits.closed_by_hand_at_the_stated_time` is what such closes have made, against the ladder left alone on the same positions. D now matters twice:",
     "it sizes the position and it sets every rung, so a stop set too tight is stopped at breakeven by ordinary noise.",
     ] : []),
     ...(CFG.REACH_ENABLED ? [
@@ -3007,7 +3031,13 @@ async function dailyContext(day, syms = DATASYMS()) {
 }
 const gammaOf = (state) => {
   const g = (state._gexNow && state._gexNow[CFG.TICKER]) || null; if (!g) return null;
-  return { apex_regime: g.regime || null, net_gamma_usd_m: Number.isFinite(g.netGexM) ? Math.round(g.netGexM) : null, call_wall: r2(g.callWall), put_wall: r2(g.putWall), flip_level: r2(g.flipLevel) };
+  // 12/23: the walls are the heaviest call and put strikes wherever the price is, so either can be on the far side of it (12/22: SPY
+  // 724.7-729 with the call wall at 725 and the put wall at 730, sent to the agent as bare numbers). The distance says which side.
+  const out = { apex_regime: g.regime || null, net_gamma_usd_m: Number.isFinite(g.netGexM) ? Math.round(g.netGexM) : null, call_wall: r2(g.callWall), put_wall: r2(g.putWall), flip_level: r2(g.flipLevel) };
+  const cd = Number.isFinite(g.distCallWallPct) ? g.distCallWallPct : null, pd = Number.isFinite(g.distPutWallPct) ? g.distPutWallPct : null;
+  if (cd != null && cd < 0) out.call_wall_note = `the price is ${Math.abs(cd).toFixed(2)}% ABOVE the call wall: it is not resistance overhead${g.callWallUp > 0 && g.callWallUp !== g.callWall ? `; the heaviest call strike above the price is ${r2(g.callWallUp)}` : ""}`;
+  if (pd != null && pd > 0) out.put_wall_note = `the price is ${pd.toFixed(2)}% BELOW the put wall: it is not support underneath${g.putWallDn > 0 && g.putWallDn !== g.putWall ? `; the heaviest put strike below the price is ${r2(g.putWallDn)}` : ""}`;
+  return out;
 };
 // one call. -> { resp, body } with the spend booked. Never throws.
 // the fixed half of a decision packet, unless caching is off or its text has changed too often today (each change is a paid write)
@@ -4055,6 +4085,25 @@ async function watch(s, p, now, state, log, deps) {
   return did;
 }
 
+// The reference ("decision") price of each closing order at 15:55. 12/23: it was the close of the newest 5-minute bar, one print.
+// On 12/22 that was $387.17 for AVGO; the order filled at $388.742 eleven seconds later, the price five minutes before was 388.49
+// and the day's close 388.83, so the position was filed 20 bp under what it made, and three replays with it. Now it is the last
+// trade, as for every other exit, as long as it lies inside the quote (CLOSE_REF_MAX_BP of slack on each side, so a wide quote
+// does not set a good trade aside); a last trade outside it gives way to the middle of the quote (one print can be wrong, a
+// two-sided quote is what an order meets); the bar only when neither can be read. -> { SYM: price }
+async function closeRefs(syms, px, now) {
+  const out = {};
+  if (!syms || !syms.length) return out;
+  let lt = {}, q = {};
+  try { lt = await lastTrades(syms); } catch (_) { lt = {}; }
+  try { q = await quotesNow(syms, now); } catch (_) { q = {}; }
+  for (const k of syms) {
+    const two = q[k] && q[k].bid > 0 && q[k].ask >= q[k].bid, mid = two ? (q[k].bid + q[k].ask) / 2 : null, t = lt[k] > 0 ? lt[k] : null, tol = CFG.CLOSE_REF_MAX_BP / 1e4;
+    const outside = t && two && (t < q[k].bid * (1 - tol) || t > q[k].ask * (1 + tol));
+    out[k] = t && !outside ? t : mid ? +mid.toFixed(4) : (px && px[k] > 0 ? px[k] : null) || t || null;
+  }
+  return out;
+}
 async function closeOut(s, now, state, log, deps) {
   let px = {};
   try { px = pricesAt(await daysNow(s.day, now), 960); } catch (_) {}
@@ -4066,7 +4115,8 @@ async function closeOut(s, now, state, log, deps) {
   const keep = overnightCheck(s, px).keep, toClose = () => held(s).filter(k => !keep.includes(k));
   if (toClose().length) {
     if ((s.outTry || 0) >= 6) { log("error", `[AGENT-SLEEVE] the closing orders failed ${s.outTry} times — still open: ${toClose().map(k => `${s.book[k].qty} ${k} ${dirWord(s.book[k].dir)}`).join(", ")}. Close in Alpaca.`); s.closed = true; return; }
-    for (const k of toClose()) await exitNow(s, k, px[k], CFG.FLAT_MIN, "close", log, "");
+    const refs = await closeRefs(toClose(), px, now);
+    for (const k of toClose()) await exitNow(s, k, refs[k] > 0 ? refs[k] : px[k], CFG.FLAT_MIN, "close", log, "");
     if (toClose().length) return;
   }
   if (keep.length && !s.kept) {                                          // kept past the close: the same trade goes on tomorrow
@@ -4516,5 +4566,5 @@ function eodSection(s, mem) {
 }
 
 module.exports = { tapeOf, runCols, runAtTape, RUN_COLS, entryRecord, backfillRuns, chaseLoad, chaseView, _setChase: (t) => { _chase = { at: Date.now(), tab: t || null }; }, positionsView, sendExt, overnightCheck, carryOver, EXPIRIES, quotesNow, quoteBlock, quotesView, assetsNow, assetBlock, eventsOn, eventClock, earningsFrom, earningsNow, readEarnings, preOf, PRE_OPEN, watchFrom, cleanIntra, intraTable, intraAnswer, intraLabel, INTRA_WHEN, INTRA_THEN, unknownSyms, playList, playView, chartOf, cleanLook, callDecide, sizeFromStop, riskUnit, dayLossLimit, optMaxLoss, dayResultUsd, lossCheck, riskTable, restKind, placeRest, dropRests, restCheck, restOf, isRestOrder, cleanAlarms, alarmsOf, setAlarms, NAMES, replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
-  buildDay, barAt, buildPacket, modelRequest, parseDecision, hardError, plan, etParts, freshDay, memOf, summarize, markedLines, freeRests, restStale, dayWas, readNow, captureReads, scoreReads, readRecord, readView, READ_SEED, ladFloor, ladNext, ladderMove, ladderView, backfillLadder, ladderPrep, recOf, pricingHeld, opxText,
+  buildDay, barAt, buildPacket, modelRequest, parseDecision, hardError, plan, etParts, freshDay, memOf, summarize, markedLines, freeRests, restStale, dayWas, readNow, captureReads, scoreReads, readRecord, readView, READ_SEED, ladFloor, ladNext, ladderMove, ladderView, backfillLadder, ladderPrep, recOf, pricingHeld, opxText, closeRefs, handCloses, REPLAY_KEYS,
   _setIO: (x) => { _io = x; }, _setBlocks: (x) => { _blk = x || {}; }, _setOptIO: (x) => { _optIO = x; }, _strict: () => Object.assign({}, _strictLvl), _toolsKey, _reset: () => { _strictLvl = {}; _strictInit = false; _busy = false; _blk = {}; _play = []; _swept = false; _qt = {}; _intra = { day: "", tab: {} }; _chase = { at: 0, tab: null }; _news = { day: "", at: 0, seeded: false, map: new Map() }; _vol = { day: "", at: 0, prof: null }; _cacheOff = false; _cacheTried = false; _oview = {}; _hist = { day: "", bars: {} }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };

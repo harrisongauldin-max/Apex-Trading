@@ -143,4 +143,26 @@ function evaluateMRFade(signals = {}, gex, px, cfg = MR) {
   };
 }
 
-module.exports = { evaluateMRFade, MR };
+// 12/23: MEASUREMENT ONLY. The fade's walls are the heaviest call and put strikes wherever the price is (gex.js), and a wall the
+// price is already through is not faded (10/14). The other convention takes the heaviest put strike at or below the price and
+// the heaviest call strike at or above it, so there is always a wall on the near side. Whether a fade at THAT wall works is not
+// known: no APEX data, and the published definitions differ. This answers, for a setup the rule declined: would the same rule
+// have fired with the near-side walls in place of its own? -> { side, wall, distPct, ruleWall, declined } | null. Never trades.
+function sideWallShadow(signals, gex, px, cfg = MR) {
+  if (!gex || !(px > 0)) return null;
+  const up = gex.callWallUp, dn = gex.putWallDn;
+  if (!(up > 0) && !(dn > 0)) return null;
+  if ((up || null) === (gex.callWall || null) && (dn || null) === (gex.putWall || null)) return null;   // the same walls: nothing to measure
+  const sig = () => ({ rsi: signals.rsi, vwapPct: signals.vwapPct, adx: signals.adx, cvdSlope: signals.cvdSlope });
+  const real = evaluateMRFade(sig(), gex, px, cfg);
+  if (real.fire) return null;
+  const alt = evaluateMRFade(sig(), Object.assign({}, gex, { callWall: up > 0 ? up : null, putWall: dn > 0 ? dn : null,
+    distCallWallPct: up > 0 ? (up - px) / px * 100 : null, distPutWallPct: dn > 0 ? (dn - px) / px * 100 : null }), px, cfg);
+  if (!alt.fire || alt.locationSource !== "wall") return null;
+  const wall = alt.side === "call" ? dn : up, ruleWall = alt.side === "call" ? gex.putWall : gex.callWall;
+  if (wall === ruleWall) return null;                                                                      // it was declined for something other than the wall
+  return { side: alt.side, wall, distPct: +(((wall - px) / px) * 100).toFixed(3), ruleWall: ruleWall > 0 ? ruleWall : null,
+           declined: /already broken/.test(real.reason || "") ? "wall-broken" : /NOT at a wall|not AT a level/.test(real.reason || "") ? "no-wall-near" : "other", neg: /neg-fade/.test(alt.regimeSource || "") };
+}
+
+module.exports = { evaluateMRFade, sideWallShadow, MR };
