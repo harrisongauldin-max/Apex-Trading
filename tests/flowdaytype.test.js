@@ -211,19 +211,19 @@ const path = (open, a, steps = {}) => (m) => { let lvl = m <= 570 ? 0 : m >= 600
     H.ok(/T19 has not been run/.test((await call({ tests: "T19" })).body) && /T18 has not been run/.test((await call({ tests: "T18" })).body) && /T17 has not been run/.test((await call({ tests: "T17" })).body), "T17, T18 and T19 are untouched by the new test");
 
     // ───────── the open agent route's copy ─────────
-    { const i0 = sv.indexOf("async function t20Summary()"), fn = H.extractBlock(sv, "async function t20Summary()", { includeHead: true });
+    { const i0 = sv.indexOf("async function harnessSummary(test, modPath)"), fn = H.extractBlock(sv, "async function harnessSummary(test, modPath)", { includeHead: true });
       const kv = { hit: 0, body: null }, nf2 = async (url) => { kv.hit++; kv.url = String(url); return resp(200, { result: kv.body }); };
-      const mkS = (consts) => new Function("require", "let _t20View = { at: 0, v: null }; " + fn + "; return t20Summary;")((mm) => mm === "node-fetch" ? nf2 : mm === "./broker" ? fakeBroker : mm === "./constants" ? consts : require(H.R(mm.replace("./", "") + ".js")));
+      const mkS = (consts) => { const f = new Function("require", "const _hsView = {}; " + fn + "; return harnessSummary;")((mm) => mm === "node-fetch" ? nf2 : mm === "./broker" ? fakeBroker : mm === "./constants" ? consts : require(H.R(mm.replace("./", "") + ".js"))); return () => f("T20", "./flowDayType"); };
       const withJob = await mkS({ REDIS_URL: "http://kv", REDIS_TOKEN: "t" })();
       H.ok(i0 > 0 && withJob.grade === "INCOMPLETE" && withJob.rows.length === 13 && kv.hit === 0, "open route: a job finished in this process is served from memory");
       global.__apexJobs.T20 = { state: "running" }; const run = await mkS({ REDIS_URL: "http://kv", REDIS_TOKEN: "t" })();
       delete global.__apexJobs; kv.body = JSON.stringify({ result: JSON.parse(JSON.stringify(good)), report: "x" });
       const f1 = mkS({ REDIS_URL: "http://kv", REDIS_TOKEN: "t" }), stored = await f1(), again = await f1();
       kv.body = null; const never = await mkS({ REDIS_URL: "http://kv", REDIS_TOKEN: "t" })(), noKv = await mkS({ REDIS_URL: "", REDIS_TOKEN: "" })();
-      const boom = await new Function("require", "let _t20View = { at: 0, v: null }; " + fn + "; return t20Summary;")(() => { throw new Error("x"); })();
+      const boom = await new Function("require", "const _hsView = {}; " + fn + "; return harnessSummary;")(() => { throw new Error("x"); })("T20", "./flowDayType");
       H.ok(run.note === "running" && stored.grade === "PASS" && stored.rows.length === 13 && again.grade === "PASS" && kv.hit === 2 && /\/get\/apex:harness:T20$/.test(kv.url) && never.note === "not run" && noKv.note === "not run" && boom.note === "not available",
         "open route: after a restart the stored result is read (once in 10 minutes); running, never run, no store and a failure each say so without throwing", JSON.stringify([run, never, boom]));
-      H.ok(/app\.get\("\/api\/day-type-test", async \(req, res\) => \{ res\.json\(await t20Summary\(\)\); \}\);/.test(sv) && !/requireSecret[^\n]*day-type-test|day-type-test[^\n]*requireSecret/.test(sv) && /app\.get\("\/api\/agent", \(req, res\) =>/.test(sv), "open route: /api/day-type-test serves the summary; /api/agent is as it was"); }
+      H.ok(/app\.get\("\/api\/day-type-test", async \(req, res\) => \{ res\.json\(await harnessSummary\("T20", "\.\/flowDayType"\)\); \}\);/.test(sv) && !/requireSecret[^\n]*day-type-test|day-type-test[^\n]*requireSecret/.test(sv) && /app\.get\("\/api\/agent", \(req, res\) =>/.test(sv), "open route: /api/day-type-test serves the summary; /api/agent is as it was"); }
 
     // ───────── the dashboard ─────────
     const page = H.read("public/index.html");

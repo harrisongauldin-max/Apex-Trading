@@ -891,6 +891,7 @@ input[type=text]:focus{border-color:var(--blue)}
       <button class="btn" id="fbt-run-t18" onclick="runBigTest('T18')" style="background:#0a2a1a;border:1px solid #4affa2;color:#a0ffd0" title="v1.8: trend following on individual stocks (Zarattini, Pagani &amp; Wilcox 2025) — buy a stock at an all-time high, trail a stop 10 ATRs under it. Tested on every company that was in the S&amp;P 500 since 2016, including the ones that later disappeared, and graded on alpha against SPY. Runs in the background for 5–10 minutes. After the close only.">▶ RUN T18 — TREND FOLLOWING ON S&amp;P 500 STOCKS (after the close, 5–10 min)</button>
       <button class="btn" id="fbt-run-t19" onclick="runBigTest('T19')" style="background:#1a1a2e;border:1px solid #a29bfe;color:#d6d2ff" title="v1.9: after one of the agent's twelve stocks has already run from the open, does following it pay over the next hour, or does it come back? 15-minute bars from 2016. The pass line was written 12/16 before any download. Runs on the server; you can leave this tab and come back.">▶ RUN T19 — FOLLOW AN EXTENDED STOCK? (after the close, 5–10 min)</button>
       <button class="btn" id="fbt-run-t20" onclick="runBigTest('T20')" style="background:#2a1a24;border:1px solid #ff8ac4;color:#ffd0e6" title="v2.0: can the kind of day (trend or range) be told at 10:00, 10:30 or 11:00? Five morning readings on SPY and QQQ, 15-minute bars from 2016, each scored on what the REST of the day became against always guessing the most common kind. The pass line was written 12/23 before any download. Runs on the server in a few minutes; you can leave this tab and come back.">▶ RUN T20 — CAN THE KIND OF DAY BE TOLD IN THE MORNING? (after the close, 3–8 min)</button>
+      <button class="btn" id="fbt-run-t21" onclick="runBigTest('T21')" style="background:#12242a;border:1px solid #6ad5e8;color:#c9f3fa" title="v2.1: can the SIZE of the rest of the day be told at 10:00, 10:30 or 11:00? Five morning readings (range, move, volume, gap, yesterday's range) on SPY and QQQ, 15-minute bars from 2016: is the rest of the day big or small against its own last 20 sessions, scored against always saying the more common of the two. The pass line was written 12/27 before any download. Runs on the server in a few minutes; you can leave this tab and come back.">▶ RUN T21 — CAN THE SIZE OF THE REST OF THE DAY BE TOLD? (after the close, 3–8 min)</button>
       <button class="btn" id="fbt-dl" onclick="downloadFlowHarnessReport()" disabled style="opacity:.5">⬇ DOWNLOAD REPORT</button>
       <span id="fbt-status" style="font-size:11px;color:var(--muted)">Not run yet. RUN HARNESS: after 4:15 PM ET only (10 years of 5-minute bars, about 2-5 minutes). RUN T8: any time, a few seconds.</span>
     </div>
@@ -3393,12 +3394,36 @@ function _t20Verdict(res) {
     h += `<tr style="border-top:1px solid var(--border)"><td style="padding:3px 8px">${nm(c.reading)}</td><td style="text-align:center">${esc(c.at)}</td><td style="text-align:center">${s.n || 0}</td><td style="text-align:center">${pc(s.right)}</td><td style="text-align:center">${nm(s.constant || '—')} ${pc(s.constantRight)}</td><td style="text-align:center;color:${s.lift > 0 ? 'var(--green)' : 'var(--red)'}">${pts(s.lift)}</td><td style="text-align:center">${f(s.t)}</td><td style="text-align:center">${pts(s.h1 && s.h1.lift)} | ${pts(s.h2 && s.h2.lift)}</td><td style="text-align:center">${pts(r.lift)}</td><td style="text-align:center">${pc(s.saidTrend)}</td><td style="text-align:center">${f(mv.mean, 1)} (${f(mv.t, 1)})</td><td style="text-align:center;color:${c.pass ? 'var(--green)' : 'var(--muted)'}">${c.pass ? 'PASS' : 'no'}</td></tr>`; }
   return h + `</tbody></table><div style="font-size:11px;color:var(--muted);margin-top:6px">${res.n} days of ${esc(g)}. "Right" = the reading named what the rest of the day became (trend up, trend down or range, by the agent's own 60% line). "Constant guess" = always naming the most common kind. "Move its way" is before costs and is not graded. The full table of what followed each reading is in the report below.</div></div>`;
 }
+// v2.1 (12/27): T21 — can the SIZE of the rest of the day be told in the morning? Lift over the best constant guess, and the sizes that followed.
+function _t21Verdict(res) {
+  if (!res) return '';
+  const pc = (x, d = 1) => x == null || !isFinite(x) ? '—' : (x * 100).toFixed(d) + '%', pts = (x) => x == null || !isFinite(x) ? '—' : (x >= 0 ? '+' : '') + (x * 100).toFixed(1);
+  const f = (x, d = 2) => x == null || !isFinite(x) ? '—' : (x >= 0 ? '+' : '') + x.toFixed(d);
+  const col = (v) => v === 'PASS' ? 'var(--green)' : v === 'INCOMPLETE' ? 'var(--amber, #ffb300)' : 'var(--red)';
+  const esc = (x) => String(x).replace(/[&<>]/g, ''), nm = (x) => esc(String(x).replace(/_/g, ' '));
+  let h = `<div class="card" style="padding:10px 16px;margin-bottom:12px"><div style="font-size:11px;font-weight:700;color:var(--blue);margin-bottom:6px">T21 — CAN THE SIZE OF THE REST OF THE DAY BE TOLD IN THE MORNING? (SPY GRADED, QQQ AS THE REPLICATION, 2016 →) — A READING MUST BEAT THE BEST CONSTANT GUESS BY 5 POINTS, t ≥ 3.0</div>`;
+  if (res.note || !res.cells) return h + `<div style="font-size:13px"><b style="color:${col('INCOMPLETE')}">INCOMPLETE</b> — ${esc(res.note || 'no data')}</div></div>`;
+  const g = res.graded, q = (res.syms || []).find(k => k !== g), best = res.cells.slice().sort((a, b) => ((b[g] || {}).lift || -9) - ((a[g] || {}).lift || -9))[0];
+  const short = (res.syms || []).filter(k => res.each && res.each[k] && !res.each[k].ok).map(k => `${esc(k)} has ${res.each[k].days} days to ${esc(res.each[k].to)}`).join('; ');
+  h += `<div style="font-size:13px;margin-bottom:6px"><b style="color:${col(res.grade)}">${res.grade === 'fail' ? 'FAIL' : esc(res.grade)}</b> · ${res.grade === 'INCOMPLETE' ? 'the history is short: ' + short : res.pass ? `${(res.passed || []).length} of ${res.cells.length} cells passed; the best is ${nm(best.reading)} at ${esc(best.at)}, right ${pc(best[g].right)} against ${pc(best[g].constantRight)}` : `no reading passed; the best was ${nm(best.reading)} at ${esc(best.at)}, ${pts(best[g].lift)} points against the constant guess (t ${f(best[g].t)})`}</div>`;
+  h += `<table style="width:100%;font-size:12px;border-collapse:collapse"><thead><tr style="color:var(--muted)"><th style="text-align:left;padding:3px 8px">Reading (is the rest of the day big or small?)</th><th>At</th><th>Days</th><th>Right</th><th>Constant guess</th><th>Lift, points</th><th>t</th><th>2016–20 | 2021 on</th><th>${esc(q)} lift</th><th>Rank corr</th><th></th></tr></thead><tbody>`;
+  for (const c of res.cells) { const s = c[g] || {}, r = c[q] || {};
+    h += `<tr style="border-top:1px solid var(--border)"><td style="padding:3px 8px">${nm(c.reading)}</td><td style="text-align:center">${esc(c.at)}</td><td style="text-align:center">${s.n || 0}</td><td style="text-align:center">${pc(s.right)}</td><td style="text-align:center">${nm(s.constant || '—')} ${pc(s.constantRight)}</td><td style="text-align:center;color:${s.lift > 0 ? 'var(--green)' : 'var(--red)'}">${pts(s.lift)}</td><td style="text-align:center">${f(s.t)}</td><td style="text-align:center">${pts(s.h1 && s.h1.lift)} | ${pts(s.h2 && s.h2.lift)}</td><td style="text-align:center">${pts(r.lift)}</td><td style="text-align:center">${f(s.rankCorr)}</td><td style="text-align:center;color:${c.pass ? 'var(--green)' : 'var(--muted)'}">${c.pass ? 'PASS' : 'no'}</td></tr>`; }
+  h += `</tbody></table>`;
+  const a = (best[g] || {}).after;
+  if (a && a.big && a.big.days && a.small && a.small.days) {
+    const row = (lab, s) => `<tr style="border-top:1px solid var(--border)"><td style="padding:3px 8px">${lab}</td><td style="text-align:center">${s.days}</td><td style="text-align:center">${pc(s.range.median, 2)} / ${pc(s.range.p80, 2)}</td><td style="text-align:center">${pc(s.close_from_check.median, 2)} / ${pc(s.close_from_check.p80, 2)} / ${pc(s.close_from_check.p90, 2)}</td><td style="text-align:center">${(s.close_from_check.within || []).map(x => pc(x, 0)).join(' · ')}</td><td style="text-align:center">${pc(s.furthest.median, 2)} / ${pc(s.furthest.p80, 2)}</td><td style="text-align:center">${(s.furthest.never_beyond || []).map(x => pc(x, 0)).join(' · ')}</td></tr>`;
+    h += `<div style="font-size:11px;font-weight:700;color:var(--muted);margin:10px 0 4px">THE SIZES THAT FOLLOWED ${nm(best.reading).toUpperCase()} AT ${esc(best.at)} (${esc(g)}, % OF THE PRICE AT THE CHECK; NOT GRADED)</div><table style="width:100%;font-size:12px;border-collapse:collapse"><thead><tr style="color:var(--muted)"><th style="text-align:left;padding:3px 8px">The reading said</th><th>Days</th><th>Range: median / 80th</th><th>Close from the check: median / 80th / 90th</th><th>Ended within 0.25 · 0.50 · 0.75 · 1.00%</th><th>Furthest: median / 80th</th><th>Never beyond 0.50 · 1.00%</th></tr></thead><tbody>${row('big', a.big)}${row('small', a.small)}${row('all days', a.all)}</tbody></table>`;
+  }
+  return h + `<div style="font-size:11px;color:var(--muted);margin-top:6px">${res.n} days of ${esc(g)}. "Big" = the range from the check to the close was above its own median of the last 20 sessions. "Constant guess" = always saying the more common of big and small. The table for every reading is in the report below. Implied volatility is not in this test: a pass says the morning tells the size, not that it tells more than option prices do.</div></div>`;
+}
 // v1.7 / v1.8 (12/1): T17 and T18 run as background jobs on the server — start one, then ask every 8 s until it is done.
 // A finished result is kept on the server (and in Redis), so the tab can be closed and the result picked up later.
 const _bigTests = {
   T17: { btn: 'fbt-run-t17', label: '▶ RUN T17 — MOMENTUM ON 8 OTHER ETFs (after the close, 10–20 min)', verdict: _t17Verdict },
   T18: { btn: 'fbt-run-t18', label: '▶ RUN T18 — TREND FOLLOWING ON S&P 500 STOCKS (after the close, 5–10 min)', verdict: _t18Verdict },
   T19: { btn: 'fbt-run-t19', label: '▶ RUN T19 — FOLLOW AN EXTENDED STOCK? (after the close, 5–10 min)', verdict: _t19Verdict },
+  T21: { btn: 'fbt-run-t21', label: '▶ RUN T21 — CAN THE SIZE OF THE REST OF THE DAY BE TOLD? (after the close, 3–8 min)', verdict: _t21Verdict },
   T20: { btn: 'fbt-run-t20', label: '▶ RUN T20 — CAN THE KIND OF DAY BE TOLD IN THE MORNING? (after the close, 3–8 min)', verdict: _t20Verdict },
 };
 const _bigTimers = {};
@@ -3429,8 +3454,11 @@ async function runBigTest(name) {
   try {
     let j = await ask(false);
     // a result finished in the last 18 hours is shown as it is (so coming back after midnight does not start over);
-    // anything else — never run, failed, or older — starts a run
-    if (j.state !== 'running' && !(j.state === 'done' && Date.now() - j.finishedAt < 18 * 3600000)) j = await ask(true);
+    // anything else — never run, failed, or older — starts a run.
+    // 12/27: an INCOMPLETE result is not a result to keep. T20's first run stopped short of its history; the fix was deployed,
+    // Harrison pressed RUN again, and the button showed him the same incomplete run for the next 18 hours. It now starts over.
+    const _fresh = j.state === 'done' && Date.now() - j.finishedAt < 18 * 3600000 && !(j.result && j.result.grade === 'INCOMPLETE');
+    if (j.state !== 'running' && !_fresh) j = await ask(true);
     if (show(j)) return;
     _bigTimers[name] = setInterval(async () => { try { if (show(await ask(false))) { clearInterval(_bigTimers[name]); _bigTimers[name] = null; } } catch (e) { st.textContent = `${name} status check failed: ` + e.message + ' (still trying)'; } }, 8000);
   } catch (e) { st.textContent = `${name}: ` + e.message; st.style.color = 'var(--red)'; }

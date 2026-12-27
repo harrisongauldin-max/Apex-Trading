@@ -981,25 +981,27 @@ app.get("/api/sip/replay", async (req, res) => {   // 11/03: today's sleeve cand
 // 12/23: harness test T20 (can the kind of day be told in the morning?), once it has been run: its grade and one row a reading,
 // on an open route of its own (/api/day-type-test). A count over ten years of public market data; nothing about the account. From this process's
 // finished job, else from where the harness stored it (asked for at most once in 10 minutes). Never throws.
-let _t20View = { at: 0, v: null };
-async function t20Summary() {
+// 12/27: the same for T21 (can the SIZE of the rest of the day be told?), on /api/day-size-test.
+const _hsView = {};
+async function harnessSummary(test, modPath) {
   try {
-    const FD = require('./flowDayType'), J = global.__apexJobs && global.__apexJobs.T20;
+    const FD = require(modPath), J = global.__apexJobs && global.__apexJobs[test], V = _hsView[test] || (_hsView[test] = { at: 0, v: null });
     if (J && J.state === "done" && J.result) return FD.summary(J.result);
     if (J && J.state === "running") return { grade: null, note: "running" };
     if (J && J.state === "error") return { grade: null, note: "failed: " + J.error };
-    if (Date.now() - _t20View.at < 600000) return _t20View.v || { grade: null, note: "not run" };
-    _t20View.at = Date.now();
+    if (Date.now() - V.at < 600000) return V.v || { grade: null, note: "not run" };
+    V.at = Date.now();
     const { REDIS_URL: RU, REDIS_TOKEN: RT } = require("./constants");
     if (RU && RT) {
-      const r = await require("./broker").withTimeout(require("node-fetch")(`${RU}/get/apex:harness:T20`, { headers: { Authorization: `Bearer ${RT}` } }), 5000);
+      const r = await require("./broker").withTimeout(require("node-fetch")(`${RU}/get/apex:harness:${test}`, { headers: { Authorization: `Bearer ${RT}` } }), 5000);
       const j = r && r.ok ? await r.json() : null, sv = j && j.result ? JSON.parse(j.result) : null;
-      _t20View.v = sv && sv.result ? FD.summary(sv.result) : null;
+      V.v = sv && sv.result ? FD.summary(sv.result) : null;
     }
-    return _t20View.v || { grade: null, note: "not run" };
+    return V.v || { grade: null, note: "not run" };
   } catch (_) { return { grade: null, note: "not available" }; }
 }
-app.get("/api/day-type-test", async (req, res) => { res.json(await t20Summary()); });   // open, like /api/agent: counts over public market data
+app.get("/api/day-type-test", async (req, res) => { res.json(await harnessSummary("T20", "./flowDayType")); });   // open, like /api/agent: counts over public market data
+app.get("/api/day-size-test", async (req, res) => { res.json(await harnessSummary("T21", "./flowDaySize")); });
 app.get("/api/agent", (req, res) => {   // 12/11 (Harrison): the agent sleeve's day, record and notebook for the dashboard's AGENT tab. Read-only.
   try { res.json(require('./agentSleeve').dashboard(state)); }
   catch (e) { res.status(500).json({ error: String(e && e.message) }); }
@@ -1756,8 +1758,8 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
     const onlyT8 = String(req.query.tests || "").toUpperCase() === "T8";
     const onlyB2 = String(req.query.tests || "").toUpperCase() === "B2";
     const onlyB3 = String(req.query.tests || "").toUpperCase() === "B3";
-    const onlyT17 = String(req.query.tests || "").toUpperCase() === "T17", onlyT18 = String(req.query.tests || "").toUpperCase() === "T18", onlyT19 = String(req.query.tests || "").toUpperCase() === "T19", onlyT20 = String(req.query.tests || "").toUpperCase() === "T20";
-    const bigTest = onlyT17 ? "T17" : onlyT18 ? "T18" : onlyT19 ? "T19" : onlyT20 ? "T20" : null;
+    const onlyT17 = String(req.query.tests || "").toUpperCase() === "T17", onlyT18 = String(req.query.tests || "").toUpperCase() === "T18", onlyT19 = String(req.query.tests || "").toUpperCase() === "T19", onlyT20 = String(req.query.tests || "").toUpperCase() === "T20", onlyT21 = String(req.query.tests || "").toUpperCase() === "T21";
+    const bigTest = onlyT17 ? "T17" : onlyT18 ? "T18" : onlyT19 ? "T19" : onlyT20 ? "T20" : onlyT21 ? "T21" : null;
     // v1.7: T17 runs as a background job (eight tickers of 5-minute history, one after another: 10-20 minutes, longer than a
     // web request should stay open). &start=1 starts it (outside market hours only); every other call reports where it is.
     const marketHours = wd && h >= 9.25 && h < 16.25 && req.query.force !== "1";
@@ -1919,10 +1921,10 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
           const result = FC.t19(by, dly, { asOf: asOfT });
           return { result, report: FC.t19Report(result, J.sources), line: `${result.grade}${result.score ? ` (alpha t ${result.score.full.t == null ? "n/a" : result.score.full.t.toFixed(2)}${result.reversal ? "; the reversal reading is met" : ""})` : result.note ? ` — ${result.note}` : ""}` };
         };
-        // T20 (12/23): can the kind of day be told in the morning? 15-minute bars with high, low and volume for SPY and QQQ.
-        // A classification test: no benchmark and no return series.
-        const runT20 = async () => {
-          const FD = require("./flowDayType"), by = {}; let nBars = 0;
+        // T20 (12/23): can the kind of day be told in the morning? T21 (12/27): can its size? Both: 15-minute bars with high, low
+        // and volume for SPY and QQQ, one row a day. Classification tests: no benchmark and no return series.
+        const runMorning = async (FD, compute, report) => {
+          const by = {}; let nBars = 0;
           for (const tk of FD.CFG.SYMS) {
             if (!alive()) return null;
             J.progress.push(`${tk}: downloading`);
@@ -1932,12 +1934,13 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
           }
           J.sources["Alpaca 15-minute bars (split-adjusted, with high, low, volume and VWAP)"] = `${FD.CFG.SYMS.length} symbols, ${nBars} bars`;
           if (!alive()) return null;
-          const result = FD.t20(by, { asOf: asOfT });
-          return { result, report: FD.t20Report(result, J.sources), line: `${result.grade}${result.note ? ` — ${result.note}` : ` — ${FD.verdict(result)}`}` };
+          const result = FD[compute](by, { asOf: asOfT });
+          return { result, report: FD[report](result, J.sources), line: `${result.grade}${result.note ? ` — ${result.note}` : ` — ${FD.verdict(result)}`}` };
         };
+        const runT20 = () => runMorning(require("./flowDayType"), "t20", "t20Report"), runT21 = () => runMorning(require("./flowDaySize"), "t21", "t21Report");
         (async () => {
           try {
-            const o = await (bigTest === "T17" ? runT17() : bigTest === "T18" ? runT18() : bigTest === "T20" ? runT20() : runT19());
+            const o = await (bigTest === "T17" ? runT17() : bigTest === "T18" ? runT18() : bigTest === "T20" ? runT20() : bigTest === "T21" ? runT21() : runT19());
             if (!o || !alive()) return;
             Object.assign(J, { result: o.result, report: o.report, state: "done", finishedAt: Date.now() });
             logEvent("scan", `[FLOW-HARNESS] ${bigTest} ran in ${((J.finishedAt - run) / 1000).toFixed(0)}s — ${o.line}`);
@@ -1950,7 +1953,7 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
       if (req.query.format === "json") return res.json(view);
       return res.type("text/plain").send(J.state === "done" ? J.report
         : J.state === "running" ? `${bigTest} is running (${Math.round((Date.now() - J.startedAt) / 1000)} s).\n${(J.progress || []).join("\n")}`
-        : J.state === "error" ? `${bigTest} failed: ${J.error}` : `${bigTest} has not been run. Add &start=1 (after 4:15 PM ET) to start it; it takes ${bigTest === "T17" ? "10-20" : bigTest === "T20" ? "3-8" : "5-10"} minutes.`);
+        : J.state === "error" ? `${bigTest} failed: ${J.error}` : `${bigTest} has not been run. Add &start=1 (after 4:15 PM ET) to start it; it takes ${bigTest === "T17" ? "10-20" : bigTest === "T20" || bigTest === "T21" ? "3-8" : "5-10"} minutes.`);
     }
     // v1.6 (12/1): ?tests=B3 runs the three daily-data tests graded on the v1.6 standard (T14 rebalancing pressure, T15
     // VIX ETP rule, T16 macro announcement days) and re-scores T11 — 5 small Alpaca daily-bar downloads + 4 Cboe files, so
