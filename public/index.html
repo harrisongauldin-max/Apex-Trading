@@ -892,6 +892,8 @@ input[type=text]:focus{border-color:var(--blue)}
       <button class="btn" id="fbt-run-t19" onclick="runBigTest('T19')" style="background:#1a1a2e;border:1px solid #a29bfe;color:#d6d2ff" title="v1.9: after one of the agent's twelve stocks has already run from the open, does following it pay over the next hour, or does it come back? 15-minute bars from 2016. The pass line was written 12/16 before any download. Runs on the server; you can leave this tab and come back.">▶ RUN T19 — FOLLOW AN EXTENDED STOCK? (after the close, 5–10 min)</button>
       <button class="btn" id="fbt-run-t20" onclick="runBigTest('T20')" style="background:#2a1a24;border:1px solid #ff8ac4;color:#ffd0e6" title="v2.0: can the kind of day (trend or range) be told at 10:00, 10:30 or 11:00? Five morning readings on SPY and QQQ, 15-minute bars from 2016, each scored on what the REST of the day became against always guessing the most common kind. The pass line was written 12/23 before any download. Runs on the server in a few minutes; you can leave this tab and come back.">▶ RUN T20 — CAN THE KIND OF DAY BE TOLD IN THE MORNING? (after the close, 3–8 min)</button>
       <button class="btn" id="fbt-run-t21" onclick="runBigTest('T21')" style="background:#12242a;border:1px solid #6ad5e8;color:#c9f3fa" title="v2.1: can the SIZE of the rest of the day be told at 10:00, 10:30 or 11:00? Five morning readings (range, move, volume, gap, yesterday's range) on SPY and QQQ, 15-minute bars from 2016: is the rest of the day big or small against its own last 20 sessions, scored against always saying the more common of the two. The pass line was written 12/27 before any download. Runs on the server in a few minutes; you can leave this tab and come back.">▶ RUN T21 — CAN THE SIZE OF THE REST OF THE DAY BE TOLD? (after the close, 3–8 min)</button>
+      <span style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--muted);border:1px solid var(--border);border-radius:6px;padding:3px 8px" title="Forget a test's last run: its stored result is deleted and a run in progress is stopped. The next RUN starts from nothing.">Clear a run:
+        <button class="btn" style="padding:2px 8px;font-size:11px" onclick="clearBigTest('T17')">T17</button><button class="btn" style="padding:2px 8px;font-size:11px" onclick="clearBigTest('T18')">T18</button><button class="btn" style="padding:2px 8px;font-size:11px" onclick="clearBigTest('T19')">T19</button><button class="btn" style="padding:2px 8px;font-size:11px" onclick="clearBigTest('T20')">T20</button><button class="btn" style="padding:2px 8px;font-size:11px" onclick="clearBigTest('T21')">T21</button></span>
       <button class="btn" id="fbt-dl" onclick="downloadFlowHarnessReport()" disabled style="opacity:.5">⬇ DOWNLOAD REPORT</button>
       <span id="fbt-status" style="font-size:11px;color:var(--muted)">Not run yet. RUN HARNESS: after 4:15 PM ET only (10 years of 5-minute bars, about 2-5 minutes). RUN T8: any time, a few seconds.</span>
     </div>
@@ -3462,6 +3464,25 @@ async function runBigTest(name) {
     if (show(j)) return;
     _bigTimers[name] = setInterval(async () => { try { if (show(await ask(false))) { clearInterval(_bigTimers[name]); _bigTimers[name] = null; } } catch (e) { st.textContent = `${name} status check failed: ` + e.message + ' (still trying)'; } }, 8000);
   } catch (e) { st.textContent = `${name}: ` + e.message; st.style.color = 'var(--red)'; }
+}
+// 12/27 (Harrison: "I need a way to clear runs"): forget one test's run on the server, stored copy included.
+async function clearBigTest(name) {
+  const cfg = _bigTests[name], st = document.getElementById('fbt-status'), out = document.getElementById('fbt-results'), dl = document.getElementById('fbt-dl');
+  if (!cfg) return;
+  if (!confirm(`Clear ${name}? Its stored result is deleted, and a run in progress is stopped. The next RUN ${name} starts from nothing.`)) return;
+  const s = sessionStorage.getItem('apexSecret') || prompt('Enter APEX secret:') || '';
+  if (_bigTimers[name]) { clearInterval(_bigTimers[name]); _bigTimers[name] = null; }
+  try {
+    const r = await fetch('/api/flow-backtest?format=json&tests=' + name + '&clear=1', { headers: { 'x-argo-secret': s } });
+    if (!r.ok) { const t = await r.text(); throw new Error('HTTP ' + r.status + (r.status === 401 ? ' (bad/missing secret)' : '') + ' ' + t.slice(0, 200)); }
+    if (s) sessionStorage.setItem('apexSecret', s);
+    const j = await r.json();
+    if (!j || j.cleared !== true) throw new Error('the server did not confirm (it is running an older build; wait a minute and try again)');
+    const b = document.getElementById(cfg.btn); if (b) b.textContent = cfg.label;
+    _fbtLast = null; if (dl) { dl.disabled = true; dl.style.opacity = '.5'; } if (out) out.innerHTML = '';
+    st.style.color = j.storedCopyDeleted === false ? 'var(--red)' : 'var(--green)';
+    st.textContent = `${name} cleared${j.wasRunning ? ' (the run in progress was stopped)' : ''}${j.storedCopyDeleted === false ? ' — but the stored copy could not be deleted; try again' : ''}. Press RUN ${name} to start a new run.`;
+  } catch (e) { st.textContent = `${name} clear failed: ` + e.message; st.style.color = 'var(--red)'; }
 }
 function downloadFlowHarnessReport() {
   if (!_fbtLast || !_fbtLast.report) return;

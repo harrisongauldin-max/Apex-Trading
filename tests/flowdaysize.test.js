@@ -185,6 +185,65 @@ const path = (open, a, steps = {}) => (m) => { let lvl = m <= 570 ? 0 : m >= 600
     H.ok(fin20.state === "done" && fin20.result.cells.length === 13 && /APEX FLOW HARNESS v2\.0 — T20/.test(fin20.report) && global.__apexJobs.T21.state === "done" && global.__apexJobs.T21.result.cells.length === 15 && /T19 has not been run/.test((await call({ tests: "T19" })).body),
       "T20 still runs through the shared job code, each test keeps its own result, and T19 is untouched");
 
+    // ───────── 12/27 (Harrison: "I need a way to clear runs"): clearing a run, and what is kept across a restart ─────────
+    { const kv = {}, ops = [], jobsBefore = global.__apexJobs; let slow = null;
+      const nf3 = async (url, o) => { url = String(url);
+        if (/\/pipeline$/.test(url)) { const cmd = JSON.parse(o.body)[0]; ops.push(cmd[0] + " " + cmd[1]); if (cmd[0] === "set") kv[cmd[1]] = cmd[2]; if (cmd[0] === "del") { if (kv.failDel) return resp(500, ""); delete kv[cmd[1]]; } return resp(200, [{ result: "OK" }]); }
+        const g = url.match(/\/get\/(.+)$/); if (g) return resp(200, { result: kv[g[1]] || null });
+        if (/timeframe=15Min/.test(url)) { if (slow) await slow; return resp(200, { bars: jb, next_page_token: null }); }
+        return resp(404, ""); };
+      const realC = require(H.R("constants.js")), req3 = (mm) => mm === "node-fetch" ? nf3 : mm === "./broker" ? fakeBroker : mm === "./dayContext" ? { etDateStr: () => JLAST } : mm === "./constants" ? Object.assign({}, realC, { REDIS_URL: "http://kv", REDIS_TOKEN: "t" }) : require(H.R(mm.replace("./", "") + (mm.endsWith(".js") ? "" : ".js")));
+      const logs3 = [], h3 = new Function("require", "logEvent", "getETTime", "return (" + blk + ");")(req3, (t, m) => logs3.push(m), () => new Date(2026, 11, 27, 17, 0));
+      const call3 = (query) => new Promise((resolve) => { const o = { _s: 200, status(x) { this._s = x; return this; }, type() { return this; }, send(b) { resolve({ status: this._s, body: b }); }, json(b) { resolve({ status: this._s, json: b }); } }; h3({ query }, o); });
+      const wait3 = async (t) => { for (let i = 0; i < 2000; i++) { const j = (await call3({ tests: t, format: "json" })).json; if (j.state !== "running") return j; await H.sleep(25); } throw new Error("job did not finish"); };
+      delete global.__apexJobs;
+      await call3({ tests: "T20", start: "1", format: "json" }); const d1 = await wait3("T20");
+      H.ok(d1.state === "done" && d1.result.grade === "INCOMPLETE" && !!kv["apex:harness:T20"], "a finished run is stored (here an incomplete one: 300 days)");
+      // a restart: the incomplete run is not offered again, so the same button starts a new run even on a page loaded before the fix
+      delete global.__apexJobs; const afterRestart = (await call3({ tests: "T20", format: "json" })).json;
+      H.ok(afterRestart.state === "idle" && afterRestart.result === null && !!kv["apex:harness:T20"], "after a restart an INCOMPLETE stored run is not restored: the test reads as not run, and RUN starts a new one");
+      // a graded run IS kept across a restart, as before
+      kv["apex:harness:T21"] = JSON.stringify({ state: "done", finishedAt: Date.now() - 1000, result: JSON.parse(JSON.stringify(good)), report: "the stored report" });
+      delete global.__apexJobs; const kept = (await call3({ tests: "T21", format: "json" })).json;
+      H.ok(kept.state === "done" && kept.restored === true && kept.result.grade === "PASS" && kept.report === "the stored report", "a graded run is still restored after a restart");
+      // clearing it: gone from this process and from the store; the open route forgets its copy; nothing else is touched
+      const fn = H.extractBlock(sv, "async function harnessSummary(test, modPath)", { includeHead: true });
+      const hs = new Function("require", "const _hsView = {}; " + fn + "; return harnessSummary;")(req3);
+      delete global.__apexJobs.T21; const before = await hs("T21", "./flowDaySize");               // read from the store and held for 10 minutes
+      kv["apex:harness:T19"] = "x"; ops.length = 0;
+      const cl = (await call3({ tests: "T21", clear: "1", format: "json" })).json, after = (await call3({ tests: "T21", format: "json" })).json, open = await hs("T21", "./flowDaySize");
+      H.ok(before.grade === "PASS" && cl.cleared === true && cl.state === "idle" && cl.storedCopyDeleted === true && cl.wasRunning === false && ops.join() === "del apex:harness:T21" && !kv["apex:harness:T21"] && kv["apex:harness:T19"] === "x" && after.state === "idle" && after.result === null && after.report === null
+        && open.note === "not run" && logs3.some(l => /\[FLOW-HARNESS\] T21: run cleared/.test(l)),
+        "clear: the stored copy is deleted, the test reads as not run, the open summary route drops its held copy, and no other test's run is touched", JSON.stringify([cl, ops, open]));
+      // clearing a run in progress stops it: it saves nothing and its result never appears
+      let release; slow = new Promise(r => { release = r; }); ops.length = 0;
+      const stR = (await call3({ tests: "T20", start: "1", format: "json" })).json, clR = (await call3({ tests: "T20", clear: "1", format: "json" })).json;
+      release(); slow = null; await H.sleep(150);
+      const afterR = (await call3({ tests: "T20", format: "json" })).json;
+      H.ok(stR.state === "running" && clR.cleared === true && clR.wasRunning === true && afterR.state === "idle" && afterR.result === null && !ops.some(o => /^set apex:harness:T20/.test(o)) && !kv["apex:harness:T20"] && logs3.some(l => /T20: run cleared \(a run in progress was stopped\)/.test(l)),
+        "clear during a run: the run stops at its next step, stores nothing, and the test reads as not run", JSON.stringify([afterR.state, ops]));
+      // and a new run starts from nothing afterwards
+      await call3({ tests: "T20", start: "1", format: "json" }); const d2 = await wait3("T20");
+      H.ok(d2.state === "done" && d2.restored === false && !!kv["apex:harness:T20"], "after a clear, RUN starts a new run and its result is stored");
+      // a clear with nothing there, and one the store refuses
+      const none2 = (await call3({ tests: "T18", clear: "1", format: "json" })).json; kv.failDel = true; const bad = (await call3({ tests: "T20", clear: "1", format: "json" })).json; kv.failDel = false;
+      H.ok(none2.cleared === true && none2.hadResult === false && bad.cleared === true && bad.storedCopyDeleted === false && logs3.some(l => /T20: run cleared — the stored copy could NOT be deleted/.test(l)), "clearing a test that was never run is harmless; a store that refuses the delete is reported, not hidden");
+      global.__apexJobs = jobsBefore; }
+
+    // the dashboard's Clear buttons
+    { const pg = H.read("public/index.html"), body = H.extractBlock(pg, "async function clearBigTest(name)", { includeHead: true });
+      H.ok(["T17", "T18", "T19", "T20", "T21"].every(t => pg.includes(`onclick="clearBigTest('${t}')"`)) && /Clear a run:/.test(pg), "dashboard: a Clear button for each of the five background tests");
+      const run = async (reply, ok = true, yes = true) => { const calls = [], st = { style: {}, textContent: "" }, el = { textContent: "x", style: {}, disabled: false, innerHTML: "old result" }, timers = { T20: 7 }, cleared = [];
+        const fn = new Function("document", "sessionStorage", "prompt", "confirm", "fetch", "_bigTests", "_bigTimers", "clearInterval", "_fbtLast", body + "; return clearBigTest;")(
+          { getElementById: (id) => (id === "fbt-status" ? st : el) }, { getItem: () => "s", setItem: () => {} }, () => "s", () => yes,
+          async (url, o) => { calls.push(url + "|" + o.headers["x-argo-secret"]); return { ok, status: ok ? 200 : 401, json: async () => reply, text: async () => "no" }; },
+          { T20: { btn: "b", label: "RUN T20", verdict: () => "" } }, timers, (x) => cleared.push(x), { report: "r" });
+        await fn("T20"); return { calls, st, el, timers, cleared }; };
+      const a = await run({ cleared: true, storedCopyDeleted: true, wasRunning: false }), b = await run({ cleared: true, storedCopyDeleted: true, wasRunning: true }), c = await run({ cleared: true, storedCopyDeleted: false }), d = await run({ state: "done" }), e = await run({}, false), f = await run({}, true, false);
+      H.ok(a.calls.join() === "/api/flow-backtest?format=json&tests=T20&clear=1|s" && /^T20 cleared\. Press RUN T20 to start a new run\.$/.test(a.st.textContent) && a.el.innerHTML === "" && a.el.textContent === "RUN T20" && a.cleared.join() === "7" && a.timers.T20 === null
+        && /the run in progress was stopped/.test(b.st.textContent) && /could not be deleted; try again/.test(c.st.textContent) && /T20 clear failed: the server did not confirm/.test(d.st.textContent) && d.el.innerHTML === "old result" && /T20 clear failed: HTTP 401 \(bad\/missing secret\)/.test(e.st.textContent) && f.calls.length === 0,
+        "dashboard: Clear asks first, calls the server with the secret, empties the result and stops the status timer; it says so when a run was stopped, when the store refused, when the server is an older build, when the secret is wrong; saying no does nothing", JSON.stringify([a.st.textContent, d.st.textContent])); }
+
     // ───────── the open route and the dashboard ─────────
     { const fn = H.extractBlock(sv, "async function harnessSummary(test, modPath)", { includeHead: true });
       const hs = new Function("require", "const _hsView = {}; " + fn + "; return harnessSummary;")((mm) => mm === "./constants" ? { REDIS_URL: "", REDIS_TOKEN: "" } : require(H.R(mm.replace("./", "") + ".js")));

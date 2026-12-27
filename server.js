@@ -986,6 +986,8 @@ const _hsView = {};
 async function harnessSummary(test, modPath) {
   try {
     const FD = require(modPath), J = global.__apexJobs && global.__apexJobs[test], V = _hsView[test] || (_hsView[test] = { at: 0, v: null });
+    const clearedAt = (global.__apexJobs && global.__apexJobs.__cleared && global.__apexJobs.__cleared[test]) || 0;
+    if (clearedAt && clearedAt !== V.clearSeen) { V.at = 0; V.v = null; V.clearSeen = clearedAt; }   // 12/27: a cleared run is forgotten here as well (once for each clear)
     if (J && J.state === "done" && J.result) return FD.summary(J.result);
     if (J && J.state === "running") return { grade: null, note: "running" };
     if (J && J.state === "error") return { grade: null, note: "failed: " + J.error };
@@ -1794,8 +1796,24 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
       const keyJ = `apex:harness:${bigTest}`, hdrJ = { Authorization: `Bearer ${RT}`, "Content-Type": "application/json" };
       const saveJ = async (v) => { if (!RU || !RT) return false; try { const r = await withTimeout(nf(`${RU}/pipeline`, { method: "POST", headers: hdrJ, body: JSON.stringify([["set", keyJ, JSON.stringify(v), "EX", "2592000"]]) }), 10000); return !!(r && r.ok); } catch (_) { return false; } };
       const loadJ = async () => { if (!RU || !RT) return null; try { const r = await withTimeout(nf(`${RU}/get/${keyJ}`, { headers: hdrJ }), 10000); const j = r && r.ok ? await r.json() : null; return j && j.result ? JSON.parse(j.result) : null; } catch (_) { return null; } };
-      const jobs = global.__apexJobs || (global.__apexJobs = {}), J = jobs[bigTest] || (jobs[bigTest] = { state: "idle" });
-      if (J.state === "idle" && !J.looked) { J.looked = true; const sv = await loadJ(); if (sv && sv.report && J.state === "idle") Object.assign(J, sv, { state: "done", restored: true }); }
+      const jobs = global.__apexJobs || (global.__apexJobs = {});
+      // 12/27 (Harrison: "I need a way to clear runs"): &clear=1 forgets this test's run. The stored copy is deleted, a run in
+      // progress is told it is no longer current (it stops at its next step and saves nothing), and the next RUN starts from
+      // nothing. T20's first run stopped short of its history; the fix went out, and twice the button gave him the old run back.
+      if (req.query.clear === "1") {
+        const old = jobs[bigTest], wasRunning = !!(old && old.state === "running"), hadResult = !!(old && old.state === "done");
+        if (old) old.startedAt = 0;                                                  // alive() is false from here on for a run in progress
+        jobs[bigTest] = { state: "idle", looked: true };
+        let stored = null;
+        if (RU && RT) { try { const r = await withTimeout(nf(`${RU}/pipeline`, { method: "POST", headers: hdrJ, body: JSON.stringify([["del", keyJ]]) }), 10000); stored = !!(r && r.ok); } catch (_) { stored = false; } }
+        (jobs.__cleared || (jobs.__cleared = {}))[bigTest] = Date.now();             // the open summary route drops its own copy too
+        logEvent("scan", `[FLOW-HARNESS] ${bigTest}: run cleared${wasRunning ? " (a run in progress was stopped)" : hadResult ? "" : " (there was none in this process)"}${stored === false ? " — the stored copy could NOT be deleted" : ""}`);
+        return res.json({ test: bigTest, state: "idle", cleared: true, wasRunning, hadResult, storedCopyDeleted: stored, startedAt: null, finishedAt: null, progress: [], error: null, result: null, report: null });
+      }
+      const J = jobs[bigTest] || (jobs[bigTest] = { state: "idle" });
+      // 12/27: an INCOMPLETE run is not kept across a restart. A page loaded before a fix shows whatever the server calls done,
+      // so a stored incomplete run kept coming back; left unrestored, the same button starts a new run.
+      if (J.state === "idle" && !J.looked) { J.looked = true; const sv = await loadJ(); if (sv && sv.report && J.state === "idle" && !(sv.result && sv.result.grade === "INCOMPLETE")) Object.assign(J, sv, { state: "done", restored: true }); }
       const stuck = J.state === "running" && Date.now() - (J.startedAt || 0) > 45 * 60000;
       if (req.query.start === "1" && (J.state !== "running" || stuck)) {
         if (marketHours) return res.status(409).type("text/plain").send(`${bigTest} pulls years of price history for many tickers. Start it after 4:15 PM ET, or add &force=1.`);
