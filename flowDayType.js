@@ -31,6 +31,7 @@ const CFG = {
   KEPT: 0.6,                                             // a trend keeps 60% of its range: the agent sleeve's own line (READ_TREND_KEPT)
   LIFT_MIN: 0.05, T_MIN: 3.0,                            // the pass line: 5 points over the best constant guess, t >= 3.0
   MIN_DAYS: 2000, MAX_GAP: 0.25, MIN_BARS: 24,           // history; an open more than 25% from the prior close is a data break; a full session has 26 bars
+  HALF_DAY_VOL: 0.05,                                    // 12/27: a session with under 5% of its volume after 1:00 pm is a half day (see rowsOf)
 };
 const READINGS = ['noise_band', 'open_and_vwap', 'first_half_hour', 'opening_range', 'agreement'];
 const LATE_ONLY = new Set(['opening_range', 'agreement']);           // these need the first half hour to be over: 10:30 and 11:00 only
@@ -59,12 +60,19 @@ function rowsOf(bars) {
     map.get(q.day).set(q.m, { o: +b.o, h, l, c: +b.c, v: +b.v > 0 ? +b.v : 0, vw: +b.vw > 0 ? +b.vw : (h + l + +b.c) / 3 });
   }
   const dates = [...map.keys()].sort(), moveHist = CFG.CHECKS.map(() => []), firstHist = [], rows = [], gaps = [];
-  let prevClose = null, days = 0;
+  let prevClose = null, days = 0, halfDays = 0;
   const avg = (a) => a.reduce((x, y) => x + y, 0) / a.length;
   for (const date of dates) {
     const d = map.get(date), first = d.get(570), ms = [...d.keys()].sort((a, b) => a - b), lastM = ms[ms.length - 1];
-    if (!first || d.size < CFG.MIN_BARS || lastM < 960 - CFG.TF) {                          // a half day or a gappy one: not a full session, so no row
-      prevClose = first && lastM === 780 - CFG.TF && d.size >= 13 ? d.get(lastM).c : null;    // a half day (1:00 pm close) still gives the next day its prior close; after a day with holes there is none, and no first-half-hour reading
+    // 12/27: a half day (1:00 pm close) still has bars until 4:00 pm in the feed: after-hours trades, a few percent of the day's
+    // volume. The first run counted every one of them as a full session (1,928 SPY days from 2016-01-04 to 2023-08-30 is every
+    // session in that span, half days included). The pass line says full sessions only, so a day whose bars from 1:00 pm on hold
+    // under 5% of its volume is treated as the half day it is (an ordinary afternoon holds 40-50%).
+    const volAll = ms.reduce((x, m) => x + d.get(m).v, 0), volLate = ms.filter(m => m >= 780).reduce((x, m) => x + d.get(m).v, 0);
+    const halfDay = !!first && (lastM === 780 - CFG.TF && d.size >= 13 || (volAll > 0 && lastM >= 780 && volLate / volAll < CFG.HALF_DAY_VOL));
+    if (!first || halfDay || d.size < CFG.MIN_BARS || lastM < 960 - CFG.TF) {                // a half day or a gappy one: not a full session, so no row
+      prevClose = halfDay && d.get(780 - CFG.TF) ? d.get(780 - CFG.TF).c : null;              // a half day still gives the next day its prior close (its 1:00 pm close); after a day with holes there is none, and no first-half-hour reading
+      if (halfDay) halfDays++;
       continue;
     }
     const open = first.o, close = d.get(lastM).c;
@@ -96,7 +104,7 @@ function rowsOf(bars) {
     prevClose = close;
     rows.push(row);
   }
-  return { days, from: rows.length ? rows[0].date : null, to: rows.length ? rows[rows.length - 1].date : null, gaps, rows };
+  return { days, from: rows.length ? rows[0].date : null, to: rows.length ? rows[rows.length - 1].date : null, gaps, halfDays, rows };
 }
 
 const staleOf = (to, asOf) => (to && asOf ? Math.round((Date.parse(asOf + 'T12:00:00Z') - Date.parse(to + 'T12:00:00Z')) / 864e5) : null);
@@ -129,7 +137,7 @@ function t20(bySym, opts = {}) {
   for (const k of CFG.SYMS) {
     const t = bySym[k], stale = staleOf(t.to, opts.asOf), ok = t.days >= CFG.MIN_DAYS && stale != null && stale <= FB.MAX_STALE_DAYS;
     if (!ok) dataOk = false;
-    each[k] = { days: t.days, from: t.from, to: t.to, staleDays: stale, ok, gaps: (t.gaps || []).length,
+    each[k] = { days: t.days, from: t.from, to: t.to, staleDays: stale, ok, gaps: (t.gaps || []).length, halfDays: t.halfDays || 0,
                 wholeDay: { trend_up: share(t.rows, r => r.w === 'U'), trend_down: share(t.rows, r => r.w === 'D'), range: share(t.rows, r => r.w === 'R') } };
   }
   const cells = CELLS().map(([reading, T]) => {
@@ -178,7 +186,8 @@ function t20Report(res, sources = {}) {
     const g = res.graded, q = res.syms.find(k => k !== g);
     L.push(`${res.grade}   (${res.from} → ${res.to}, ${res.n} days)`);
     L.push(`   reading: ${verdict(res)}`);
-    for (const k of res.syms) { const e = res.each[k]; L.push(`   ${k}: ${e.days} days to ${e.to}${e.gaps ? `, ${e.gaps} dropped as data breaks` : ''}${e.ok ? '' : `  ⚠ ${e.days < CFG.MIN_DAYS ? 'fewer than ' + CFG.MIN_DAYS + ' days' : 'bars ' + e.staleDays + ' days old'}`} · whole days: trend up ${pc(e.wholeDay.trend_up)}, trend down ${pc(e.wholeDay.trend_down)}, range ${pc(e.wholeDay.range)}`); }
+    for (const k of res.syms) { const e = res.each[k], why = [e.days < CFG.MIN_DAYS ? 'fewer than ' + CFG.MIN_DAYS + ' days' : null, !(e.staleDays != null && e.staleDays <= FB.MAX_STALE_DAYS) ? 'bars ' + e.staleDays + ' days old' : null].filter(Boolean).join(', ');
+      L.push(`   ${k}: ${e.days} days to ${e.to}${e.halfDays ? `, ${e.halfDays} half days left out` : ''}${e.gaps ? `, ${e.gaps} dropped as data breaks` : ''}${e.ok ? '' : `  ⚠ ${why}`} · whole days: trend up ${pc(e.wholeDay.trend_up)}, trend down ${pc(e.wholeDay.trend_down)}, range ${pc(e.wholeDay.range)}`); }
     L.push('');
     L.push(`   GRADED — the rest of the day (from the check to the close), on ${g}. "constant" is always guessing the most common kind.`);
     L.push('   reading           at      days   right   constant (right)       lift     t     2016-20 | 2021-on   ' + q + ' lift   pass');

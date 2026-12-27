@@ -70,6 +70,12 @@ const path = (open, a, steps = {}) => (m) => { let lvl = m <= 570 ? 0 : m >= 600
       const afterHalf = nxt(hd), afterHoles = nxt(dayBars(D[18], path(100, 0.01), { until: 700 }));
       H.ok(afterHalf.date === D[19] && afterHalf.c[600].r.first_half_hour === "U" && afterHoles.date === D[19] && afterHoles.c[600].r.first_half_hour === undefined && afterHoles.c[600].r.open_and_vwap === "U",
         "the session after a half day measures its first half hour from the half day's close (101 -> 104.1: a trend up); after a day with missing bars there is no prior close and no such reading", JSON.stringify([afterHalf.c[600].r, afterHoles.c[600].r])); }
+    // 12/27: a half day as the feed really gives it: 26 bars, the ones from 1:00 pm on being thin after-hours trades
+    { const thin = (pct) => dayBars(D[18], path(100, 0.01, { 800: 0.03 })).map((b, i) => Object.assign({}, b, { v: i < 14 ? 1000 : Math.round(14000 * pct / (1 - pct) / 12) }));
+      const run = (pre) => FD.rowsOf(bars.concat(day15, day16, day17, day18, pre, dayBars(D[19], path(104, 0.001))));
+      const half = run(thin(0.03)), full = run(thin(0.08)), nx = half.rows[half.rows.length - 1];
+      H.ok(half.halfDays === 1 && half.days === 19 && !half.rows.find(r => r.date === D[18]) && nx.date === D[19] && nx.c[600].r.first_half_hour === "U" && full.halfDays === 0 && full.days === 20 && !!full.rows.find(r => r.date === D[18]) && rowsA.halfDays === 1 && CFG.HALF_DAY_VOL === 0.05,
+        "a session with 3% of its volume after 1:00 pm is a half day: no row, counted, and the next day's prior close is its 1:00 pm price (101), not the after-hours 4:00 pm one (103); with 8% it is a full session", JSON.stringify([half.halfDays, half.days, full.halfDays, nx.c[600].r])); }
     // the first 14 days have no noise band (no history yet), and day 1 has no first-half-hour reading (no prior close)
     H.ok(R(D[0]).c[600].r.noise_band === undefined && R(D[0]).c[600].r.first_half_hour === undefined && R(D[0]).c[600].r.open_and_vwap === "D" && R(D[13]).c[600].r.noise_band === undefined && R(D[14]).c[600].r.noise_band !== undefined,
       "a reading that cannot be made is absent: no band before 14 sessions of history, no first half hour without a prior close");
@@ -164,7 +170,10 @@ const path = (open, a, steps = {}) => (m) => { let lvl = m <= 570 ? 0 : m >= 600
     const nodeFetch = async (url) => {
       url = String(url); asked.urls.push(url);
       const m = url.match(/\/stocks\/([A-Z]+)\/bars\?/); if (!m) return resp(404, "");
-      if (/timeframe=15Min/.test(url)) { asked.m15.push(m[1]); asked.adj.add((url.match(/adjustment=(\w+)/) || [])[1]); return resp(200, { bars: m[1] === "QQQ" && asked.thin ? jb.slice(0, 2000) : jb, next_page_token: null }); }
+      if (/timeframe=15Min/.test(url)) {
+        const tok = (url.match(/page_token=(\d+)/) || [])[1], pg = tok ? +tok : 0;
+        if (asked.paged) { asked.pages[m[1]] = (asked.pages[m[1]] || 0) + 1; const per = asked.paged, sl = jb.slice((pg * per) % jb.length, (pg * per) % jb.length + per); return resp(200, { bars: asked.endless ? jb.slice(0, 26) : sl, next_page_token: asked.endless || (pg + 1) * per < jb.length ? String(pg + 1) : null }); }
+        asked.m15.push(m[1]); asked.adj.add((url.match(/adjustment=(\w+)/) || [])[1]); return resp(200, { bars: m[1] === "QQQ" && asked.thin ? jb.slice(0, 2000) : jb, next_page_token: null }); }
       asked.other.push(m[1]); return resp(404, "");
     };
     const broker = require(H.R("broker.js")), fakeBroker = { ...broker, alpacaHeaders: () => ({}), alpacaGet: async () => { throw new Error("alpacaGet must not be used"); } };
@@ -176,7 +185,7 @@ const path = (open, a, steps = {}) => (m) => { let lvl = m <= 570 ? 0 : m >= 600
     const waitDone = async () => { for (let i = 0; i < 2000; i++) { const j = (await call({ tests: "T20", format: "json" })).json; if (j.state !== "running") return j; await H.sleep(25); } throw new Error("job did not finish"); };
     delete global.__apexJobs;
     const idle = await call({ tests: "t20" });
-    H.ok(/T20 has not been run/.test(idle.body) && /it takes 1-3 minutes/.test(idle.body) && asked.m15.length === 0, "before a run: says so, downloads nothing");
+    H.ok(/T20 has not been run/.test(idle.body) && /it takes 3-8 minutes/.test(idle.body) && asked.m15.length === 0, "before a run: says so, downloads nothing");
     hour = 11; const busy = await call({ tests: "T20", start: "1", format: "json" });
     H.ok(busy.status === 409 && asked.m15.length === 0, "a start during market hours is refused");
     hour = 17; const st = await call({ tests: "T20", start: "1", format: "json" }), fin = await waitDone();
@@ -189,6 +198,16 @@ const path = (open, a, steps = {}) => (m) => { let lvl = m <= 570 ? 0 : m >= 600
     { const j = global.__apexJobs.T20; H.ok(j && fin.result.cells.find(c => c.reading === "open_and_vwap" && c.T === 600).SPY.n === 300, "the job keeps each bar's high, low, volume and VWAP: the VWAP reading is made on every day"); }
     asked.thin = true; asked.m15.length = 0; await call({ tests: "T20", start: "1", format: "json" }); const fin2 = await waitDone();
     H.ok(fin2.result.grade === "INCOMPLETE" && /no data for QQQ/.test(fin2.result.note) && /^QQQ: not enough history \(2000 bars\)/.test(fin2.progress[1]), "a symbol with too little history is named");
+    // 12/27: the first live run stopped at 150 pages (SPY to 2023-08-30) without a word. T20 now pages through the whole history...
+    asked.thin = false; asked.paged = 26; asked.pages = {}; await call({ tests: "T20", start: "1", format: "json" }); const fin3 = await waitDone();
+    H.ok(asked.pages.SPY === 300 && asked.pages.QQQ === 300 && /^SPY: 7800 bars, 300 days to /.test(fin3.progress[0]) && !Object.keys(global.__apexJobs.T20.sources).some(k => / note$/.test(k)) && fin3.result.each.SPY.days === 300,
+      "a history that comes in 300 pages a symbol is read to its end (the old limit was 150 pages), with no note", JSON.stringify([asked.pages, fin3.progress]));
+    // ...and a cap that IS reached says so, in the report's own sources line
+    asked.endless = true; asked.pages = {}; await call({ tests: "T20", start: "1", format: "json" }); const fin4 = await waitDone();
+    H.ok(asked.pages.SPY === 900 && /stopped at the 900-page cap with history still to come \(last bar \d{4}-\d\d-\d\d\)/.test(global.__apexJobs.T20.sources["SPY note"]) && /SPY note: stopped at the 900-page cap/.test(fin4.report),
+      "a download that reaches its page cap says so in the report (the first run's cut was silent)", JSON.stringify(Object.keys(global.__apexJobs.T20.sources)));
+    asked.paged = 0; asked.endless = false;
+    { const sv2 = H.read("server.js"); H.ok(/CAP = full \? 900 : 150, BUDGET_MIN = full \? 10 : 4/.test(sv2) && /stopped at the \$\{BUDGET_MIN\}-minute budget after \$\{pages\} pages/.test(sv2), "T19's eighteen symbols keep 150 pages and 4 minutes each, and a cut there is now named too"); }
     H.ok(/T19 has not been run/.test((await call({ tests: "T19" })).body) && /T18 has not been run/.test((await call({ tests: "T18" })).body) && /T17 has not been run/.test((await call({ tests: "T17" })).body), "T17, T18 and T19 are untouched by the new test");
 
     // ───────── the open agent route's copy ─────────
@@ -196,7 +215,7 @@ const path = (open, a, steps = {}) => (m) => { let lvl = m <= 570 ? 0 : m >= 600
       const kv = { hit: 0, body: null }, nf2 = async (url) => { kv.hit++; kv.url = String(url); return resp(200, { result: kv.body }); };
       const mkS = (consts) => new Function("require", "let _t20View = { at: 0, v: null }; " + fn + "; return t20Summary;")((mm) => mm === "node-fetch" ? nf2 : mm === "./broker" ? fakeBroker : mm === "./constants" ? consts : require(H.R(mm.replace("./", "") + ".js")));
       const withJob = await mkS({ REDIS_URL: "http://kv", REDIS_TOKEN: "t" })();
-      H.ok(i0 > 0 && withJob.grade === "INCOMPLETE" && /no data for QQQ/.test(withJob.note) && kv.hit === 0, "open route: a job finished in this process is served from memory");
+      H.ok(i0 > 0 && withJob.grade === "INCOMPLETE" && withJob.rows.length === 13 && kv.hit === 0, "open route: a job finished in this process is served from memory");
       global.__apexJobs.T20 = { state: "running" }; const run = await mkS({ REDIS_URL: "http://kv", REDIS_TOKEN: "t" })();
       delete global.__apexJobs; kv.body = JSON.stringify({ result: JSON.parse(JSON.stringify(good)), report: "x" });
       const f1 = mkS({ REDIS_URL: "http://kv", REDIS_TOKEN: "t" }), stored = await f1(), again = await f1();

@@ -1884,10 +1884,15 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
         };
         // T19 (12/16): 15-minute bars, split-adjusted, for the agent sleeve's twelve stocks and six funds, one symbol after another;
         // each symbol's bars are reduced to one row a day and dropped before the next download.
+        // 12/27: T20's first run stopped in 2023 (SPY: 1,928 days to 2023-08-30; QQQ to 2024-03-01) and said nothing about why. A page
+        // holds about 13 sessions of a heavily traded fund (the feed's pre-market, after-hours and overnight bars are paged too and
+        // thrown away here), so 150 pages is about 7.7 years, and the cap ended the loop without a note. The freshness check graded
+        // the run INCOMPLETE, as it should; the cap now says so itself, and T20 (two symbols) may page through the whole history.
+        // T19 (eighteen symbols) keeps its cap and its 4 minutes a symbol, and now names any symbol it cut short.
         const fetch15 = async (tk, full) => {   // 12/23: `full` keeps each bar's high, low, volume and VWAP as well (T20)
-          const out = []; let token = null, pages = 0, tries = 0; const tk0 = Date.now();
+          const out = []; let token = null, pages = 0, tries = 0; const tk0 = Date.now(), CAP = full ? 900 : 150, BUDGET_MIN = full ? 10 : 4;
           for (;;) {
-            if (Date.now() - tk0 > 240000) { J.sources[tk + " note"] = "stopped at the 4-minute budget"; break; }
+            if (Date.now() - tk0 > BUDGET_MIN * 60000) { J.sources[tk + " note"] = `stopped at the ${BUDGET_MIN}-minute budget after ${pages} pages (last bar ${out.length ? String(out[out.length - 1].t).slice(0, 10) : "none"})`; break; }
             const url = `${ALPACA_DATA}/stocks/${tk}/bars?timeframe=15Min&start=2016-01-01T00:00:00Z&end=${endT}&adjustment=split&feed=sip&limit=10000` + (token ? `&page_token=${encodeURIComponent(token)}` : "");
             let r = null; try { r = await withTimeout(nf(url, { headers: alpacaHeaders() }), 30000); } catch (_) { r = null; }
             if (r && r.status === 429 && tries < 6) { tries++; await new Promise(z => setTimeout(z, 3000 * tries)); continue; }
@@ -1895,7 +1900,8 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
             const d = await r.json(); tries = 0;
             if (Array.isArray(d.bars)) for (const b of d.bars) { const q = FB.etParts(b.t); if (q.m >= 570 && q.m < 960) out.push(full ? { t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v, vw: b.vw } : { t: b.t, o: b.o, c: b.c }); }
             token = d.next_page_token || null; pages++;
-            if (!token || pages > 150) break;
+            if (!token) break;
+            if (pages >= CAP) { J.sources[tk + " note"] = `stopped at the ${CAP}-page cap with history still to come (last bar ${out.length ? String(out[out.length - 1].t).slice(0, 10) : "none"})`; break; }
           }
           return { out, pages };
         };
@@ -1944,7 +1950,7 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
       if (req.query.format === "json") return res.json(view);
       return res.type("text/plain").send(J.state === "done" ? J.report
         : J.state === "running" ? `${bigTest} is running (${Math.round((Date.now() - J.startedAt) / 1000)} s).\n${(J.progress || []).join("\n")}`
-        : J.state === "error" ? `${bigTest} failed: ${J.error}` : `${bigTest} has not been run. Add &start=1 (after 4:15 PM ET) to start it; it takes ${bigTest === "T17" ? "10-20" : bigTest === "T20" ? "1-3" : "5-10"} minutes.`);
+        : J.state === "error" ? `${bigTest} failed: ${J.error}` : `${bigTest} has not been run. Add &start=1 (after 4:15 PM ET) to start it; it takes ${bigTest === "T17" ? "10-20" : bigTest === "T20" ? "3-8" : "5-10"} minutes.`);
     }
     // v1.6 (12/1): ?tests=B3 runs the three daily-data tests graded on the v1.6 standard (T14 rebalancing pressure, T15
     // VIX ETP rule, T16 macro announcement days) and re-scores T11 — 5 small Alpaca daily-bar downloads + 4 Cboe files, so
