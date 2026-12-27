@@ -71,11 +71,15 @@ const path = (open, a, steps = {}) => (m) => { let lvl = m <= 570 ? 0 : m >= 600
       H.ok(afterHalf.date === D[19] && afterHalf.c[600].r.first_half_hour === "U" && afterHoles.date === D[19] && afterHoles.c[600].r.first_half_hour === undefined && afterHoles.c[600].r.open_and_vwap === "U",
         "the session after a half day measures its first half hour from the half day's close (101 -> 104.1: a trend up); after a day with missing bars there is no prior close and no such reading", JSON.stringify([afterHalf.c[600].r, afterHoles.c[600].r])); }
     // 12/27: a half day as the feed really gives it: 26 bars, the ones from 1:00 pm on being thin after-hours trades
-    { const thin = (pct) => dayBars(D[18], path(100, 0.01, { 800: 0.03 })).map((b, i) => Object.assign({}, b, { v: i < 14 ? 1000 : Math.round(14000 * pct / (1 - pct) / 12) }));
+    // (the rule first written, under 5% of the volume from 1:00 pm, found 0 of SPY's half days in the first complete run: these funds
+    //  trade until 1:15 pm on such a day. The rule in force: under 20% of the volume from 1:15 pm on.)
+    { // the 13:00 bar carries `at13` of the day's volume (the last quarter hour of trading), the eleven bars after it share `late`
+      const thin = (at13, late) => dayBars(D[18], path(100, 0.01, { 800: 0.03 })).map((b, i) => Object.assign({}, b, { v: i < 14 ? 1000 : i === 14 ? Math.round(14000 * at13 / (1 - at13 - late)) : Math.round(14000 * late / (1 - at13 - late) / 11) }));
       const run = (pre) => FD.rowsOf(bars.concat(day15, day16, day17, day18, pre, dayBars(D[19], path(104, 0.001))));
-      const half = run(thin(0.03)), full = run(thin(0.08)), nx = half.rows[half.rows.length - 1];
-      H.ok(half.halfDays === 1 && half.days === 19 && !half.rows.find(r => r.date === D[18]) && nx.date === D[19] && nx.c[600].r.first_half_hour === "U" && full.halfDays === 0 && full.days === 20 && !!full.rows.find(r => r.date === D[18]) && rowsA.halfDays === 1 && CFG.HALF_DAY_VOL === 0.05,
-        "a session with 3% of its volume after 1:00 pm is a half day: no row, counted, and the next day's prior close is its 1:00 pm price (101), not the after-hours 4:00 pm one (103); with 8% it is a full session", JSON.stringify([half.halfDays, half.days, full.halfDays, nx.c[600].r])); }
+      const half = run(thin(0.08, 0.03)), half2 = run(thin(0.02, 0.15)), full = run(thin(0.05, 0.25)), nx = half.rows[half.rows.length - 1];
+      H.ok(half.halfDays === 1 && half.days === 19 && !half.rows.find(r => r.date === D[18]) && nx.date === D[19] && nx.c[600].r.first_half_hour === "U" && half2.halfDays === 1 && full.halfDays === 0 && full.days === 20 && !!full.rows.find(r => r.date === D[18]) && rowsA.halfDays === 1
+        && CFG.HALF_DAY_VOL === 0.2 && CFG.HALF_DAY_FROM === 795,
+        "a session with 8% of its volume in the 1:00 pm bar and 3% after it is a half day (11% from 1:00 pm: the first rule missed it): no row, counted, and the next day's prior close is its 1:00 pm price (101), not the after-hours 4:00 pm one (103); 15% from 1:15 pm is still a half day, 25% is a full session", JSON.stringify([half.halfDays, half2.halfDays, full.halfDays, nx.c[600].r])); }
     // the first 14 days have no noise band (no history yet), and day 1 has no first-half-hour reading (no prior close)
     H.ok(R(D[0]).c[600].r.noise_band === undefined && R(D[0]).c[600].r.first_half_hour === undefined && R(D[0]).c[600].r.open_and_vwap === "D" && R(D[13]).c[600].r.noise_band === undefined && R(D[14]).c[600].r.noise_band !== undefined,
       "a reading that cannot be made is absent: no band before 14 sessions of history, no first half hour without a prior close");
@@ -141,7 +145,7 @@ const path = (open, a, steps = {}) => (m) => { let lvl = m <= 570 ? 0 : m >= 600
     // ───────── the report and the summary ─────────
     { const rep = FD.t20Report(good, { "Alpaca 15-minute bars": "2 symbols" }), repN = FD.t20Report(none), repI = FD.t20Report(gone);
       H.ok(/APEX FLOW HARNESS v2\.0 — T20/.test(rep) && /^PASS {3}\(2016-01-04 → /m.test(rep) && /noise_band {8}10:30 {3}2700/.test(rep) && (rep.match(/ {5}PASS$/gm) || []).length === 1 && (rep.match(/ {5}no$/gm) || []).length === 12 && /NOT GRADED — THE TABLE/.test(rep) && /said trend_up/.test(rep) && rep.includes(FB.PASS.T20)
-        && /^fail {3}\(/m.test(repN) && /not run — no data for QQQ/.test(repI) && !/undefined|NaN/.test(rep + repN + repI),
+        && /^fail {3}\(/m.test(repN) && /not run — no data for QQQ/.test(repI) && !/undefined|NaN/.test(rep + repN + repI) && /Half days: a session with under 20% of its volume from 1:15 pm on is left out \(the rule first written, 5% from 1:00 pm, found/.test(rep),
         "the report: the grade, one line a cell with its pass mark, the ungraded tables, and the pass line in full; a fail and an incomplete run read correctly");
       const s = FD.summary(good), sN = FD.summary(none), sI = FD.summary(gone), txt = JSON.stringify(s);
       H.ok(s.grade === "PASS" && s.rows.length === 13 && s.rows.every(r => r.length === s.columns.length) && s.rows.filter(r => r[r.length - 1] === true).length === 1 && s.after.length === 13 && s.after[0].rows[0].length === s.after_columns.length && /noise_band at 10:30 \(PASS\)/.test(s.reading)

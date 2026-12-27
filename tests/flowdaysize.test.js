@@ -30,11 +30,12 @@ const path = (open, a, steps = {}) => (m) => { let lvl = m <= 570 ? 0 : m >= 600
       && /My expectation, stated before the run: morning_range passes at all three checks with about 60% right/.test(P) && /gap is the weakest and fails/.test(P) && /it does not say the morning tells more than option prices already do/.test(P)
       && /v2\.1 — written 12\/27, BEFORE any bar was downloaded/.test(src) && FB.TRIALS_TO_DATE === 46,
       "T21 pass line: big or small against the last 20 sessions, SPY graded and QQQ the replication, 15 cells, 5 points and t 3.0 over the best constant guess, both halves; the expectation is stated; no return trial is added (46)");
-    H.ok(CFG.SYMS.join() === "SPY,QQQ" && CFG.GRADED === "SPY" && CFG.TF === 15 && CFG.CHECKS.join() === "600,630,660" && CFG.HIST === 20 && CFG.LIFT_MIN === 0.05 && CFG.T_MIN === 3 && CFG.MIN_DAYS === 2000 && CFG.MAX_GAP === 0.25 && CFG.HALF_DAY_VOL === 0.05
+    H.ok(CFG.SYMS.join() === "SPY,QQQ" && CFG.GRADED === "SPY" && CFG.TF === 15 && CFG.CHECKS.join() === "600,630,660" && CFG.HIST === 20 && CFG.LIFT_MIN === 0.05 && CFG.T_MIN === 3 && CFG.MIN_DAYS === 2000 && CFG.MAX_GAP === 0.25 && CFG.HALF_DAY_VOL === 0.2 && CFG.HALF_DAY_FROM === 795 && CFG.HALF_DAY_FROM === FD.CFG.HALF_DAY_FROM
       && CFG.WITHIN.join() === "0.0025,0.005,0.0075,0.01" && CFG.BEYOND.join() === "0.005,0.01" && FS.CELLS().length === 15 && FS.READINGS.join() === "morning_range,morning_move,morning_volume,gap,yesterday"
       && /previous 20 sessions/.test(P) && /0\.25%, 0\.50%, 0\.75% and 1\.00%/.test(P) && /never went beyond 0\.50% and 1\.00%/.test(P) && /under 5% of its volume from 1:00 pm on/.test(P)
       && CFG.MIN_DAYS === FD.CFG.MIN_DAYS && CFG.MAX_GAP === FD.CFG.MAX_GAP && CFG.MIN_BARS === FD.CFG.MIN_BARS && CFG.HALF_DAY_VOL === FD.CFG.HALF_DAY_VOL,
-      "the numbers in the code match the line, and the session rules are T20's");
+      "the numbers in the code match the line, and the session rules are T20's (the half-day rule is the one changed 12/27 after the verdict: the line's own wording, 5% from 1:00 pm, is left as written and the report says what replaced it)");
+    H.ok(/Half days: a session with under 20% of its volume from 1:15 pm on is left out\. The pass line says 5% from 1:00 pm; that rule/.test(FS.t21Report({ note: "x", grade: "INCOMPLETE" })), "every T21 report states the half-day rule in force and that it differs from the line");
 
     // ───────── the small helpers ─────────
     H.ok(FS.median([3, 1, 2]) === 2 && FS.median([4, 1, 3, 2]) === 2.5 && FS.median([]) === null && near(FS.quant([1, 2, 3, 4, 5], 0.8), 4.2) && FS.quant([7], 0.9) === 7 && FS.quant([], 0.5) === null

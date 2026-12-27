@@ -31,7 +31,13 @@ const CFG = {
   KEPT: 0.6,                                             // a trend keeps 60% of its range: the agent sleeve's own line (READ_TREND_KEPT)
   LIFT_MIN: 0.05, T_MIN: 3.0,                            // the pass line: 5 points over the best constant guess, t >= 3.0
   MIN_DAYS: 2000, MAX_GAP: 0.25, MIN_BARS: 24,           // history; an open more than 25% from the prior close is a data break; a full session has 26 bars
-  HALF_DAY_VOL: 0.05,                                    // 12/27: a session with under 5% of its volume after 1:00 pm is a half day (see rowsOf)
+  // 12/27, after the first complete run: the rule "under 5% of the volume from 1:00 pm on" left out 0 of SPY's half days in
+  // 2,761 sessions (QQQ: 1). On a 1:00 pm close these funds trade until 1:15 pm, and what trades after that is thin against
+  // a full day but not against half of one. An ordinary session does 40-55% of its volume from 1:15 pm on, its last hour
+  // alone about a quarter; a half day a few percent. The line is now 20% from 1:15 pm. About 21 half days fall in 2016-2026;
+  // the report prints how many were left out, so the next run shows whether this rule finds them. Both verdicts were in
+  // before the change (T20 fail by 13 to 41 points, T21 pass on 14 of 15 cells), and it moves under 1% of days.
+  HALF_DAY_VOL: 0.20, HALF_DAY_FROM: 795,
 };
 const READINGS = ['noise_band', 'open_and_vwap', 'first_half_hour', 'opening_range', 'agreement'];
 const LATE_ONLY = new Set(['opening_range', 'agreement']);           // these need the first half hour to be over: 10:30 and 11:00 only
@@ -67,8 +73,9 @@ function rowsOf(bars) {
     // 12/27: a half day (1:00 pm close) still has bars until 4:00 pm in the feed: after-hours trades, a few percent of the day's
     // volume. The first run counted every one of them as a full session (1,928 SPY days from 2016-01-04 to 2023-08-30 is every
     // session in that span, half days included). The pass line says full sessions only, so a day whose bars from 1:00 pm on hold
-    // under 5% of its volume is treated as the half day it is (an ordinary afternoon holds 40-50%).
-    const volAll = ms.reduce((x, m) => x + d.get(m).v, 0), volLate = ms.filter(m => m >= 780).reduce((x, m) => x + d.get(m).v, 0);
+    // under 5% of its volume is treated as the half day it is (an ordinary afternoon holds 40-50%). [Later the same day: that
+    // rule found none on real data; see CFG.HALF_DAY_VOL for the one in force.]
+    const volAll = ms.reduce((x, m) => x + d.get(m).v, 0), volLate = ms.filter(m => m >= CFG.HALF_DAY_FROM).reduce((x, m) => x + d.get(m).v, 0);
     const halfDay = !!first && (lastM === 780 - CFG.TF && d.size >= 13 || (volAll > 0 && lastM >= 780 && volLate / volAll < CFG.HALF_DAY_VOL));
     if (!first || halfDay || d.size < CFG.MIN_BARS || lastM < 960 - CFG.TF) {                // a half day or a gappy one: not a full session, so no row
       prevClose = halfDay && d.get(780 - CFG.TF) ? d.get(780 - CFG.TF).c : null;              // a half day still gives the next day its prior close (its 1:00 pm close); after a day with holes there is none, and no first-half-hour reading
@@ -173,6 +180,20 @@ function summary(res) {
            after_columns: ['reading_said', 'days', 'rest_of_day_trend_up_pct', 'rest_of_day_trend_down_pct', 'rest_of_day_range_pct', 'move_to_close_bp', 't'] };
 }
 
+// 12/27: what the agent sleeve is told once a COMPLETE run exists (a fail included: that nothing reads the kind of day is the
+// finding). Counts and shares only. -> null while the run is missing or incomplete.
+function agentFacts(res) {
+  if (!res || res.note || !res.cells || res.grade === 'INCOMPLETE') return null;
+  const g = res.graded, p1 = (x) => (x == null || !isFinite(x) ? null : +(x * 100).toFixed(1)), e = res.each[g];
+  const best = res.cells.filter(c => c[g] && c[g].lift != null).sort((a, b) => b[g].lift - a[g].lift)[0], ref = res.cells.find(c => c.T === 630 && c[g] && c[g].restOfDay) || best;
+  return { tested_on: `${g}, ${res.from} to ${res.to}, ${res.n} sessions`,
+           whole_days_pct: { range: p1(e.wholeDay.range), trend_up: p1(e.wholeDay.trend_up), trend_down: p1(e.wholeDay.trend_down) },
+           rest_of_day_from_1030_pct: ref && ref[g].restOfDay ? { range: p1(ref[g].restOfDay.range), trend_up: p1(ref[g].restOfDay.trend_up), trend_down: p1(ref[g].restOfDay.trend_down) } : null,
+           morning_readings_tested: res.cells.length, that_beat_always_saying_the_most_common_kind: res.passed.length,
+           best_of_them: best ? `${best.reading.replace(/_/g, ' ')} at ${best.at}: right ${p1(best[g].right)}% of the time, against ${p1(best[g].constantRight)}% for always saying ${best[g].constant}` : null,
+           passed: res.passed.length ? res.passed : undefined };
+}
+
 function t20Report(res, sources = {}) {
   const L = [], pc = (x, d = 1) => (x == null || !isFinite(x) ? '—' : (x * 100).toFixed(d) + '%'), pts = (x) => (x == null || !isFinite(x) ? '—' : (x >= 0 ? '+' : '') + (x * 100).toFixed(1));
   const f2 = (x, d = 2) => (x == null || !isFinite(x) ? '—' : (x >= 0 ? '+' : '') + x.toFixed(d));
@@ -211,6 +232,8 @@ function t20Report(res, sources = {}) {
   L.push('PRE-REGISTERED PASS LINE (written 12/23, before any bar was downloaded for it)');
   L.push(`  T20: ${FB.PASS.T20}`);
   L.push('');
+  L.push('Half days: a session with under 20% of its volume from 1:15 pm on is left out (the rule first written, 5% from 1:00 pm, found');
+  L.push('none of them on real data; changed 12/27 after both verdicts were in). About 21 fall in 2016-2026.');
   L.push('Limits: 15-minute bars, so a reading is taken at a bar close and the session VWAP is built from 15-minute bar VWAPs.');
   L.push('The label is one line (60% of the range kept) on a stretch of the day; a quiet stretch of a few basis points is labelled');
   L.push('like a large one, which is why the move to the close is printed beside it. Dealer gamma, breadth and VIX cannot be');
@@ -219,4 +242,4 @@ function t20Report(res, sources = {}) {
   return L.join('\n');
 }
 
-module.exports = { CFG, READINGS, CELLS, NAME, label, rowsOf, cellStats, t20, t20Report, verdict, summary };
+module.exports = { CFG, READINGS, CELLS, NAME, label, rowsOf, cellStats, t20, t20Report, verdict, summary, agentFacts };

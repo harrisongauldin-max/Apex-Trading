@@ -25,7 +25,7 @@ const CFG = {
   TF: 15, CHECKS: [600, 630, 660],                       // 10:00, 10:30, 11:00 ET
   HIST: 20,                                              // BIG or SMALL is against the median of the previous 20 sessions
   LIFT_MIN: 0.05, T_MIN: 3.0,                            // the pass line: 5 points over the best constant guess, t >= 3.0
-  MIN_DAYS: 2000, MAX_GAP: 0.25, MIN_BARS: 24, HALF_DAY_VOL: 0.05,   // as T20
+  MIN_DAYS: 2000, MAX_GAP: 0.25, MIN_BARS: 24, HALF_DAY_VOL: 0.20, HALF_DAY_FROM: 795,   // as T20. The pass line says "under 5% from 1:00 pm"; that rule found no half day on real data and was replaced 12/27, after the verdict (see flowDayType.js)
   WITHIN: [0.0025, 0.005, 0.0075, 0.01], BEYOND: [0.005, 0.01],     // the table: ended within / never went beyond
 };
 const READINGS = ['morning_range', 'morning_move', 'morning_volume', 'gap', 'yesterday'];
@@ -58,7 +58,7 @@ function rowsOf(bars) {
   let prevClose = null, days = 0, halfDays = 0, yDay = null, yMed = null;        // yDay: the prior session's whole-day range; yMed: the median of the 20 sessions before it
   for (const date of dates) {
     const d = map.get(date), first = d.get(570), ms = [...d.keys()].sort((a, b) => a - b), lastM = ms[ms.length - 1];
-    const volAll = ms.reduce((x, m) => x + d.get(m).v, 0), volLate = ms.filter(m => m >= 780).reduce((x, m) => x + d.get(m).v, 0);
+    const volAll = ms.reduce((x, m) => x + d.get(m).v, 0), volLate = ms.filter(m => m >= CFG.HALF_DAY_FROM).reduce((x, m) => x + d.get(m).v, 0);
     const halfDay = !!first && (lastM === 780 - CFG.TF && d.size >= 13 || (volAll > 0 && lastM >= 780 && volLate / volAll < CFG.HALF_DAY_VOL));
     if (!first || halfDay || d.size < CFG.MIN_BARS || lastM < 960 - CFG.TF) {     // not a full session: no row; "yesterday" for the next session is then not a full day's range, so that reading is skipped once
       prevClose = halfDay && d.get(780 - CFG.TF) ? d.get(780 - CFG.TF).c : null;
@@ -170,6 +170,21 @@ function summary(res) {
            after: res.cells.map(c => ({ reading: c.reading, at: c.at, said_big: sz(c[g].after && c[g].after.big), said_small: sz(c[g].after && c[g].after.small), all_days: sz(c[g].after && c[g].after.all) })) };
 }
 
+// 12/27: what the agent sleeve is given once a run is complete: for each check at which `reading` PASSED, how often it was right
+// and the sizes that followed BIG, SMALL and all days, in percent of the price at the check. -> null when nothing to give.
+function agentTable(res, reading = 'morning_range') {
+  if (!res || res.note || !res.cells || res.grade === 'INCOMPLETE') return null;
+  const g = res.graded, p1 = (x) => (x == null || !isFinite(x) ? null : +(x * 100).toFixed(1)), p2 = (x) => (x == null || !isFinite(x) ? null : +(x * 100).toFixed(2));
+  const sz = (s) => (s && s.days ? { days: s.days, rest_of_day_was_big_pct: p1(s.then_big), rest_of_day_range_pct: { median: p2(s.range.median), p80: p2(s.range.p80) },
+    close_from_check_pct: { median: p2(s.close_from_check.median), p80: p2(s.close_from_check.p80), p90: p2(s.close_from_check.p90) },
+    close_ended_within: Object.fromEntries(CFG.WITHIN.map((w, i) => [(w * 100).toFixed(2) + '%', p1(s.close_from_check.within[i])])),
+    furthest_from_check_pct: { median: p2(s.furthest.median), p80: p2(s.furthest.p80) },
+    never_went_beyond: Object.fromEntries(CFG.BEYOND.map((w, i) => [(w * 100).toFixed(2) + '%', p1(s.furthest.never_beyond[i])])) } : null);
+  const checks = {};
+  for (const c of res.cells) if (c.reading === reading && c.pass && c[g] && c[g].after) checks[c.T] = { right_pct: p1(c[g].right), constant_guess_right_pct: p1(c[g].constantRight), big: sz(c[g].after.big), small: sz(c[g].after.small), all_days: sz(c[g].after.all) };
+  return Object.keys(checks).length ? { reading, tested_on: `${g}, ${res.from} to ${res.to}, ${res.n} sessions`, hist: CFG.HIST, checks } : null;
+}
+
 function t21Report(res, sources = {}) {
   const L = [], pc = (x, d = 1) => (x == null || !isFinite(x) ? '—' : (x * 100).toFixed(d) + '%'), pts = (x) => (x == null || !isFinite(x) ? '—' : (x >= 0 ? '+' : '') + (x * 100).toFixed(1));
   const f2 = (x, d = 2) => (x == null || !isFinite(x) ? '—' : (x >= 0 ? '+' : '') + x.toFixed(d));
@@ -201,6 +216,8 @@ function t21Report(res, sources = {}) {
   L.push('PRE-REGISTERED PASS LINE (written 12/27, before any bar was downloaded for it)');
   L.push(`  T21: ${FB.PASS.T21}`);
   L.push('');
+  L.push('Half days: a session with under 20% of its volume from 1:15 pm on is left out. The pass line says 5% from 1:00 pm; that rule');
+  L.push('found none of them on real data and was changed 12/27, after the verdict was in. About 21 fall in 2016-2026.');
   L.push('Limits: 15-minute bars, so highs and lows are bar highs and lows and a reading is taken at a bar close. BIG and SMALL are');
   L.push('against the last 20 sessions, so a quiet month and a wild one each have their own line; the table gives the sizes in');
   L.push('percent. Implied volatility, VIX and dealer gamma cannot be rebuilt from bars: a pass says the morning tells the size,');
@@ -209,4 +226,4 @@ function t21Report(res, sources = {}) {
   return L.join('\n');
 }
 
-module.exports = { CFG, READINGS, CELLS, NAME, median, quant, rankCorr, rowsOf, cellStats, sizes, t21, t21Report, verdict, summary };
+module.exports = { CFG, READINGS, CELLS, NAME, median, quant, rankCorr, rowsOf, cellStats, sizes, t21, t21Report, verdict, summary, agentTable };
