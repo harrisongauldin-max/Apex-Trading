@@ -150,6 +150,7 @@ function cleanCards(arr) {
   const out = [];
   for (const c of Array.isArray(arr) ? arr : []) {
     const card = { claim: clip(c && c.claim, 220), rule: clip(c && c.rule, 320), measure: clip(c && c.measure, 200), pass_line: clip(c && c.pass_line, 220) };
+    if (c && c.test && typeof c.test === "object") card.test = c.test;        // 12/28 (L68): carried as sent; agentSleeve cleans it (agentCards.cleanTest) or drops it
     if (card.claim.length >= 12 && card.rule.length >= 12 && card.pass_line.length >= 6) out.push(card);
     if (out.length >= CARDS_PER_REVIEW) break;
   }
@@ -167,7 +168,7 @@ function cardsAdd(mem, day, cards) {
   if (mem.cards.length > CARDS_KEEP) mem.cards = mem.cards.slice(-CARDS_KEEP);
   return added;
 }
-const cardsView = (mem, n = 12) => ((mem && mem.cards) || []).slice(-n).map(c => ({ id: c.id, filed: c.day, status: c.status, claim: c.claim, rule: c.rule, measure: c.measure || undefined, pass_line: c.pass_line, result: c.result || undefined }));
+const cardsView = (mem, n = 12) => ((mem && mem.cards) || []).slice(-n).map(c => ({ id: c.id, filed: c.day, status: c.status, claim: c.claim, rule: c.rule, measure: c.measure || undefined, pass_line: c.pass_line, test: c.test_reads || undefined, result: c.result || undefined }));
 
 // ─────────── 7. the week across every sleeve ───────────
 const mondayOf = (d) => { const x = new Date(Date.parse(d + "T12:00:00Z")); x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() + 6) % 7)); return x.toISOString().slice(0, 10); };

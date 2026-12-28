@@ -402,6 +402,12 @@ async function bookState(s, log, m) {
 }
 
 // ───────────────────────── the day ─────────────────────────
+// the close of the last session before `day`: its last bar inside ITS OWN regular hours (13:00 on a half day). null if none.
+function priorCloseOf(bars, day) {
+  let prevDay = null, prevClose = null;
+  for (const b of bars || []) { const q = FB.etParts(b.t); if (q.day < day && q.m >= 570 && q.m < 570 + TT.sessionMinutes(q.day) && (!prevDay || q.day >= prevDay)) { prevDay = q.day; prevClose = +b.c; } }
+  return prevClose;
+}
 async function prepare(s, now, log) {
   const p = etParts(now);
   const bars = await fetchBars(new Date(now - 34 * 864e5).toISOString(), new Date(now).toISOString());
@@ -410,8 +416,10 @@ async function prepare(s, now, log) {
   const prior = FB.groupDays(bars.filter(b => FB.etParts(b.t).day < p.day));
   const sig = noiseMap(prior);
   // prior close = the previous session's last regular-hours bar (a half day included)
-  let prevDay = null, prevClose = null;
-  for (const b of bars) { const q = FB.etParts(b.t); if (q.day < p.day && q.m >= 570 && q.m < 960 && (!prevDay || q.day >= prevDay)) { prevDay = q.day; prevClose = +b.c; } }
+  // 12/28 (L68): "regular hours" ended at 16:00 whatever the day, so on the session after a half day the prior close was an
+  // after-hours print: on 12/28 $679.40 (15:59 on 12/24) against the 13:00 close of $680.84, and the band's upper edge hung
+  // $1.44 low all day. The session's own length decides where it ended.
+  const prevClose = priorCloseOf(bars, p.day);
   const usable = CHECKS.filter(m => sig[m] != null).length;
   if (!(prevClose > 0) || !usable) { s.skip = `not enough history (${prior.length} full sessions; need ${CFG.LOOKBACK})`; log("warn", `[QMOM] ${s.skip} — not trading today`); return; }
   s.sig = sig; s.open = today.open; s.prevClose = prevClose; s.ready = true;
@@ -635,6 +643,6 @@ function eodSection(s, hist) {
 }
 
 module.exports = { CFG, CHECKS, tick, flattenAll, cashAdjustment, openNotional, isQmomOrder, eodCSV, eodSection, totals, inFlight, flightSeq, dayPnL,
-  _t: { setIO: (x) => { _io = x; }, quoteNow, gammaToday, vsMidBp, halfSpreadBp, applyEntry, applyExit, buildDay, noiseMap, stepRule, replayDay, freshDay, etParts, summarize, recordHistory, sendMarket, runCheck, prepare, closeOut, bookState, ownFillsToday,
+  _t: { priorCloseOf, setIO: (x) => { _io = x; }, quoteNow, gammaToday, vsMidBp, halfSpreadBp, applyEntry, applyExit, buildDay, noiseMap, stepRule, replayDay, freshDay, etParts, summarize, recordHistory, sendMarket, runCheck, prepare, closeOut, bookState, ownFillsToday,
         setFlight: (ms) => { _flightAt = ms; },
         setBusy: (v) => { _busy = v; } } };

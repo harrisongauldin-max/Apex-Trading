@@ -398,8 +398,9 @@ function analyzeNews(articles) {
   const headlines = [];
   for (const article of articles.slice(0, 5)) {
     const text = (article.headline + " " + (article.summary || "")).toLowerCase();
-    if (bullishWords.some(w => text.includes(w))) bullCount++;
-    if (bearishWords.some(w => text.includes(w))) bearCount++;
+    // 12/28 (L68): whole words ("buy" matched "buyback", "cut" matched "execute", "sell" matched "Russell")
+    if (bullishWords.some(w => hasWord(text, w))) bullCount++;
+    if (bearishWords.some(w => hasWord(text, w))) bearCount++;
     headlines.push(article.headline);
   }
   const net = bullCount - bearCount;

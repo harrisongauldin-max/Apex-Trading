@@ -129,7 +129,7 @@ const {
   GREEK_LIMITS_ENABLED = false, GREEK_LIMITS_ENFORCE = false,
   MAX_DELTA_DOLLARS_POS = 15000, MAX_DELTA_DOLLARS_NEG = -15000,
   FEASIBILITY_MAX_RATIO = 1.0, FEASIBILITY_HOLD_MIN = 20, SPREAD_COST_LOG = false,
-  MACRO_MAX_AGE_MIN = 240, NEARMISS_LEDGER_ENABLED = false,
+  MACRO_MAX_AGE_MIN = 240, INDEX_NEWS_MODIFIER = false, NEARMISS_LEDGER_ENABLED = false,
   VOLPACE_ARM_ENABLED = false, VOLPACE_ARM_MIN = 0, VOLPACE_ARM_PCTILE = 50, VOLPACE_ARM_WINDOW = 300, VOLPACE_ARM_WARMUP = 20,
   MR_FADE_ENABLED = true, MR_FADE_CUTOFF_ET = 15.25, MR_FADE_STOP_COOLDOWN_MIN = 15,   // 9/20: aligned to constants. 9/21: 3:15 hard entry cutoff
   BREAK_TRIGGER_ENABLED = false, BREAK_TRIGGER_ENFORCE = false, BREAK_TRIGGER_ALLOW_MRSCALP = true,
@@ -1784,9 +1784,14 @@ async function runScan() {
           : [];
         const _sessionOpen = (_todaysIntraday.length && _todaysIntraday[0].o > 0) ? _todaysIntraday[0].o : null;
 
-        if (_barAgeDays > 4) {
+        // 12/28 (L68): counted in sessions, not calendar days. On Monday 12/28 the bar of Thursday 12/24 (the last session) was
+        // "4 days old", the gap was skipped and left flat from 9:30:22 to 9:32:07. An undated bar is still treated as stale.
+        // The gap needs the PREVIOUS session's close exactly, so here even one missing session is too many (the indicator
+        // series in broker.js tolerates one).
+        const _TTg = require('./tradingTime'), _barBehind = _lastBarDate ? _TTg.dailyBarBehind(_lastBarDate) : Infinity;
+        if (_barBehind >= 1) {
           logEvent("warn",
-            `[GAP] ${stock.ticker} SKIPPED — newest daily bar is ${_lastBarDate || "undated"}, ${_barAgeDays.toFixed(0)} days old. ` +
+            `[GAP] ${stock.ticker} SKIPPED — newest daily bar is ${_lastBarDate || "undated"}, ${Number.isFinite(_barBehind) ? _barBehind + " sessions behind" : "no date"} (${_barAgeDays.toFixed(0)} days old). ` +
             `prevClose would be stale; gapState left "flat" so the put carve-out uses the live intraday read instead.`
           );
         } else if (_sessionOpen == null) {
@@ -1914,7 +1919,10 @@ async function runScan() {
     }
 
     const shortSignal = { signal: "neutral", modifier: 0 };
-    const newsSentiment = analyzeNews(newsArticles);
+    // 12/28 (L68): no news modifier on an index fund. Alpaca's feed is company items; a word count over the few of them tagged
+    // QQQ produced one reading in thirteen sessions of logs, "mild bullish +5", and never anything else or anything for SPY.
+    // A number that only ever points one way is not information, so SPY and QQQ score without it. Single stocks keep theirs.
+    const newsSentiment = stock.isIndex && !INDEX_NEWS_MODIFIER ? { modifier: 0, signal: "neutral", headlines: [] } : analyzeNews(newsArticles);
     const liveBeta  = stock._liveBeta || stock.beta || 1.0;
 
     // 8/09 RANGE GOVERNOR input: intraday realized range SO FAR today, as % of session open —

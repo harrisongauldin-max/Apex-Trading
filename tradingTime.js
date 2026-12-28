@@ -81,4 +81,17 @@ function isOpenNow(nowMs = Date.now()) {
   return sm > 0 && m >= OPEN_MIN && m < OPEN_MIN + sm;
 }
 
-module.exports = { factor, tradingMinutesTo, sessionMinutes, isOpenNow, HOLIDAYS, HALF_DAYS, MIN_PER_YEAR };
+// 12/28 (L68): how many whole sessions lie strictly between two dates (YYYY-MM-DD). The stale-daily-bar checks counted
+// calendar days ("more than 4 days old"), so on Monday 12/28 the bar of Thursday 12/24, the last session, was called stale
+// 44 times and the gap state was left flat for two minutes. A daily series is behind when SESSIONS are missing from it.
+function sessionsBetween(a, b) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(a)) || !/^\d{4}-\d{2}-\d{2}$/.test(String(b)) || a >= b) return 0;
+  let d = _next(a), n = 0, guard = 0;
+  while (d < b && guard++ < 800) { if (sessionMinutes(d) > 0) n++; d = _next(d); }
+  return n;
+}
+// the newest daily bar (its date) against today (ET): how many sessions it is behind. The previous session's bar is 0 behind.
+const dailyBarBehind = (barDate, nowMs = Date.now()) => sessionsBetween(String(barDate).slice(0, 10), etDay(nowMs));
+const STALE_SESSIONS = 2;   // two or more whole sessions missing is a fault; one covers a bar that is late on the morning after
+
+module.exports = { factor, tradingMinutesTo, sessionMinutes, isOpenNow, sessionsBetween, dailyBarBehind, STALE_SESSIONS, etDay, HOLIDAYS, HALF_DAYS, MIN_PER_YEAR };

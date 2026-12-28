@@ -48,9 +48,11 @@ function _warnIfStaleBars(ticker, bars) {
     const _t = bars[bars.length - 1].t || bars[bars.length - 1].timestamp;
     if (!_t) return;
     const _ageDays = (Date.now() - new Date(_t).getTime()) / 86400000;
-    if (_ageDays > 4) {   // 4 covers a long weekend; anything beyond is a real fault
+    // 12/28 (L68): counted in sessions, not calendar days (the last session before a four-day gap is not stale)
+    const _TT = require('./tradingTime'), _behind = _TT.dailyBarBehind(String(_t).split('T')[0]);
+    if (_behind >= _TT.STALE_SESSIONS) {
       require('./state').logEvent("warn",
-        `[BARS] ${ticker} newest daily bar is ${String(_t).split('T')[0]} — ${_ageDays.toFixed(0)} days old. ` +
+        `[BARS] ${ticker} newest daily bar is ${String(_t).split('T')[0]} — ${_behind} sessions behind (${_ageDays.toFixed(0)} days old). ` +
         `dailyRSI, daily MACD, the 50MA and the regime call are ALL computed off this series.`);
     }
   } catch (_) {}

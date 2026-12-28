@@ -124,6 +124,10 @@ const CFG = {
   // fingerprint of each fresh field so it can be seen how often that field actually changes. Read-only: nothing the model
   // is sent or asked changes. File: argo-agent-requests-<day>.csv.
   REQ_LOG: C.AGENT_SLEEVE_REQ_LOG !== false, REQ_LOG_MAX: 240, REQ_DEEP: ["today", "record", "portfolio"],
+  // 12/28 (L68): CARD TESTS (agentCards.js). A hypothesis card may carry a test; every evening after the review, code runs each
+  // such card on about a year of 15-minute sessions (the history before it was filed) and on the sessions since (the shadow
+  // book). One read of the year per symbol the cards name, paced CARD_PACE_MS apart, outside market hours only.
+  CARD_TESTS: C.AGENT_SLEEVE_CARD_TESTS !== false, CARD_PACE_MS: 300, CARD_COST_BP: 2,
   // 12/17 (Harrison: "fix the cache issue"). On 12/16 the block changed 12 times and was sent plainly from 14:05. Read from each
   // decision's cost: the block is about 3,000 tokens; a change costs about $0.03 once (a cache write), sending it plainly costs
   // about $0.015 at EVERY decision after. So the old limit of 8 cost more than it saved; it is 24 now, a guard against a block
@@ -1216,6 +1220,7 @@ const runAt = (s, sym, dir, price, m) => (CFG.RUN_ENABLED && s && s.tape && s.ta
 const setTape = (s, days, m) => { if (CFG.NO_CHASE && s && days) { const op = {}; for (const k of CHASE_SYMS()) if (days[k] && days[k].open > 0) op[k] = days[k].open; s.opens = op; }   // 12/27: the day's opens, for the no-chase gate (kept apart from the tape, which RUN_ENABLED owns)
   if (!CFG.RUN_ENABLED || !days) return; const o = {}; for (const k of TRADABLE()) { const t = tapeOf(days[k], m, s.ctx && s.ctx[k]); if (t) o[k] = t; } s.tape = o; };
 const K = require("./agentKnow");
+const CARDS = require("./agentCards");
 // ─────────── 12/27: NO CHASING (see CFG.NO_CHASE) ───────────
 // the usual move: per symbol, the average |close at T / open - 1| over its last CHASE_DAYS full sessions, at every 15-minute bar close
 let _runBase = { day: "", tab: {}, n: 0 };
@@ -1907,6 +1912,7 @@ const SYSTEM = {
     ...(CFG.RUN_ENABLED ? ["`record_by_setup.your_entries` measures how far a symbol had already run when you entered, and how the late entries did against the early",
     "ones. `follow_or_wait_base_rates`, when present, is the system's test of that question on years of bars. In your notebook a line marked",
     "HYPOTHESIS is a guess from one day, to be tested at ordinary size, not a rule to plan the day around; a line marked RULE carries its count."] : []),
+    ...(CFG.KNOW.cards && CFG.CARD_TESTS ? ["`hypothesis_cards_tested`, when present, lists your cards that code has run. `history_before_filing` describes bars you had already seen when you wrote the card; `since_filed` is the forward count on the sessions after, and the one that matters. A card is not a rule, whatever its standing: plan the day on your rules and the tape."] : []),
     ...(CFG.NOTES_TODAY ? ["`notes_from_a_day_with_no_review`, when present, are the notes you left at a session whose evening review did not run: fold what matters into the notebook now."] : []),
     ...(CFG.DAY_READ ? [
     "`day_type`: do NOT guess the kind of day at this hour. Answer `unclear` unless you can name what decides it before the open (a scheduled",
@@ -1980,7 +1986,12 @@ const SYSTEM = {
     ...(CFG.KNOW.cards ? ["HYPOTHESIS CARDS. When the record or the day shows a pattern you would act on if it were true, you may file it in `hypotheses` (at most " + K.CARDS_PER_REVIEW + " a review; most days none). A card is how",
     "a belief becomes knowledge here: code tests it on years of bars against the pass line you wrote first, and only a pass can make it a rule. So write the rule so that it can be coded (symbols, the",
     "condition with its numbers and time of day, entry, exit), say what is measured against what, and set the pass line before you know the answer. A card changes nothing by being filed, and a",
-    "HYPOTHESIS line in the notebook stays a hypothesis. `hypothesis_cards_on_file` lists the cards already filed and any result: do not file one twice."] : []),
+    "HYPOTHESIS line in the notebook stays a hypothesis. `hypothesis_cards_on_file` lists the cards already filed and any result: do not file one twice.",
+    ...(CFG.CARD_TESTS ? ["A card's `test` puts the rule in terms code can run tonight: symbols, a time, a condition, a side, a holding time. Each evening code runs every card that has one and writes its `result`.",
+    "`history_before_filing` is what the rule made on about a year of 15-minute sessions before you filed it: bars you had already seen, so it describes and does not prove, and with several cards",
+    "tested some will look good by chance (`cards_tested` and `best_t_by_chance` say how good). `since_filed` is the count that matters: the sessions after filing, every symbol the card names,",
+    "one trade a symbol a day, no order sent. `standing` becomes `candidate` only when that forward count pays after costs on " + CARDS.FWD_DAYS + " days with t " + CARDS.FWD_T + " or more, and a candidate is still not a rule:",
+    "it is a request for a harness test. File a card when you would trade the pattern if it were true, and write the test so the forward count can start; a card without one waits for a person."] : [])] : []),
     ...(CFG.KNOW.book || CFG.KNOW.costs ? ["`market_or_picks` splits your results into what SPY gave and what your picks added, and `your_costs` is what your round trips have cost from your own fills. Judge the day against both:",
     "a gain that was all market was a bet on SPY, and a setup whose mean is smaller than its measured cost does not pay however often it wins."] : []),
     ...(CFG.NOTES_TODAY ? ["`notes_you_left_today` are the short notes you wrote at today's decisions. They are not kept: fold what matters into the notebook now."] : []),
@@ -1997,7 +2008,16 @@ const CARD_FIELD = CFG.KNOW.cards ? { hypotheses: { type: "array", description: 
   claim: { type: "string", description: "What you believe, in one sentence." },
   rule: { type: "string", description: "The rule exactly: which symbols, the condition with its numbers and its time of day, the entry, the exit. Someone who has never seen today must be able to code it." },
   measure: { type: "string", description: "What is measured, against what (for example: the next 60 minutes in bp against all days)." },
-  pass_line: { type: "string", description: "The result that would make it true, written before any test: the size and the confidence you would need." } }) } } : {};
+  pass_line: { type: "string", description: "The result that would make it true, written before any test: the size and the confidence you would need." },
+  ...(CFG.CARD_TESTS ? { test: _obj({
+    symbols: { type: "string", description: "What code should run it on: one symbol you are shown, or all_stocks (your twelve), all_funds (the six), everything. Write none if the rule cannot be put in the terms below: the card is then kept untested." },
+    at_time: { type: "string", description: "HH:MM ET on a quarter hour from 09:45 to 15:45: the condition is checked then, once a day. Or every_half_hour: it is checked at each half hour from 10:00 to 15:00 and the FIRST time it holds is the trade." },
+    when: { type: "string", enum: CARDS.WHEN, description: "The condition, as in `base_rates`: gap_up / gap_down (open against prior close), up_from_open / down_from_open, up_from_prior_close / down_from_prior_close, above_opening_range / below_opening_range (the first 15 minutes), near_day_high / near_day_low, any_day." },
+    value: { type: "number", description: "Its size in percent (0.3 = at least 0.3%; 0 = any); for near_day_high / near_day_low the distance in percent. 0 otherwise." },
+    and_when: { type: "string", enum: CARDS.WHEN.filter(x => x !== "any_day").concat(["none"]), description: "A second condition that must hold as well, or none." },
+    and_value: { type: "number", description: "The value for the second condition; 0 if none." },
+    side: { type: "string", enum: CARDS.SIDES, description: "The side the rule takes when the condition holds." },
+    then: { type: "string", enum: CARDS.THEN, description: "How long it is held: the next 30 minutes, the next 60 minutes, or to the close." } }) } : {}) }) } } : {};
 // a symbol field. With stocks in play the list changes every day, so the field is a plain string checked by code (clean*);
 // without them it is the fixed list.
 const SYM = (d) => (CFG.PLAY_ENABLED ? { type: "string", description: (d ? d + " " : "") + "A symbol you can hold: a fund, one of the twelve stocks, or one of today's stocks in play." } : Object.assign({ type: "string", enum: TRADABLE() }, d ? { description: d } : {}));
@@ -2329,7 +2349,7 @@ function parseReview(body) {
   if (!inp || !_note(inp.notebook)) return null;
   return { notebook: _note(inp.notebook), lesson: clip(inp.lesson, CFG.LESSON_MAX),
            stops: Array.isArray(inp.setups_to_stop) ? [...new Set(inp.setups_to_stop.filter(x => CFG.SETUPS.includes(x) && !CFG.STOP_NEVER.includes(x)))] : null, weekNote: inp.week_note != null ? clip(inp.week_note, CFG.WEEK_NOTE_MAX) : null,
-           cards: CFG.KNOW.cards ? K.cleanCards(inp.hypotheses) : [], letter: CFG.KNOW.week && inp.weekly_letter ? clip(inp.weekly_letter, CFG.LETTER_MAX) : null, alloc: CFG.KNOW.week && inp.allocation_note ? clip(inp.allocation_note, CFG.ALLOC_MAX) : null };
+           cards: CFG.KNOW.cards ? K.cleanCards(inp.hypotheses).map(c => { const t = CFG.CARD_TESTS ? CARDS.cleanTest(c.test, cardUniverse()) : null; if (t) { c.test = t; c.test_reads = CARDS.label(t); } else delete c.test; return c; }) : [], letter: CFG.KNOW.week && inp.weekly_letter ? clip(inp.weekly_letter, CFG.LETTER_MAX) : null, alloc: CFG.KNOW.week && inp.allocation_note ? clip(inp.allocation_note, CFG.ALLOC_MAX) : null };
 }
 // is `day` the last session of its week? (the next session falls in a later Monday-to-Sunday week)
 function isWeekEnd(day) {
@@ -3439,6 +3459,59 @@ async function intraTables(syms, day) {
   }
   return _intra.tab;
 }
+// ---------- card tests (12/28, L68; agentCards.js) ----------
+// the symbols a card's test may name: the twelve fixed stocks and the six funds (stocks in play change daily and have no history here)
+const cardUniverse = () => ({ stocks: CFG.STOCKS_ENABLED ? CFG.STOCKS.slice() : [], funds: CFG.UNIVERSE.slice() });
+// about a year of 15-minute sessions per symbol, THROUGH `day` (the session that has just closed counts: it is the newest
+// row of the shadow book). One symbol at a time, newest first, paced: this runs after the close, where nothing waits on it.
+async function cardTables(syms, day) {
+  const next = new Date(Date.parse(day + "T12:00:00Z") + 86400000).toISOString().slice(0, 10), out = {};
+  for (const k of syms) {
+    try {
+      const raw = await fetchBarsMulti([k], new Date(Date.parse(day + "T00:00:00Z") - CFG.INTRA_DAYS * 86400000).toISOString(), next + "T00:00:00Z", `${CFG.INTRA_TF}Min`, "split", { maxPages: CFG.INTRA_PAGES, sort: "desc" });
+      _barsCut = _barsCut.filter(t => !/oldest days are missing/.test(t));   // expected: the read is bounded on purpose
+      out[k] = intraTable(raw[k] || [], next);
+    } catch (_) { out[k] = []; }
+    if (CFG.CARD_PACE_MS > 0 && syms.length > 1) await new Promise(r => setTimeout(r, CFG.CARD_PACE_MS));
+  }
+  return out;
+}
+// run every card that has a test and write its result. -> { cards, symbols_read, candidates } | null (nothing to do, or already running)
+let _cardsBusy = false;
+async function cardsEvaluate(mem, day, log) {
+  if (!CFG.CARD_TESTS || !CFG.KNOW.cards || _cardsBusy || !mem) return null;
+  const cards = (mem.cards || []).filter(c => c && c.test);
+  if (!cards.length) { mem.cardsEvalDay = day; return null; }
+  _cardsBusy = true;
+  try {
+    const U = cardUniverse(), need = [...new Set(cards.flatMap(c => CARDS.symbolsOf(c.test, U)))];
+    const tables = await cardTables(need, day), read = need.filter(k => tables[k] && tables[k].length).length, k = cards.length;
+    // nothing could be read: keep yesterday's results and leave the day unmarked, so the loop tries again (CARD_TRIES a day)
+    if (!read) { if (log) log("warn", `[AGENT-SLEEVE] card tests: no 15-minute history could be read for ${need.length} symbol(s); the results on file are unchanged`); return null; }
+    for (const c of cards) {
+      const r = CARDS.evaluate(c, tables, U, { costBp: CFG.CARD_COST_BP });
+      if (!r) continue;
+      r.as_of = day; r.cards_tested = k; if (k >= 2) r.best_t_by_chance = CARDS.bestByChance(k);
+      c.result = r; if (r.standing) c.status = r.standing;
+    }
+    mem.cardsEvalDay = day;
+    const line = (c) => { const r = c.result || {}, h = r.history_before_filing || {}, f = r.since_filed || {}; return `${c.id} [${r.standing || "?"}] history ${h.days || 0}d ${h.after_cost_bp != null ? h.after_cost_bp + " bp after costs" : "n/a"}${h.t_over_days != null ? " t " + h.t_over_days : ""}; since filed ${f.days || 0}d${f.after_cost_bp != null ? " " + f.after_cost_bp + " bp" : ""}`; };
+    if (log) log("scan", `[AGENT-SLEEVE] card tests: ${k} card(s) run on 15-minute history for ${read} of ${need.length} symbol(s) through ${day}: ${cards.map(line).join(" | ")}`);
+    return { cards: k, symbols_read: read, candidates: cards.filter(c => c.status === "candidate").length };
+  } catch (e) { if (log) log("warn", `[AGENT-SLEEVE] card tests: ${e && e.message}`); return null; }
+  finally { _cardsBusy = false; }
+}
+// after the close, once a day, in the background (the loop does not wait for it): at most CARD_TRIES starts a day
+const CARD_TRIES = 3;
+function cardsKick(mem, day, log, save) {
+  if (!CFG.CARD_TESTS || !CFG.KNOW.cards || !mem || _cardsBusy || mem.cardsEvalDay === day) return false;
+  if (!(mem.cards || []).some(c => c && c.test)) { mem.cardsEvalDay = day; return false; }
+  const tr = mem.cardsEvalTry && mem.cardsEvalTry.day === day ? mem.cardsEvalTry : (mem.cardsEvalTry = { day, n: 0 });
+  if (tr.n >= CARD_TRIES) return false;
+  tr.n++;
+  cardsEvaluate(mem, day, log).then(r => { if (r && save) return save(); }).catch(() => {});
+  return true;
+}
 // about two years of adjusted daily bars for the symbols asked about, read once a day per symbol. Today's bar is left out.
 let _hist = { day: "", bars: {} };
 async function historyBars(syms, day) {
@@ -3674,6 +3747,7 @@ async function runPlan(s, now, state, log) {
     vix_minus_spy_realized_vol_20d: (() => { const f = fundStats(s.ctx[CFG.TICKER]); return f && f.realized_vol_20d_annual_pct != null && state.vix > 0 ? r2(state.vix - f.realized_vol_20d_annual_pct) : null; })(),
     correlation_20d: correlations(s.ctx), other_apex_sleeves_hold: otherBooks(state),
     follow_or_wait_base_rates: chaseView(), record_by_setup: breakdown(allTrades(s, mem), allPassed(s, mem)), setups_you_stopped: stopsOf(mem), last_week_note: (mem.stops && mem.stops.note) || null,
+    hypothesis_cards_tested: CFG.KNOW.cards && CFG.CARD_TESTS && K.cardsView(mem).some(c => c.result) ? K.cardsView(mem).filter(c => c.result).map(c => ({ id: c.id, filed: c.filed, claim: c.claim, test: c.test, result: c.result })) : undefined,
     record: { closed_trades: sc.n, mean_bp_per_trade: r2(sc.meanBp), win_rate: sc.n ? +sc.win.toFixed(2) : null, beat_share_of_coin_flip_twins: sc.n >= 10 ? +sc.twinPct.toFixed(2) : null, judged_at_trades: CFG.REVIEW_TRADES,
               last_days: ((mem.days) || []).slice(-5).map(x => ({ day: x.day, trades: x.trades, result_bp: x.refBp })) },
     limits: { first_decision_at: hhmm(CFG.FIRST), opening_orders: PRE_OPEN() ? CFG.OPEN_ORDERS_MAX : undefined, decisions_every_minutes: CFG.STEP, fast_model_acts_every_minute: CFG.FAST_ENABLED, trigger_orders_standing: CFG.MAX_TRIGGERS, expected_share_trades_per_day: CFG.TRADES_PER_DAY, share_positions_at_once: CFG.UNIVERSE.length, positions_share_a_budget_of_pct_of_account: Math.round(CFG.NOTIONAL_PCT * 100), risk_per_share_trade_usd: riskUnit(s) || undefined, day_loss_limit_usd: dayLossLimit(s) ? -dayLossLimit(s) : undefined, one_position_at_most_pct_of_budget: CFG.RISK_SIZING ? CFG.POS_MAX_PCT : undefined, orders_per_day: CFG.MAX_CHANGES > 0 ? CFG.MAX_CHANGES : "no limit", early_wakes_per_day: CFG.MAX_WAKES, no_new_position_from: hhmm(CFG.NO_ENTRY_FROM), flat_from: hhmm(CFG.FLAT_MIN),
@@ -4718,6 +4792,8 @@ async function tick(deps) {
         try { await runReview(s, now, state, log); } catch (e) { log("warn", `[AGENT-SLEEVE] review: ${e.message}`); }
         await save();
       }
+      // 12/28 (L68): once the review is done (or its window has passed), run the cards that carry a test. In the background.
+      if (s.reviewDone || p.min >= CFG.REVIEW_UNTIL || s.halt) cardsKick(state._agentSleeveMem, s.day, log, save);
       return;
     }
     if (p.min >= CFG.FLAT_MIN) {
@@ -5038,6 +5114,6 @@ function eodSection(s, mem) {
   return h;
 }
 
-module.exports = { reqRow, reqRows, eodRequestsCSV, REQ_COLS, vsSector, PEER_COL, earningsFromCalendar, tapeOf, runCols, runAtTape, RUN_COLS, MOVE_COL, knowView, backfillMkt, kindOfSym, cleanTradeQ, storiesFor, fetchBarsMulti, barsCutNotes, BARS_MAX_PAGES, intraTables, chaseBaseOf, chaseBase, chasePrep, usualAt, moveX, chaseBlock, chaseRecord, noChaseView, _setRunBase: (b) => { _runBase = b || { day: "", tab: {}, n: 0 }; }, _runBase: () => _runBase, entryRecord, backfillRuns, chaseLoad, chaseView, _setChase: (t) => { _chase = { at: Date.now(), tab: t || null }; }, positionsView, sendExt, overnightCheck, carryOver, EXPIRIES, quotesNow, quoteBlock, quotesView, assetsNow, assetBlock, eventsOn, eventClock, earningsFrom, earningsNow, readEarnings, preOf, PRE_OPEN, watchFrom, cleanIntra, intraTable, intraAnswer, intraLabel, INTRA_WHEN, INTRA_THEN, unknownSyms, playList, playView, chartOf, cleanLook, callDecide, sizeFromStop, riskUnit, dayLossLimit, optMaxLoss, dayResultUsd, lossCheck, riskTable, restKind, placeRest, dropRests, restCheck, restOf, isRestOrder, cleanAlarms, alarmsOf, setAlarms, NAMES, replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
+module.exports = { cardUniverse, cardTables, cardsEvaluate, cardsKick, reqRow, reqRows, eodRequestsCSV, REQ_COLS, vsSector, PEER_COL, earningsFromCalendar, tapeOf, runCols, runAtTape, RUN_COLS, MOVE_COL, knowView, backfillMkt, kindOfSym, cleanTradeQ, storiesFor, fetchBarsMulti, barsCutNotes, BARS_MAX_PAGES, intraTables, chaseBaseOf, chaseBase, chasePrep, usualAt, moveX, chaseBlock, chaseRecord, noChaseView, _setRunBase: (b) => { _runBase = b || { day: "", tab: {}, n: 0 }; }, _runBase: () => _runBase, entryRecord, backfillRuns, chaseLoad, chaseView, _setChase: (t) => { _chase = { at: Date.now(), tab: t || null }; }, positionsView, sendExt, overnightCheck, carryOver, EXPIRIES, quotesNow, quoteBlock, quotesView, assetsNow, assetBlock, eventsOn, eventClock, earningsFrom, earningsNow, readEarnings, preOf, PRE_OPEN, watchFrom, cleanIntra, intraTable, intraAnswer, intraLabel, INTRA_WHEN, INTRA_THEN, unknownSyms, playList, playView, chartOf, cleanLook, callDecide, sizeFromStop, riskUnit, dayLossLimit, optMaxLoss, dayResultUsd, lossCheck, riskTable, restKind, placeRest, dropRests, restCheck, restOf, isRestOrder, cleanAlarms, alarmsOf, setAlarms, NAMES, replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
   buildDay, barAt, buildPacket, modelRequest, parseDecision, hardError, plan, etParts, freshDay, memOf, summarize, markedLines, freeRests, restStale, dayWas, readNow, captureReads, scoreReads, readRecord, readView, READ_SEED, ladFloor, ladNext, ladderMove, ladderView, backfillLadder, ladderPrep, recOf, pricingHeld, opxText, closeRefs, handCloses, REPLAY_KEYS, dayTestsLoad, sizeBase, sizePrep, sizeNow, captureSize, sizeView, kindView, sizeThen, sizeDay, _setDayTests: (k, z) => { _dayTests = { at: Date.now(), kind: k || null, size: z || null }; }, _setSizeBase: (b) => { _sizeBase = b || { day: "", med: null, n: 0 }; },
-  _setIO: (x) => { _io = x; }, _setBlocks: (x) => { _blk = x || {}; }, _setOptIO: (x) => { _optIO = x; }, _strict: () => Object.assign({}, _strictLvl), _toolsKey, _reset: () => { _reqLog = { day: null, rows: [] }; _strictLvl = {}; _strictInit = false; _busy = false; _blk = {}; _play = []; _swept = false; _qt = {}; _intra = { day: "", tab: {} }; _chase = { at: 0, tab: null }; _runBase = { day: "", tab: {}, n: 0 }; _runBaseP = null; _barsCut = []; _dayTests = { at: 0, kind: null, size: null }; _sizeBase = { day: "", med: null, n: 0 }; _news = { day: "", at: 0, seeded: false, map: new Map() }; _vol = { day: "", at: 0, prof: null }; _cacheOff = false; _cacheTried = false; _oview = {}; _hist = { day: "", bars: {} }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };
+  _setIO: (x) => { _io = x; }, _setBlocks: (x) => { _blk = x || {}; }, _setOptIO: (x) => { _optIO = x; }, _strict: () => Object.assign({}, _strictLvl), _toolsKey, _reset: () => { _cardsBusy = false; _reqLog = { day: null, rows: [] }; _strictLvl = {}; _strictInit = false; _busy = false; _blk = {}; _play = []; _swept = false; _qt = {}; _intra = { day: "", tab: {} }; _chase = { at: 0, tab: null }; _runBase = { day: "", tab: {}, n: 0 }; _runBaseP = null; _barsCut = []; _dayTests = { at: 0, kind: null, size: null }; _sizeBase = { day: "", med: null, n: 0 }; _news = { day: "", at: 0, seeded: false, map: new Map() }; _vol = { day: "", at: 0, prof: null }; _cacheOff = false; _cacheTried = false; _oview = {}; _hist = { day: "", bars: {} }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };
