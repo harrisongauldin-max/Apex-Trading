@@ -1760,8 +1760,8 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
     const onlyT8 = String(req.query.tests || "").toUpperCase() === "T8";
     const onlyB2 = String(req.query.tests || "").toUpperCase() === "B2";
     const onlyB3 = String(req.query.tests || "").toUpperCase() === "B3";
-    const onlyT17 = String(req.query.tests || "").toUpperCase() === "T17", onlyT18 = String(req.query.tests || "").toUpperCase() === "T18", onlyT19 = String(req.query.tests || "").toUpperCase() === "T19", onlyT20 = String(req.query.tests || "").toUpperCase() === "T20", onlyT21 = String(req.query.tests || "").toUpperCase() === "T21";
-    const bigTest = onlyT17 ? "T17" : onlyT18 ? "T18" : onlyT19 ? "T19" : onlyT20 ? "T20" : onlyT21 ? "T21" : null;
+    const onlyT17 = String(req.query.tests || "").toUpperCase() === "T17", onlyT18 = String(req.query.tests || "").toUpperCase() === "T18", onlyT19 = String(req.query.tests || "").toUpperCase() === "T19", onlyT22 = String(req.query.tests || "").toUpperCase() === "T22", onlyT20 = String(req.query.tests || "").toUpperCase() === "T20", onlyT21 = String(req.query.tests || "").toUpperCase() === "T21";
+    const bigTest = onlyT17 ? "T17" : onlyT18 ? "T18" : onlyT19 ? "T19" : onlyT20 ? "T20" : onlyT21 ? "T21" : onlyT22 ? "T22" : null;
     // v1.7: T17 runs as a background job (eight tickers of 5-minute history, one after another: 10-20 minutes, longer than a
     // web request should stay open). &start=1 starts it (outside market hours only); every other call reports where it is.
     const marketHours = wd && h >= 9.25 && h < 16.25 && req.query.force !== "1";
@@ -1816,7 +1816,7 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
       // 12/27 (later): nor is a T20 or T21 result computed under an older rule for which days count (the two complete runs of
       // 12/27 left out none of the half days). Its stored copy stays where it is, for the agent and the open summary routes,
       // until a new run replaces it; here it is not "done", so one press of RUN starts the new run.
-      const _revOf = { T19: "./flowChase", T20: "./flowDayType", T21: "./flowDaySize" }[bigTest], _rev = _revOf ? require(_revOf).CFG.REV : null;
+      const _revOf = { T19: "./flowChase", T20: "./flowDayType", T21: "./flowDaySize", T22: "./flowFade" }[bigTest], _rev = _revOf ? require(_revOf).CFG.REV : null;
       const _oldRule = (r) => _rev != null && !!r && r.grade !== "INCOMPLETE" && r.rev !== _rev;
       if (J.state === "idle" && !J.looked) { J.looked = true; const sv = await loadJ(); if (sv && sv.report && J.state === "idle" && !(sv.result && sv.result.grade === "INCOMPLETE") && !_oldRule(sv.result)) Object.assign(J, sv, { state: "done", restored: true }); else if (sv && _oldRule(sv.result)) J.oldRule = true; }
       // 12/27: "stuck" is 45 minutes without a page arriving, not 45 minutes since the start: T19 now reads eighteen whole
@@ -1941,8 +1941,9 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
           }
           return { out, pages };
         };
-        const runT19 = async () => {
-          const FC = require("./flowChase"), by = {}, todo = FC.ALL().slice(), line = {}; let nBars = 0;
+        // 12/28: T22 (fade a 2x move, on sixteen stocks T19 never saw) is the same job on another list with another row builder
+        const runExt = async (list, rowsFn, finish) => {
+          const by = {}, todo = list.slice(), line = {}; let nBars = 0;
           for (const tk of todo) { line[tk] = J.progress.length; J.progress.push(`${tk}: waiting`); }   // one line a symbol, in the test's own order
           const worker = async () => {
             try {
@@ -1950,18 +1951,20 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
                 const tk = todo.shift(); if (!tk || !alive()) return;
                 J.progress[line[tk]] = `${tk}: downloading`;
                 const got = await fetch15(tk); nBars += got.out.length;
-                by[tk] = got.out.length >= 5000 ? FC.rowsOf(got.out) : null;   // the bars are dropped here; at most three symbols' bars are held at once
+                by[tk] = got.out.length >= 5000 ? rowsFn(got.out) : null;      // the bars are dropped here; at most three symbols' bars are held at once
                 J.progress[line[tk]] = by[tk] ? `${tk}: ${got.out.length} bars, ${by[tk].days} days to ${by[tk].to}` : `${tk}: not enough history (${got.out.length} bars)`;
               }
             } catch (e) { todo.length = 0; throw e; }                           // one worker failing ends the job: the others take nothing more
           };
           await Promise.all([worker(), worker(), worker()]);
           if (!alive()) return null;
-          J.sources["Alpaca 15-minute bars (split-adjusted)"] = `${FC.ALL().length} symbols, ${nBars} bars`;
+          J.sources["Alpaca 15-minute bars (split-adjusted)"] = `${list.length} symbols, ${nBars} bars`;
           const dly = await benchmark(); if (!alive()) return null;
-          const result = FC.t19(by, dly, { asOf: asOfT });
-          return { result, report: FC.t19Report(result, J.sources), line: `${result.grade}${result.score ? ` (alpha t ${result.score.full.t == null ? "n/a" : result.score.full.t.toFixed(2)}${result.reversal ? "; the reversal reading is met" : ""})` : result.note ? ` — ${result.note}` : ""}` };
+          const { result, report } = finish(by, dly);
+          return { result, report, line: `${result.grade}${result.score ? ` (alpha t ${result.score.full.t == null ? "n/a" : result.score.full.t.toFixed(2)}${result.reversal ? "; the reversal reading is met" : ""})` : result.note ? ` — ${result.note}` : ""}` };
         };
+        const runT19 = () => { const FC = require("./flowChase"); return runExt(FC.ALL(), (b) => FC.rowsOf(b), (by, dly) => { const result = FC.t19(by, dly, { asOf: asOfT }); return { result, report: FC.t19Report(result, J.sources) }; }); };
+        const runT22 = () => { const FF = require("./flowFade"); return runExt(FF.CFG.HOLDOUT, (b) => FF.rowsOf(b), (by, dly) => { const result = FF.t22(by, dly, { asOf: asOfT }); return { result, report: FF.t22Report(result, J.sources) }; }); };
         // T20 (12/23): can the kind of day be told in the morning? T21 (12/27): can its size? Both: 15-minute bars with high, low
         // and volume for SPY and QQQ, one row a day. Classification tests: no benchmark and no return series.
         const runMorning = async (FD, compute, report) => {
@@ -1981,7 +1984,7 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
         const runT20 = () => runMorning(require("./flowDayType"), "t20", "t20Report"), runT21 = () => runMorning(require("./flowDaySize"), "t21", "t21Report");
         (async () => {
           try {
-            const o = await (bigTest === "T17" ? runT17() : bigTest === "T18" ? runT18() : bigTest === "T20" ? runT20() : bigTest === "T21" ? runT21() : runT19());
+            const o = await (bigTest === "T17" ? runT17() : bigTest === "T18" ? runT18() : bigTest === "T20" ? runT20() : bigTest === "T21" ? runT21() : bigTest === "T22" ? runT22() : runT19());
             if (!o || !alive()) return;
             Object.assign(J, { result: o.result, report: o.report, state: "done", finishedAt: Date.now() });
             logEvent("scan", `[FLOW-HARNESS] ${bigTest} ran in ${((J.finishedAt - run) / 1000).toFixed(0)}s — ${o.line}`);
@@ -1999,7 +2002,7 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
       if (req.query.format === "json") return res.json(view);
       return res.type("text/plain").send(J.state === "done" ? J.report
         : J.state === "running" ? `${bigTest} is running (${Math.round((Date.now() - J.startedAt) / 1000)} s).\n${(J.progress || []).join("\n")}`
-        : J.state === "error" ? `${bigTest} failed: ${J.error}` : `${bigTest} has not been run${J.oldRule ? " under the rules now in force (the stored result did not leave out the half days; it is not offered here)" : ""}. Add &start=1 (after 4:15 PM ET) to start it; it takes ${bigTest === "T17" ? "10-20" : bigTest === "T20" || bigTest === "T21" ? "3-8" : bigTest === "T19" ? "20-60" : "5-10"} minutes.`);
+        : J.state === "error" ? `${bigTest} failed: ${J.error}` : `${bigTest} has not been run${J.oldRule ? " under the rules now in force (the stored result did not leave out the half days; it is not offered here)" : ""}. Add &start=1 (after 4:15 PM ET) to start it; it takes ${bigTest === "T17" ? "10-20" : bigTest === "T20" || bigTest === "T21" ? "3-8" : bigTest === "T19" || bigTest === "T22" ? "20-75" : "5-10"} minutes.`);
     }
     // v1.6 (12/1): ?tests=B3 runs the three daily-data tests graded on the v1.6 standard (T14 rebalancing pressure, T15
     // VIX ETP rule, T16 macro announcement days) and re-scores T11 — 5 small Alpaca daily-bar downloads + 4 Cboe files, so

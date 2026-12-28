@@ -27,7 +27,7 @@ const path = (open, a, steps = {}) => (m) => { let lvl = m <= 570 ? 0 : m >= 600
     const src = H.read("flowBacktest.js"), P = FB.PASS.T19;
     H.ok(/Written 12\/16, before any 15-minute bar was downloaded/.test(P) && CFG.STOCKS.every(k => P.includes(k)) && CFG.STOCKS.length === 12 && CFG.FUNDS.join() === "SPY,QQQ,IWM,DIA,TLT,GLD" && /ONE trial: an equal-weight portfolio/.test(P)
       && /alpha against SPY buy-and-hold t >= 3\.0/.test(P) && /twice the cost \(4 bp a round trip\)/.test(P) && /one 15-minute bar late/.test(P) && /REVERSAL .* t <= -3\.0 and below 0 in both halves/.test(P) && /does not make a fade a tradable rule/.test(P)
-      && /survivors and past winners/.test(P) && /My expectation, stated before the run/.test(P) && /1 in v1\.9 \(T19\)/.test(src) && FB.TRIALS_TO_DATE === 46,
+      && /survivors and past winners/.test(P) && /My expectation, stated before the run/.test(P) && /1 in v1\.9 \(T19\)/.test(src) && FB.TRIALS_TO_DATE === 47,
       "T19 pass line: the twelve stocks, one portfolio, the v1.6 standard, the reversal reading fixed in advance, the survivor tilt and the expectation; 46 trials to date");
     H.ok(CFG.TF === 15 && CFG.CHECKS.join() === "600,630,660,690,720,750,780,810,840,870" && CFG.HOLD === 60 && CFG.NOISE_DAYS === 14 && CFG.K === 1 && CFG.COST_BP === 1 && CFG.MIN_DAYS === 2000 && CFG.MAX_GAP === 0.25 && CFG.REV_T === -3
       && /at least 1\.0 times that average/.test(P) && /previous 14 sessions/.test(P) && /10:00 to 14:30/.test(P) && /leave 60 minutes later/.test(P) && /1 bp per side/.test(P) && /fewer than 2,000 days/.test(P),
@@ -63,7 +63,7 @@ const path = (open, a, steps = {}) => (m) => { let lvl = m <= 570 ? 0 : m >= 600
     const mk = (edge, sd = 0.006) => { const rows = DAYS.slice(1).map((d) => { const n = rnd() < 0.7 ? 1 : 0, ret = n ? edge + gauss() * sd : 0, dir = rnd() < 0.5 ? 1 : -1; return { date: d, n, T: n ? 600 + 30 * Math.floor(rnd() * 10) : null, dir: n ? dir : 0, mult: n ? 1.3 : null, ret, late: n ? ret - 0.00003 : 0, b: CFG.BUCKETS.map((_, i) => [(i >= 2 ? edge : 0) + gauss() * 0.001, 1]) }; }); return { days: rows.length, from: rows[0].date, to: rows[rows.length - 1].date, gaps: [], rows }; };
     const book = (edgeS, edgeF = 0) => Object.fromEntries(CFG.STOCKS.map(k => [k, mk(edgeS)]).concat(CFG.FUNDS.map(k => [k, mk(edgeF)])));
     const good = FC.t19(book(0.0012), daily, { asOf: LAST });
-    H.ok(good.grade === "PASS" && good.pass && good.score.tier === "B" && good.score.full.t >= 3 && good.score.checks.halves && good.score.checks.cost2 === true && good.score.checks.late === true && good.reversal === false && good.trials === 1 && good.trialsToDate === 46
+    H.ok(good.grade === "PASS" && good.pass && good.score.tier === "B" && good.score.full.t >= 3 && good.score.checks.halves && good.score.checks.cost2 === true && good.score.checks.late === true && good.reversal === false && good.trials === 1 && good.trialsToDate === 47
       && near(good.tradesPerDay, 12 * 0.7, 0.3) && /PASS/.test(FC.verdict(good)), "following pays: the portfolio of twelve passes on all four checks", JSON.stringify([good.grade, good.score.full.t, good.score.checks]));
     H.ok(near(good.perDay.mean, good.gross.mean - 2 * good.tradesPerDay / 12, 0.02) && good.n === DAYS.length - 1 && Object.keys(good.each).length === 18 && good.each.AAPL.trades > 1500 && near(good.perTrade.all.mean, 12, 1.5),
       "net is gross less 2 bp a trade, spread over twelve; every symbol is reported alone", JSON.stringify([good.perDay.mean, good.gross.mean, good.perTrade.all.mean]));
@@ -116,7 +116,7 @@ const path = (open, a, steps = {}) => (m) => { let lvl = m <= 570 ? 0 : m >= 600
       let full = []; for (let i = 0; i < 16; i++) full = full.concat(dayBars(HD[i], path(100, 0.004)));
       H.ok(FC.rowsOf(full).halfDays === 0 && FC.rowsOf(full).days === 16, "an ordinary day (42% of its volume from 1:15 pm here) is never taken for an early close");
       const svT = H.read("server.js");
-      H.ok(/_revOf = \{ T19: "\.\/flowChase", T20: "\.\/flowDayType", T21: "\.\/flowDaySize" \}/.test(svT) && /: \{ t: b\.t, o: b\.o, c: b\.c, v: b\.v \}/.test(svT), "the harness keeps T19's bar volume and holds a stored T19 result to the same revision rule as T20 and T21"); }
+      H.ok(/_revOf = \{ T19: "\.\/flowChase", T20: "\.\/flowDayType", T21: "\.\/flowDaySize", T22: "\.\/flowFade" \}/.test(svT) && /: \{ t: b\.t, o: b\.o, c: b\.c, v: b\.v \}/.test(svT), "the harness keeps T19's bar volume and holds a stored T19 result to the same revision rule as T20 and T21"); }
 
     // ───────── the background job behind ?tests=T19 ─────────
     const JD = weekdays("2025-09-01", 300), jb = []; for (const d of JD) for (const b of dayBars(d, path(100, gauss() * 0.006, { 690: gauss() * 0.008, 780: gauss() * 0.008 }))) jb.push(b);
@@ -176,7 +176,7 @@ const path = (open, a, steps = {}) => (m) => { let lvl = m <= 570 ? 0 : m >= 600
       const b = (await call({ tests: "T19", start: "1", format: "json" })).json; const finS = await waitDone();
       H.ok(sameRun && b.state === "running" && b.startedAt !== was && finS.state === "done", "a run 70 minutes old whose last page came a minute ago is left to work; one silent for 46 minutes is replaced by a new run", JSON.stringify([sameRun, b.startedAt !== was]));
       void keep; }
-    H.ok(/it takes 20-60 minutes/.test((delete global.__apexJobs.T19, (await call({ tests: "T19" })).body)), "the idle text gives T19's new length");
+    H.ok(/it takes 20-75 minutes/.test((delete global.__apexJobs.T19, (await call({ tests: "T19" })).body)), "the idle text gives T19's new length");
     // the other long tests are still reachable through the same route
     H.ok(/T18 has not been run/.test((await call({ tests: "T18" })).body) && /T17 has not been run/.test((await call({ tests: "T17" })).body), "T17 and T18 are untouched by the new test");
     // the dashboard: the button, the verdict card, and every element they write to exists

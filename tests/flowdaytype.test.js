@@ -28,7 +28,7 @@ const path = (open, a, steps = {}) => (m) => { let lvl = m <= 570 ? 0 : m >= 600
     const P = FB.PASS.T20, src = H.read("flowBacktest.js");
     H.ok(/Written 12\/23, before any bar was downloaded for it/.test(P) && /A classification, not a trading rule: no return is graded/.test(P) && /SPY \(graded/.test(P) && /QQQ \(the replication\)/.test(P) && /That is 13 cells/.test(P)
       && /at least 5 percentage points above the best constant guess/.test(P) && /has t >= 3\.0/.test(P) && /ahead of the constant guess in both halves/.test(P) && /ahead of its own constant guess on QQQ/.test(P) && /T20 passes if any cell passes/.test(P)
-      && /My expectation, stated before the run: no cell passes on SPY/.test(P) && /dealer gamma, breadth and VIX/.test(P) && /it is not counted in TRIALS_TO_DATE/.test(src) && FB.TRIALS_TO_DATE === 46,
+      && /My expectation, stated before the run: no cell passes on SPY/.test(P) && /dealer gamma, breadth and VIX/.test(P) && /it is not counted in TRIALS_TO_DATE/.test(src) && FB.TRIALS_TO_DATE === 47,
       "T20 pass line: a classification on the rest of the day, SPY graded and QQQ the replication, 13 cells, 5 points and t 3.0 over the best constant guess, both halves; the expectation is stated; no return trial is added (46)");
     H.ok(CFG.SYMS.join() === "SPY,QQQ" && CFG.GRADED === "SPY" && CFG.TF === 15 && CFG.CHECKS.join() === "600,630,660" && CFG.NOISE_DAYS === 14 && CFG.K === 1 && CFG.KEPT === 0.6 && CFG.LIFT_MIN === 0.05 && CFG.T_MIN === 3 && CFG.MIN_DAYS === 2000 && CFG.MAX_GAP === 0.25
       && FD.CELLS().length === 13 && FD.CELLS().filter(c => c[1] === 600).map(c => c[0]).join() === "noise_band,open_and_vwap,first_half_hour" && FD.CELLS().filter(c => c[0] === "agreement").map(c => c[1]).join() === "630,660"

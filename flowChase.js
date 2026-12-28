@@ -43,8 +43,10 @@ const bucketName = (i) => (i === CFG.BUCKETS.length - 1 ? `${CFG.BUCKETS[i]}x or
 //   n     1 when the day had a trade: at the first check where the symbol was extended, follow the move for HOLD minutes
 //   ret   that trade before costs, as a fraction; late = the same trade entered and left one bar (15 minutes) later
 //   b     for the table: at EVERY check of the day, the next HOLD minutes in the direction of the move so far, by bucket
-function rowsOf(bars) {
-  const map = new Map();
+// opt.k: the multiple at which the day's one trade is taken (default CFG.K = 1.0, T19's; T22 passes 2.0). The buckets of the
+// table are the same whatever k is.
+function rowsOf(bars, opt = {}) {
+  const map = new Map(), K = opt.k > 0 ? opt.k : CFG.K;
   for (const b of bars || []) {
     const q = FB.etParts(b.t); if (q.m < 570 || q.m >= 960 || !(+b.c > 0) || !(+b.o > 0)) continue;
     if (!map.has(q.day)) map.set(q.day, new Map());
@@ -78,7 +80,7 @@ function rowsOf(bars) {
       if (!(noise > 0) || mv === 0) return;
       const mult = Math.abs(mv) / noise, dir = mv > 0 ? 1 : -1, p0 = at(T), p1 = at(T + CFG.HOLD);
       if (p0 > 0 && p1 > 0) { const cell = row.b[bucketOf(mult)]; cell[0] += dir * (p1 / p0 - 1); cell[1]++; }
-      if (!row.n && mult >= CFG.K && p0 > 0 && p1 > 0) {
+      if (!row.n && mult >= K && p0 > 0 && p1 > 0) {
         const l0 = at(T + CFG.TF), l1 = at(T + CFG.TF + CFG.HOLD);
         Object.assign(row, { n: 1, T, dir, mult: +mult.toFixed(2), ret: dir * (p1 / p0 - 1), late: l0 > 0 && l1 > 0 ? dir * (l1 / l0 - 1) : 0 });
       }
