@@ -20,7 +20,7 @@ const SCORE_DELTA  = 3;               // |score| move that counts as material
 const MAX_ROWS     = 6000;            // safety cap on a runaway day
 const BLOCKER_MAX  = 60;              // truncate the headline blocker text
 
-const TELEMETRY_HEADER = "time,tkr,px,iRSI,dRSI,call,put,isMR,curl,vwap%,blocker,drivers,shadow,adx,gate,pgate,isC,isP,volPace,breadth,gexRegime,netGexM,callWall,putWall,distCW,distPW,cumVolDelta,cvdSlope,gexNear,netGexNearM,flipLvl,distFlip,sessOpen,prevClose,gapTrue,openType,o15Ret,ibHi,ibLo,ibRngPct,ibExt,rngVsIB,pdH,pdL,pdVW,pdPOC,dPOC,posVsPd,evt,vixEst,vixSrc,vixyRaw,vixPrev,vix9dPrev,vix3mPrev,term9d,term3m,intN,intAdvPct,intVwapPct,intUpMinPct,intCumTick,gexRaw,orHi,orLo,orTHi,orTLo,rROD,hedgeFlow,rebalDir,pinStrike,distPin,toME,fromMS,tom,cwRaw,pwRaw";
+const TELEMETRY_HEADER = "time,tkr,px,iRSI,dRSI,call,put,isMR,curl,vwap%,blocker,drivers,shadow,adx,gate,pgate,isC,isP,volPace,breadth,gexRegime,netGexM,callWall,putWall,distCW,distPW,cumVolDelta,cvdSlope,gexNear,netGexNearM,flipLvl,distFlip,sessOpen,prevClose,gapTrue,openType,o15Ret,ibHi,ibLo,ibRngPct,ibExt,rngVsIB,pdH,pdL,pdVW,pdPOC,dPOC,posVsPd,evt,vixEst,vixSrc,vixyRaw,vixPrev,vix9dPrev,vix3mPrev,term9d,term3m,intN,intAdvPct,intVwapPct,intUpMinPct,intCumTick,gexRaw,orHi,orLo,orTHi,orTLo,rROD,hedgeFlow,rebalDir,pinStrike,distPin,toME,fromMS,tom,cwRaw,pwRaw,cwUp,pwDn";
 
 // intraday-RSI tier — a crossing is "material" so dips/spikes always log a row
 function _rsiTier(r) {
@@ -233,6 +233,8 @@ function recordTelemetry(state, rec) {
       rec.tom         == null ? "" : rec.tom,           // turn of month (last day or first three)
       rec.cwRaw       == null ? "" : rec.cwRaw,         // call wall before hysteresis
       rec.pwRaw       == null ? "" : rec.pwRaw,         // put wall before hysteresis
+      rec.cwUp        == null ? "" : rec.cwUp,          // 12/27: heaviest call strike AT OR ABOVE the price (callWall can sit below it; no rule reads this)
+      rec.pwDn        == null ? "" : rec.pwDn,          // 12/27: heaviest put strike AT OR BELOW the price
     ].map(_csv).join(",");
 
     try { require('./state').rolloverBuffers(); } catch (_) {}   // 10/7: never append to a prior day's buffer

@@ -165,4 +165,15 @@ function sideWallShadow(signals, gex, px, cfg = MR) {
            declined: /already broken/.test(real.reason || "") ? "wall-broken" : /NOT at a wall|not AT a level/.test(real.reason || "") ? "no-wall-near" : "other", neg: /neg-fade/.test(alt.regimeSource || "") };
 }
 
-module.exports = { evaluateMRFade, sideWallShadow, MR };
+// 12/27: minutes left of the 30-minute put block that follows a macro-reversal close, or null when none is running. The
+// score path has always honoured it; the fade path never looked. 12/18, 9:46-9:55: the reversal rule closed a fade put, the
+// log said "puts blocked 30min", and the fade bought another put within seconds (eight closes in nine minutes; the false
+// reversal itself was fixed on 12/22). Puts only: a rally that closes every put says nothing against a call fade.
+const POST_REVERSAL_MIN = 30;
+function reversalHold(side, reversalAt, nowMs = Date.now(), min = POST_REVERSAL_MIN) {
+  if (side !== "put" || !(reversalAt > 0)) return null;
+  const left = min - (nowMs - reversalAt) / 60000;
+  return left > 0 && left <= min ? +left.toFixed(1) : null;
+}
+
+module.exports = { evaluateMRFade, sideWallShadow, reversalHold, POST_REVERSAL_MIN, MR };

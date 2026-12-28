@@ -5,7 +5,7 @@
 
 const {
   alpacaGet, alpacaPost, alpacaDelete,
-  getStockBars, getIntradayBars, getStockQuote, getCircuitState, barsEndToday, withToday,
+  getStockBars, getIntradayBars, getStockQuote, getCircuitState, barsEndToday, withToday, spyPriceOr,
 } = require('./broker');
 const DAYCTX = require('./dayContext');   // 10/6: day-type / calendar / prior-day context (measurement only)
 const INTERNALS = require('./marketInternals');   // 10/6: 50-stock internals proxy (measurement only)
@@ -912,11 +912,14 @@ async function runScan() {
   if (state._pendingOrder) {
     // pending order in flight — skip entry section
   } else {
-  const [spyPrice, _spyBarsRaw, spyIntraday] = await Promise.all([
-    getStockQuote("SPY").then(p => p || 500),
+  const [_spyQuote, _spyBarsRaw, spyIntraday] = await Promise.all([
+    getStockQuote("SPY"),
     getStockBars("SPY", 5),
     getIntradayBars("SPY"),
   ]);
+  // 12/27: a failed quote became "$500" (12/24 after the close: "[200MA] SPY $500.00 below 200MA", and a day change of -32%).
+  // Now: the last 1-minute close, else the last live price, else nothing, and nothing below is written from nothing.
+  const spyPrice = spyPriceOr(_spyQuote, spyIntraday, state._liveSPY);
   // 12/22: everything below takes spyBars' last bar as TODAY and the one before it as YESTERDAY. In the first minutes of a
   // session the daily series ends at the prior session, so today's bar is added here from the 1-minute bars or the live price
   // (broker.withToday). See broker.barsEndToday for what this cost on 12/18 and 12/21.
@@ -3299,9 +3302,14 @@ async function runScan() {
           // multi-day sleeve with its own exits; a fade buys a different (short-dated) contract, so nothing merges.
           const _hasPos = (state.positions || []).some(p => p.ticker === liveStock.ticker && p.optionType === _mrDec.side && !p.closed && (p._isMrFade || p.entryStrategy === "mr-fade-lit"));
           const _mrStopAge = ((state._mrStopAt || {})[liveStock.ticker]) ? (Date.now() - state._mrStopAt[liveStock.ticker]) / 60000 : null;   // 10/12
+          const _revHold = dryRunMode ? null : MRSTRAT.reversalHold(_mrDec.side, state._macroReversalAt);   // 12/27: the 30-minute put block after a macro-reversal close
           if (_hasPos) {
             recordStandDown("mrf", "position already open");
             logEvent("filter", `[MR-FADE] ${liveStock.ticker} ${_mrDec.side} setup, but a ${_mrDec.side} position is already open — standing down`);
+          } else if (_revHold != null) {
+            recordGateShadow("mr-fade-post-reversal", "mr-fade", liveStock.ticker, _mrDec.side, price, { minLeft: _revHold });
+            recordStandDown("mrf", `put block after a macro-reversal close (${MRSTRAT.POST_REVERSAL_MIN} min)`);
+            logEvent("filter", `[MR-FADE] ${liveStock.ticker} put setup, but every put was closed on a macro reversal ${(MRSTRAT.POST_REVERSAL_MIN - _revHold).toFixed(1)} min ago — puts blocked for ${_revHold} more min, standing down`);
           } else if (_mrStopAge != null && _mrStopAge < MR_FADE_STOP_COOLDOWN_MIN) {
             recordGateShadow("mr-fade-stop-cooldown", "mr-fade", liveStock.ticker, _mrDec.side, price, { minSinceStop: +_mrStopAge.toFixed(1) });   // 10/14
             recordStandDown("mrf", `cooldown after a stop (${MR_FADE_STOP_COOLDOWN_MIN} min)`);
@@ -3586,6 +3594,7 @@ async function runScan() {
           pinStrike: _flow ? _flow.pinStrike : null, distPin: _flow ? _flow.distPinPct : null,
           toME: _flow ? _flow.toME : null, fromMS: _flow ? _flow.fromMS : null, tom: _flow ? (_flow.tom ? "Y" : "N") : null,
           cwRaw: _gexRec ? (_gexRec.callWallRaw ?? null) : null, pwRaw: _gexRec ? (_gexRec.putWallRaw ?? null) : null,
+          cwUp: _gexRec ? (_gexRec.callWallUp ?? null) : null, pwDn: _gexRec ? (_gexRec.putWallDn ?? null) : null,   // 12/27: the near-side walls (12/23), in the tape as well as the log
           ...(() => { try { return DAYCTX.telemetryFields(state, stock.ticker, price); } catch (_) { return {}; } })(),   // 10/6: day context
           ...(() => { try { return { ...require('./market').getVixFields(), ...INTERNALS.fields(state) }; } catch (_) { return {}; } })(),   // 10/6: VIX anchor/term + internals
         });

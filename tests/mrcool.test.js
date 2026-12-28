@@ -14,9 +14,11 @@ const exitCheck = (pos, chg) => runExit(state, logEvent, markDirty, () => null, 
 const gate = H.extractBetween(sc, "          const _hasPos = (state.positions || []).some(p => p.ticker === liveStock.ticker && p.optionType === _mrDec.side && !p.closed && (p._isMrFade",
   `            recordStandDown("mrf", "FIRED");`);
 const shadows = [];
-const runGate = new Function("state", "liveStock", "_mrDec", "recordStandDown", "logEvent", "MR_FADE_STOP_COOLDOWN_MIN", "recordGateShadow", "price",
+const MRSTRAT = require(H.R("mrStrategy.js"));
+let DRY = false;
+const runGate = new Function("state", "liveStock", "_mrDec", "recordStandDown", "logEvent", "MR_FADE_STOP_COOLDOWN_MIN", "recordGateShadow", "price", "dryRunMode", "MRSTRAT",
   `let fired = false; ${gate.replace(/recordStandDown\("mrf", "FIRED"\);$/, "")} fired = true; } return fired;`);
-const tryFire = (tk, side = "call") => runGate(state, { ticker: tk }, { side }, (k, r) => sd.push(r), logEvent, 15, (...a) => shadows.push(a), 770);
+const tryFire = (tk, side = "call") => runGate(state, { ticker: tk }, { side }, (k, r) => sd.push(r), logEvent, 15, (...a) => shadows.push(a), 770, DRY, MRSTRAT);
 
 const p1 = { ticker: "QQQ", optionType: "call", _isMrFade: true, openDate: new Date(Date.now() - 2 * 60000).toISOString() };
 let d = exitCheck(p1, -0.198);
@@ -39,4 +41,27 @@ state.positions = [{ ticker: "QQQ", optionType: "call", entryStrategy: "trend-sw
 H.ok(tryFire("QQQ") === true, "an open trend-swing call does NOT block an MR-fade call (the SPY 768C bug)");
 state.positions = [{ ticker: "QQQ", optionType: "call", entryStrategy: "mr-fade-lit", _isMrFade: true }];
 H.ok(tryFire("QQQ") === false && /position already open/.test(sd[sd.length - 1]), "an open MR-fade position still blocks a second fade");
+// 12/27: the 30-minute put block after a macro-reversal close. The score path honoured it; the fade path never looked.
+// 12/18 9:46-9:55: "puts blocked 30min" in the log, and the fade bought a new put seconds after each close.
+state.positions = []; state._mrStopAt = {}; sd.length = 0; shadows.length = 0; logs.length = 0;
+state._macroReversalAt = Date.now() - 10 * 1000;
+H.ok(tryFire("SPY", "put") === false && sd.some(r => /put block after a macro-reversal close \(30 min\)/.test(r)) && shadows.some(x => x[0] === "mr-fade-post-reversal" && x[2] === "SPY" && x[3] === "put" && x[5].minLeft > 29.7)
+  && logs.some(m => /\[MR-FADE\] SPY put setup, but every put was closed on a macro reversal 0\.2 min ago — puts blocked for 29\.8 more min, standing down/.test(m)),
+  "10 s after a macro-reversal close (12/18): a put fade stands down, with a ledger row and a line that says how long is left", logs[logs.length - 1]);
+H.ok(tryFire("QQQ", "put") === false && tryFire("SPY", "call") === true && tryFire("QQQ", "call") === true, "it blocks puts on every ticker (the rule closed ALL puts) and no call");
+state._macroReversalAt = Date.now() - 29.5 * 60000;
+H.ok(tryFire("SPY", "put") === false, "still blocked at 29.5 min");
+state._macroReversalAt = Date.now() - 30.1 * 60000;
+H.ok(tryFire("SPY", "put") === true, "fires again after 30 min");
+state._macroReversalAt = null;
+H.ok(tryFire("SPY", "put") === true, "no reversal close on record: no block");
+state._macroReversalAt = Date.now() - 60000; DRY = true;
+H.ok(tryFire("SPY", "put") === true, "a dry run is exempt, as it is from the score path's block"); DRY = false;
+state.positions = [{ ticker: "SPY", optionType: "put", _isMrFade: true }]; sd.length = 0;
+H.ok(tryFire("SPY", "put") === false && /position already open/.test(sd[sd.length - 1]), "an open put fade is still reported as 'position already open' first");
+state.positions = []; state._macroReversalAt = null;
+const RH = MRSTRAT.reversalHold, t0 = 1e12;
+H.ok(RH("put", t0, t0) === 30 && RH("put", t0, t0 + 60000) === 29 && RH("put", t0, t0 + 30 * 60000) === null && RH("put", t0, t0 + 31 * 60000) === null && RH("call", t0, t0) === null
+  && RH("put", null, t0) === null && RH("put", 0, t0) === null && RH("put", t0 + 5 * 60000, t0) === null && RH("put", t0, t0 + 20 * 60000, 15) === null,
+  "reversalHold: minutes left for a put inside the window; nothing for a call, with no stamp, at or past the end, or with a stamp in the future");
 H.done();

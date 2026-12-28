@@ -730,7 +730,7 @@ function lastCloseMs(day) {
   return Date.parse(day + "T12:00:00Z") - 20 * 3600000;
 }
 // ---------- the event clock (12/15, the day-trader list, item 7) ----------
-const EVENT_AT = { CPI: [510, "consumer prices (CPI)"], NFP: [510, "the monthly jobs report"], FOMC: [840, "the FOMC rate decision (press conference 14:30)"], preFOMC: [null, "the day before an FOMC decision (tomorrow 14:00)"], OPEX: [960, "monthly options expiry at the close"], QOPEX: [960, "quarterly options expiry at the close"] };
+const EVENT_AT = { CPI: [510, "consumer prices (CPI)"], NFP: [510, "the monthly jobs report"], FOMC: [840, "the FOMC rate decision (press conference 14:30)"], preFOMC: [null, "the day before an FOMC decision (tomorrow 14:00)"], FEDMTG: [null, "the second day of a Federal Reserve meeting that its calendar lists as a Monetary Policy Strategy Meeting (no rate decision is listed for it)"], OPEX: [960, "monthly options expiry at the close"], QOPEX: [960, "quarterly options expiry at the close"] };
 // today's scheduled releases from APEX's calendar -> [{ what, at (minute ET, or null for a note) }]
 function eventsOn(day) {
   let tags = ""; try { tags = String(require("./dayContext").eventTags(day) || ""); } catch (_) { tags = ""; }
@@ -1217,7 +1217,9 @@ let _dayTests = { at: 0, kind: null, size: null }, _sizeBase = { day: "", med: n
 async function dayTestsLoad() {
   if (!CFG.DAY_SIZE) return _dayTests;
   const FDT = require("./flowDayType"), FSZ = require("./flowDaySize"), jobs = global.__apexJobs || {};
-  const done = (J, f) => { try { return J && J.state === "done" && J.result ? f(J.result) : undefined; } catch (_) { return undefined; } };
+  // 12/27 (later): an INCOMPLETE run in this process is passed over: the harness keeps the stored graded result when a re-run
+  // comes out incomplete, and that stored result is the one to show.
+  const done = (J, f) => { try { return J && J.state === "done" && J.result && J.result.grade !== "INCOMPLETE" ? f(J.result) : undefined; } catch (_) { return undefined; } };
   const k = done(jobs.T20, FDT.agentFacts), z = done(jobs.T21, FSZ.agentTable);
   if (k !== undefined) _dayTests.kind = k;
   if (z !== undefined) _dayTests.size = z;

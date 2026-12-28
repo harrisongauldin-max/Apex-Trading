@@ -25,6 +25,7 @@ const CFG = {
   TF: 15, CHECKS: [600, 630, 660],                       // 10:00, 10:30, 11:00 ET
   HIST: 20,                                              // BIG or SMALL is against the median of the previous 20 sessions
   LIFT_MIN: 0.05, T_MIN: 3.0,                            // the pass line: 5 points over the best constant guess, t >= 3.0
+  REV: 2,   // 12/27: as flowDayType.CFG.REV: a stored result from another revision of the data rules is not offered as current
   MIN_DAYS: 2000, MAX_GAP: 0.25, MIN_BARS: 24, HALF_DAY_VOL: 0.20, HALF_DAY_FROM: 795,   // as T20. The pass line says "under 5% from 1:00 pm"; that rule found no half day on real data and was replaced 12/27, after the verdict (see flowDayType.js)
   WITHIN: [0.0025, 0.005, 0.0075, 0.01], BEYOND: [0.005, 0.01],     // the table: ended within / never went beyond
 };
@@ -146,7 +147,7 @@ function t21(bySym, opts = {}) {
   });
   const passed = cells.filter(c => c.pass), g0 = bySym[CFG.GRADED];
   return { syms: CFG.SYMS, graded: CFG.GRADED, from: g0.from, to: g0.to, n: g0.days, each, cells, passed: passed.map(c => `${c.reading} at ${c.at}`),
-           trials: 1, cellsLooked: cells.length, asOf: opts.asOf || null, pass: dataOk && passed.length > 0, grade: dataOk ? (passed.length ? 'PASS' : 'fail') : 'INCOMPLETE' };
+           trials: 1, cellsLooked: cells.length, asOf: opts.asOf || null, rev: CFG.REV, pass: dataOk && passed.length > 0, grade: dataOk ? (passed.length ? 'PASS' : 'fail') : 'INCOMPLETE' };
 }
 
 function verdict(res) {
@@ -163,6 +164,7 @@ function summary(res) {
   const p1 = (x) => (x == null || !isFinite(x) ? null : +(x * 100).toFixed(1)), p2 = (x) => (x == null || !isFinite(x) ? null : +(x * 100).toFixed(2)), g = res.graded, q = res.syms.find(k => k !== g);
   const sz = (s) => (s && s.days ? [s.days, p1(s.then_big), p2(s.range.median), p2(s.range.p80), p2(s.close_from_check.median), p2(s.close_from_check.p80), p2(s.close_from_check.p90), ...s.close_from_check.within.map(p1), p2(s.furthest.median), p2(s.furthest.p80), ...s.furthest.never_beyond.map(p1)] : null);
   return { grade: res.grade, as_of: res.asOf || res.to, history: `${res.from} to ${res.to}, ${res.n} days`, reading: verdict(res),
+           ...(res.rev === CFG.REV ? {} : { rule_note: 'computed before the half-day rule of 12/27 (under 20% of the volume from 1:15 pm): the half days are still in these counts; a re-run is pending' }),
            data: Object.fromEntries(res.syms.map(k => [k, `${res.each[k].days} days to ${res.each[k].to}, ${res.each[k].halfDays} half days left out${res.each[k].ok ? '' : ' (short)'}`])),
            columns: ['reading', 'at', 'days', 'right_pct', 'constant_guess', 'constant_right_pct', 'lift_points', 't', 'lift_2016_20', 'lift_2021_on', `${q}_lift_points`, 'said_big_pct', 'rank_corr', 'pass'],
            rows: res.cells.map(c => { const s = c[g], r = c[q]; return [c.reading, c.at, s.n, p1(s.right), s.constant || null, p1(s.constantRight), p1(s.lift), s.t == null ? null : +s.t.toFixed(2), s.h1 ? p1(s.h1.lift) : null, s.h2 ? p1(s.h2.lift) : null, p1(r.lift), p1(s.saidBig), s.rankCorr == null ? null : +s.rankCorr.toFixed(3), c.pass]; }),

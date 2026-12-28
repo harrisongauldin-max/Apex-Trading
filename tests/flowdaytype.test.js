@@ -5,6 +5,7 @@
 "use strict";
 const H = require("./helpers"); H.quiet();
 const FB = require(H.R("flowBacktest.js")), STD = require(H.R("flowStd.js")), FD = require(H.R("flowDayType.js"));
+FB.DL.PACE_MS = 0;   // 12/27: the live pace is one request every 0.4 s; the tests that page through hundreds of pages run without it
 const CFG = FD.CFG;
 
 let seed = 2020; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
@@ -211,7 +212,7 @@ const path = (open, a, steps = {}) => (m) => { let lvl = m <= 570 ? 0 : m >= 600
     H.ok(asked.pages.SPY === 900 && /stopped at the 900-page cap with history still to come \(last bar \d{4}-\d\d-\d\d\)/.test(global.__apexJobs.T20.sources["SPY note"]) && /SPY note: stopped at the 900-page cap/.test(fin4.report),
       "a download that reaches its page cap says so in the report (the first run's cut was silent)", JSON.stringify(Object.keys(global.__apexJobs.T20.sources)));
     asked.paged = 0; asked.endless = false;
-    { const sv2 = H.read("server.js"); H.ok(/CAP = full \? 900 : 150, BUDGET_MIN = full \? 10 : 4/.test(sv2) && /stopped at the \$\{BUDGET_MIN\}-minute budget after \$\{pages\} pages/.test(sv2), "T19's eighteen symbols keep 150 pages and 4 minutes each, and a cut there is now named too"); }
+    { const sv2 = H.read("server.js"); H.ok(FB.DL.CAP === 900 && FB.DL.BUDGET_MIN === 12 && /const CAP15 = FB\.DL\.CAP, BUDGET15_MIN = FB\.DL\.BUDGET_MIN/.test(sv2) && !/full \? 900 : 150/.test(sv2) && /stopped at the \$\{BUDGET_MIN\}-minute budget after \$\{pages\} pages/.test(sv2), "12/27 (later): one limit for every test (900 pages, 12 minutes a symbol); T19 no longer keeps the 150-page cap that cut T20"); }
     H.ok(/T19 has not been run/.test((await call({ tests: "T19" })).body) && /T18 has not been run/.test((await call({ tests: "T18" })).body) && /T17 has not been run/.test((await call({ tests: "T17" })).body), "T17, T18 and T19 are untouched by the new test");
 
     // ───────── the open agent route's copy ─────────

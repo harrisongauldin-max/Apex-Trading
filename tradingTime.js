@@ -72,4 +72,13 @@ function factor(nowMs, expDay) {
   } catch (_) { return null; }
 }
 
-module.exports = { factor, tradingMinutesTo, sessionMinutes, HOLIDAYS, HALF_DAYS, MIN_PER_YEAR };
+// 12/27: is the regular session open at this instant? From the open to the close of THAT day's session: nothing on a holiday,
+// until 1:00 pm on an early close. The two older checks (broker.js, signals.js) knew weekdays and the clock only: on 12/24 the
+// option book scanned for three hours after the 1:00 pm close (41% of that day's telemetry rows), and on 12/25 it ran a full
+// "session" on a closed market (4,631 rows, 7,039 stale-quote warnings). Years the calendar does not cover count weekdays.
+function isOpenNow(nowMs = Date.now()) {
+  const sm = sessionMinutes(etDay(nowMs)), m = etMin(nowMs);
+  return sm > 0 && m >= OPEN_MIN && m < OPEN_MIN + sm;
+}
+
+module.exports = { factor, tradingMinutesTo, sessionMinutes, isOpenNow, HOLIDAYS, HALF_DAYS, MIN_PER_YEAR };

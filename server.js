@@ -1813,14 +1813,21 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
       const J = jobs[bigTest] || (jobs[bigTest] = { state: "idle" });
       // 12/27: an INCOMPLETE run is not kept across a restart. A page loaded before a fix shows whatever the server calls done,
       // so a stored incomplete run kept coming back; left unrestored, the same button starts a new run.
-      if (J.state === "idle" && !J.looked) { J.looked = true; const sv = await loadJ(); if (sv && sv.report && J.state === "idle" && !(sv.result && sv.result.grade === "INCOMPLETE")) Object.assign(J, sv, { state: "done", restored: true }); }
-      const stuck = J.state === "running" && Date.now() - (J.startedAt || 0) > 45 * 60000;
+      // 12/27 (later): nor is a T20 or T21 result computed under an older rule for which days count (the two complete runs of
+      // 12/27 left out none of the half days). Its stored copy stays where it is, for the agent and the open summary routes,
+      // until a new run replaces it; here it is not "done", so one press of RUN starts the new run.
+      const _revOf = { T20: "./flowDayType", T21: "./flowDaySize" }[bigTest], _rev = _revOf ? require(_revOf).CFG.REV : null;
+      const _oldRule = (r) => _rev != null && !!r && r.grade !== "INCOMPLETE" && r.rev !== _rev;
+      if (J.state === "idle" && !J.looked) { J.looked = true; const sv = await loadJ(); if (sv && sv.report && J.state === "idle" && !(sv.result && sv.result.grade === "INCOMPLETE") && !_oldRule(sv.result)) Object.assign(J, sv, { state: "done", restored: true }); else if (sv && _oldRule(sv.result)) J.oldRule = true; }
+      // 12/27: "stuck" is 45 minutes without a page arriving, not 45 minutes since the start: T19 now reads eighteen whole
+      // histories and can run longer than that while working.
+      const stuck = J.state === "running" && Date.now() - (J.beatAt || J.startedAt || 0) > 45 * 60000;
       if (req.query.start === "1" && (J.state !== "running" || stuck)) {
         if (marketHours) return res.status(409).type("text/plain").send(`${bigTest} pulls years of price history for many tickers. Start it after 4:15 PM ET, or add &force=1.`);
         const endDayT = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.end || "")) ? req.query.end : null;
         const endT = endDayT ? endDayT + "T21:00:00Z" : new Date(Date.now() - 20 * 60000).toISOString();
         const asOfT = endDayT || DAYCTX_FB.etDateStr(Date.now()), run = Date.now();
-        Object.assign(J, { state: "running", startedAt: run, finishedAt: null, asOf: asOfT, progress: [], sources: {}, result: null, report: null, error: null, restored: false, saved: false });
+        Object.assign(J, { state: "running", startedAt: run, beatAt: run, finishedAt: null, asOf: asOfT, progress: [], sources: {}, result: null, report: null, error: null, restored: false, saved: false, oldRule: false, keptStored: false });
         const alive = () => J.startedAt === run;                                   // false once a newer run has taken over
         const benchmark = async () => {
           const srcD = {}, [spyD, bilD] = await Promise.all(["SPY", "BIL"].map(dailyAdjOf(endT, srcD)));
@@ -1908,10 +1915,19 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
         // holds about 13 sessions of a heavily traded fund (the feed's pre-market, after-hours and overnight bars are paged too and
         // thrown away here), so 150 pages is about 7.7 years, and the cap ended the loop without a note. The freshness check graded
         // the run INCOMPLETE, as it should; the cap now says so itself, and T20 (two symbols) may page through the whole history.
-        // T19 (eighteen symbols) keeps its cap and its 4 minutes a symbol, and now names any symbol it cut short.
+        // 12/27 (later): T19 kept the 150-page cap, and the same arithmetic cut ITS busiest symbols in 2023. Every test now reads
+        // to the end of the history (900 pages, 12 minutes a symbol), T19 three symbols at a time. All downloads share one pace
+        // of a request every 0.4 s (150 a minute; the data API allows 200, and the live bot needs some), and each page is a
+        // heartbeat for the "stuck" check above.
+        const CAP15 = FB.DL.CAP, BUDGET15_MIN = FB.DL.BUDGET_MIN; let _sentAt = 0;
+        // measured from the last request actually sent, and checked again on waking: reducing a symbol's bars holds the process
+        // for a moment, and waiters whose turn passed meanwhile must not all go at once
+        const pace = async () => { for (;;) { const now = Date.now(), wait = _sentAt + FB.DL.PACE_MS - now; if (wait <= 0) { _sentAt = now; return; } await new Promise(z => setTimeout(z, wait)); } };
         const fetch15 = async (tk, full) => {   // 12/23: `full` keeps each bar's high, low, volume and VWAP as well (T20)
-          const out = []; let token = null, pages = 0, tries = 0; const tk0 = Date.now(), CAP = full ? 900 : 150, BUDGET_MIN = full ? 10 : 4;
+          const out = []; let token = null, pages = 0, tries = 0; const tk0 = Date.now(), CAP = CAP15, BUDGET_MIN = BUDGET15_MIN;
           for (;;) {
+            if (!alive()) break;
+            await pace();
             if (Date.now() - tk0 > BUDGET_MIN * 60000) { J.sources[tk + " note"] = `stopped at the ${BUDGET_MIN}-minute budget after ${pages} pages (last bar ${out.length ? String(out[out.length - 1].t).slice(0, 10) : "none"})`; break; }
             const url = `${ALPACA_DATA}/stocks/${tk}/bars?timeframe=15Min&start=2016-01-01T00:00:00Z&end=${endT}&adjustment=split&feed=sip&limit=10000` + (token ? `&page_token=${encodeURIComponent(token)}` : "");
             let r = null; try { r = await withTimeout(nf(url, { headers: alpacaHeaders() }), 30000); } catch (_) { r = null; }
@@ -1919,21 +1935,28 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
             if (!r || !r.ok) { J.sources[tk + " note"] = `fetch stopped (HTTP ${r ? r.status : "timeout"}) after ${pages} pages`; break; }
             const d = await r.json(); tries = 0;
             if (Array.isArray(d.bars)) for (const b of d.bars) { const q = FB.etParts(b.t); if (q.m >= 570 && q.m < 960) out.push(full ? { t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v, vw: b.vw } : { t: b.t, o: b.o, c: b.c }); }
-            token = d.next_page_token || null; pages++;
+            token = d.next_page_token || null; pages++; J.beatAt = Date.now();
             if (!token) break;
             if (pages >= CAP) { J.sources[tk + " note"] = `stopped at the ${CAP}-page cap with history still to come (last bar ${out.length ? String(out[out.length - 1].t).slice(0, 10) : "none"})`; break; }
           }
           return { out, pages };
         };
         const runT19 = async () => {
-          const FC = require("./flowChase"), by = {}; let nBars = 0;
-          for (const tk of FC.ALL()) {
-            if (!alive()) return null;
-            J.progress.push(`${tk}: downloading`);
-            const got = await fetch15(tk); nBars += got.out.length;
-            by[tk] = got.out.length >= 5000 ? FC.rowsOf(got.out) : null;       // the bars are dropped here, before the next symbol
-            J.progress[J.progress.length - 1] = by[tk] ? `${tk}: ${got.out.length} bars, ${by[tk].days} days to ${by[tk].to}` : `${tk}: not enough history (${got.out.length} bars)`;
-          }
+          const FC = require("./flowChase"), by = {}, todo = FC.ALL().slice(), line = {}; let nBars = 0;
+          for (const tk of todo) { line[tk] = J.progress.length; J.progress.push(`${tk}: waiting`); }   // one line a symbol, in the test's own order
+          const worker = async () => {
+            try {
+              for (;;) {
+                const tk = todo.shift(); if (!tk || !alive()) return;
+                J.progress[line[tk]] = `${tk}: downloading`;
+                const got = await fetch15(tk); nBars += got.out.length;
+                by[tk] = got.out.length >= 5000 ? FC.rowsOf(got.out) : null;   // the bars are dropped here; at most three symbols' bars are held at once
+                J.progress[line[tk]] = by[tk] ? `${tk}: ${got.out.length} bars, ${by[tk].days} days to ${by[tk].to}` : `${tk}: not enough history (${got.out.length} bars)`;
+              }
+            } catch (e) { todo.length = 0; throw e; }                           // one worker failing ends the job: the others take nothing more
+          };
+          await Promise.all([worker(), worker(), worker()]);
+          if (!alive()) return null;
           J.sources["Alpaca 15-minute bars (split-adjusted)"] = `${FC.ALL().length} symbols, ${nBars} bars`;
           const dly = await benchmark(); if (!alive()) return null;
           const result = FC.t19(by, dly, { asOf: asOfT });
@@ -1962,16 +1985,21 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
             if (!o || !alive()) return;
             Object.assign(J, { result: o.result, report: o.report, state: "done", finishedAt: Date.now() });
             logEvent("scan", `[FLOW-HARNESS] ${bigTest} ran in ${((J.finishedAt - run) / 1000).toFixed(0)}s — ${o.line}`);
-            J.saved = await saveJ({ startedAt: J.startedAt, finishedAt: J.finishedAt, asOf: J.asOf, progress: J.progress, sources: J.sources, result: J.result, report: J.report });
+            // 12/27 (later): an INCOMPLETE run does not replace a stored graded result. The agent reads its day-size table from
+            // the stored copy, and a re-run cut short by the network would have taken the table away.
+            let keepStored = false;
+            if (o.result && o.result.grade === "INCOMPLETE") { const prev = await loadJ(); keepStored = !!(prev && prev.result && prev.result.grade && prev.result.grade !== "INCOMPLETE"); }
+            if (keepStored) { J.saved = false; J.keptStored = true; logEvent("warn", `[FLOW-HARNESS] ${bigTest}: this run is INCOMPLETE, so the stored graded result is kept (not replaced)`); }
+            else J.saved = await saveJ({ startedAt: J.startedAt, finishedAt: J.finishedAt, asOf: J.asOf, progress: J.progress, sources: J.sources, result: J.result, report: J.report });
           } catch (e) { if (alive()) { J.state = "error"; J.error = e.message; J.finishedAt = Date.now(); logEvent("warn", `[FLOW-HARNESS] ${bigTest} failed: ${e.message}`); } }
         })();
       }
       const view = { test: bigTest, state: J.state, startedAt: J.startedAt || null, finishedAt: J.finishedAt || null, asOf: J.asOf || null, progress: J.progress || [], tickers: FB.T17_TICKERS, error: J.error || null,
-                     restored: !!J.restored, sources: J.sources || {}, result: J.state === "done" ? J.result : null, report: J.state === "done" ? J.report : null };
+                     restored: !!J.restored, oldRule: !!J.oldRule, keptStored: !!J.keptStored, sources: J.sources || {}, result: J.state === "done" ? J.result : null, report: J.state === "done" ? J.report : null };
       if (req.query.format === "json") return res.json(view);
       return res.type("text/plain").send(J.state === "done" ? J.report
         : J.state === "running" ? `${bigTest} is running (${Math.round((Date.now() - J.startedAt) / 1000)} s).\n${(J.progress || []).join("\n")}`
-        : J.state === "error" ? `${bigTest} failed: ${J.error}` : `${bigTest} has not been run. Add &start=1 (after 4:15 PM ET) to start it; it takes ${bigTest === "T17" ? "10-20" : bigTest === "T20" || bigTest === "T21" ? "3-8" : "5-10"} minutes.`);
+        : J.state === "error" ? `${bigTest} failed: ${J.error}` : `${bigTest} has not been run${J.oldRule ? " under the rules now in force (the stored result left out none of the half days; it is not offered here)" : ""}. Add &start=1 (after 4:15 PM ET) to start it; it takes ${bigTest === "T17" ? "10-20" : bigTest === "T20" || bigTest === "T21" ? "3-8" : bigTest === "T19" ? "20-60" : "5-10"} minutes.`);
     }
     // v1.6 (12/1): ?tests=B3 runs the three daily-data tests graded on the v1.6 standard (T14 rebalancing pressure, T15
     // VIX ETP rule, T16 macro announcement days) and re-scores T11 — 5 small Alpaca daily-bar downloads + 4 Cboe files, so

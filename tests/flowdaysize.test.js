@@ -5,6 +5,7 @@
 "use strict";
 const H = require("./helpers"); H.quiet();
 const FB = require(H.R("flowBacktest.js")), STD = require(H.R("flowStd.js")), FS = require(H.R("flowDaySize.js")), FD = require(H.R("flowDayType.js"));
+FB.DL.PACE_MS = 0;   // 12/27: as flowdaytype.test.js
 const CFG = FS.CFG;
 
 let seed = 4242; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
@@ -204,9 +205,30 @@ const path = (open, a, steps = {}) => (m) => { let lvl = m <= 570 ? 0 : m >= 600
       delete global.__apexJobs; const afterRestart = (await call3({ tests: "T20", format: "json" })).json;
       H.ok(afterRestart.state === "idle" && afterRestart.result === null && !!kv["apex:harness:T20"], "after a restart an INCOMPLETE stored run is not restored: the test reads as not run, and RUN starts a new one");
       // a graded run IS kept across a restart, as before
+      // 12/27 (later): ...unless it was computed under an older rule for which days count. The two complete runs of 12/27 left out
+      // none of the half days; their stored copies have no revision. Not restored, so one press of RUN starts the new run; the
+      // stored copy itself stays for the agent and the open route until that run replaces it.
+      { const old = JSON.parse(JSON.stringify(good)); delete old.rev;
+        kv["apex:harness:T21"] = JSON.stringify({ state: "done", finishedAt: Date.now() - 1000, result: old, report: "the old report" });
+        delete global.__apexJobs; const o1 = (await call3({ tests: "T21", format: "json" })).json, o1t = (await call3({ tests: "T21" })).body;
+        const fnO = H.extractBlock(sv, "async function harnessSummary(test, modPath)", { includeHead: true }), hsO = new Function("require", "const _hsView = {}; " + fnO + "; return harnessSummary;")(req3);
+        const openO = await hsO("T21", "./flowDaySize");
+        H.ok(good.rev === FS.CFG.REV && FS.CFG.REV === 2 && FD.CFG.REV === 2 && o1.state === "idle" && o1.result === null && o1.oldRule === true && /T21 has not been run under the rules now in force \(the stored result left out none of the half days/.test(o1t) && !!kv["apex:harness:T21"],
+          "a stored result from before the half-day rule of 12/27 is not offered as done (the stored copy is left where it is)", JSON.stringify([o1.state, o1.oldRule, o1t.slice(0, 120)]));
+        H.ok(openO.grade === "PASS" && /computed before the half-day rule of 12\/27 .* a re-run is pending/.test(openO.rule_note) && !("rule_note" in FS.summary(good)), "the open route still shows that stored result, and says it predates the rule; a current result carries no such note", JSON.stringify(openO.rule_note));
+        ops.length = 0; logs3.length = 0;
+        const st = (await call3({ tests: "T21", start: "1", format: "json" })).json, dn = await wait3("T21");
+        H.ok(st.state === "running" && dn.state === "done" && dn.oldRule === false && dn.result.grade === "INCOMPLETE", "one RUN starts the new run (here it comes out INCOMPLETE: 300 days)");
+        // an INCOMPLETE run never replaces a stored graded result: the agent reads its day-size table from the stored copy
+        H.ok(dn.keptStored === true && JSON.parse(kv["apex:harness:T21"]).report === "the old report" && !ops.some(o => /^set apex:harness:T21/.test(o)) && logs3.some(l => /T21: this run is INCOMPLETE, so the stored graded result is kept \(not replaced\)/.test(l)),
+          "an INCOMPLETE run does not overwrite the stored graded result, and the log says so", JSON.stringify(ops));
+        // with only an incomplete copy stored (or none), the new run is stored as before
+        kv["apex:harness:T21"] = JSON.stringify({ state: "done", finishedAt: 1, result: { grade: "INCOMPLETE", note: "x" }, report: "an incomplete report" }); ops.length = 0; delete global.__apexJobs;
+        await call3({ tests: "T21", start: "1", format: "json" }); const dn2 = await wait3("T21");
+        H.ok(dn2.keptStored === false && ops.some(o => /^set apex:harness:T21/.test(o)) && JSON.parse(kv["apex:harness:T21"]).report !== "an incomplete report", "where the stored copy is itself incomplete, the new run replaces it"); }
       kv["apex:harness:T21"] = JSON.stringify({ state: "done", finishedAt: Date.now() - 1000, result: JSON.parse(JSON.stringify(good)), report: "the stored report" });
       delete global.__apexJobs; const kept = (await call3({ tests: "T21", format: "json" })).json;
-      H.ok(kept.state === "done" && kept.restored === true && kept.result.grade === "PASS" && kept.report === "the stored report", "a graded run is still restored after a restart");
+      H.ok(kept.state === "done" && kept.restored === true && kept.oldRule === false && kept.result.grade === "PASS" && kept.report === "the stored report", "a graded run under the rules in force is still restored after a restart");
       // clearing it: gone from this process and from the store; the open route forgets its copy; nothing else is touched
       const fn = H.extractBlock(sv, "async function harnessSummary(test, modPath)", { includeHead: true });
       const hs = new Function("require", "const _hsView = {}; " + fn + "; return harnessSummary;")(req3);

@@ -50,9 +50,9 @@ const today = DAYCTX.etDateStr(Date.now());
     const { telemetryCSV, TELEMETRY_HEADER, recordTelemetry } = require(H.R("telemetry.js"));
     H.ok(telemetryCSV(["11:14:24,QQQ", "09:30:12,SPY", "10:00:00,QQQ"]).split("\n").slice(1).map(l => l.slice(0, 5)).join(" ") === "09:30 10:00 11:14", "telemetry attachment is time-sorted");
     const tst = { _telemetryLast: {} };
-    recordTelemetry(tst, { tkr: "QQQ", px: 730, rROD: -1.7, hedgeFlow: "with-move", rebalDir: "sell", pinStrike: 730, distPin: -0.07, toME: 11, fromMS: 11, tom: "N", cwRaw: 740, pwRaw: 730 });
+    recordTelemetry(tst, { tkr: "QQQ", px: 730, rROD: -1.7, hedgeFlow: "with-move", rebalDir: "sell", pinStrike: 730, distPin: -0.07, toME: 11, fromMS: 11, tom: "N", cwRaw: 740, pwRaw: 730, cwUp: 735, pwDn: 725 });
     const row = (tst._telemetryBuffer || [])[0] || "";
-    H.ok(row.split(",").length === TELEMETRY_HEADER.split(",").length && /,with-move,sell,730,-0.07,11,11,N,740,730$/.test(row), "telemetry: 10 new flow columns, row width = header width", `${row.split(",").length}/${TELEMETRY_HEADER.split(",").length}`);
+    H.ok(row.split(",").length === TELEMETRY_HEADER.split(",").length && /,with-move,sell,730,-0.07,11,11,N,740,730,735,725$/.test(row) && /,cwRaw,pwRaw,cwUp,pwDn$/.test(TELEMETRY_HEADER), "telemetry: 10 new flow columns and (12/27) the two near-side walls, row width = header width", `${row.split(",").length}/${TELEMETRY_HEADER.split(",").length}`);
 
     // ---- 14. wall hysteresis ----
     const GEX = require(H.R("gex.js"));

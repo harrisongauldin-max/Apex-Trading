@@ -11,11 +11,27 @@ function getETTime() {
   return new Date(new Date().toLocaleString('en-US', {timeZone:'America/New_York'}));
 }
 function isMarketHours() {
-  const et = getETTime();
-  const day = et.getDay();
-  if (day === 0 || day === 6) return false;
-  const h = et.getHours() + et.getMinutes()/60;
-  return h >= 9.5 && h < 16;
+  // 12/27: by the exchange calendar (tradingTime.js): closed on a holiday, and from 1:00 pm on an early close. It was weekday + clock.
+  return require('./tradingTime').isOpenNow();
+}
+// 12/27: 9:30:00.000 ET of the current ET day, as a UTC instant. getIntradayBars built this from getETTime(), which has no
+// milliseconds, so the start it sent was 9:30:00 PLUS the current fraction of a second, and Alpaca left out the bar stamped
+// exactly 9:30:00: "today's bars" began at 9:31. The gap line's open was the 9:31 open (12/23: SPY 727.04 where the first
+// print was 728.29; QQQ 666.53 against the momentum sleeve's 668.00), and the session VWAP, the opening range and the move
+// from the open were all computed without the first and heaviest minute. The offset is rounded to the whole minute here.
+function sessionOpenMs(nowMs = Date.now()) {
+  const et  = new Date(new Date(nowMs).toLocaleString('en-US', { timeZone: 'America/New_York' }));
+  const off = Math.round((et.getTime() - nowMs) / 60000) * 60000;   // ET wall clock minus UTC, a whole number of minutes
+  const o   = new Date(et); o.setHours(9, 30, 0, 0);
+  return o.getTime() - off;
+}
+// 12/27: the SPY price a scan works from when the quote fails: the last 1-minute close, else the last live price, else null.
+// Never a made-up number.
+function spyPriceOr(quote, intraday, last) {
+  if (quote > 0) return quote;
+  const b = Array.isArray(intraday) && intraday.length ? intraday[intraday.length - 1] : null;
+  if (b && b.c > 0) return b.c;
+  return last > 0 ? last : null;
 }
 // 6/30 (Harrison): true while a dry-run test is active. Lazy require avoids a load-order/circular
 // dependency — resolved at call time, when state is initialized. Lets the after-hours bars guards
@@ -312,16 +328,7 @@ async function getIntradayBars(ticker, minutes = 390) {
   // EXCEPTION: allow it during a deliberate dry-run test.
   if (!isMarketHours() && !_dryRunActive()) return [];   // 6/30: cache already served above; nothing to fetch after hours
   try {
-    // Calculate market open in ET (Railway runs UTC - must use ET explicitly)
-    const nowET       = getETTime();
-    const marketOpen  = new Date(nowET);
-    marketOpen.setHours(9, 30, 0, 0);
-
-    // Convert ET market open back to UTC ISO for Alpaca API
-    // getETTime returns a Date object representing ET - get its UTC equivalent
-    const etOffsetMs  = nowET.getTime() - new Date().getTime(); // ET offset from UTC
-    const openUTC     = new Date(marketOpen.getTime() - etOffsetMs);
-    const startISO    = openUTC.toISOString();
+    const startISO    = new Date(sessionOpenMs()).toISOString();
     const endISO      = new Date().toISOString();
 
     const feeds = ["sip", "iex"];
@@ -364,6 +371,7 @@ let _vixCache = { value: 15, ts: 0 };
 module.exports = {
   alpacaGet, alpacaPost, alpacaDelete,
   getStockQuote, getStockBars, getIntradayBars, getDayBars, barsEndToday, closeBefore, withToday,
+  sessionOpenMs, spyPriceOr, isMarketHours,
   getCircuitState, setBrokerLogger,
   alpacaHeaders, withTimeout,
   ALPACA_CONN_DROP,   // 7/1 fix: export so non-broker callers (market.js getNewsForTicker, etc.) can

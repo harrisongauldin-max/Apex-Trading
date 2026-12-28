@@ -38,12 +38,12 @@ T.setIO({
   post: async (p, b) => {
     posts.push(b);
     if (+b.qty <= 0) return { status: 422, body: { message: "qty must be > 0" } };
-    if (heldQty[b.symbol] > 0 && !/-E$/.test(b.client_order_id)) { heldQty[b.symbol]--; return { status: 403, body: { message: `insufficient qty available for order (requested: ${b.qty}, available: 0)` } }; }
+    if (heldQty[b.symbol] > 0 && !/-E\d*$/.test(b.client_order_id)) { heldQty[b.symbol]--; return { status: 403, body: { message: `insufficient qty available for order (requested: ${b.qty}, available: 0)` } }; }
     if (b.order_class === "oto" && rejectOto) return { status: 422, body: { message: "order_class oto is not supported for this order type" } };
-    if (b.type === "stop" && rejectEntry[b.symbol] && /-E$/.test(b.client_order_id)) return { status: 422, body: { message: rejectEntry[b.symbol] } };
+    if (b.type === "stop" && rejectEntry[b.symbol] && /-E\d*$/.test(b.client_order_id)) return { status: 422, body: { message: rejectEntry[b.symbol] } };
     if (orders.some(o => o.client_order_id === b.client_order_id)) return { status: 422, body: { message: "client_order_id must be unique" } };
     // Alpaca's rule for exits: a sell stop must sit below the market, a buy stop above it
-    if (b.type === "stop" && !/-E$/.test(b.client_order_id) && price[b.symbol] && (b.side === "sell" ? +b.stop_price >= price[b.symbol] : +b.stop_price <= price[b.symbol]))
+    if (b.type === "stop" && !/-E\d*$/.test(b.client_order_id) && price[b.symbol] && (b.side === "sell" ? +b.stop_price >= price[b.symbol] : +b.stop_price <= price[b.symbol]))
       return { status: 422, body: { message: `stop price must be ${b.side === "sell" ? "less" : "greater"} than current price` } };
     const o = { id: "o" + nextId++, symbol: b.symbol, side: b.side, qty: b.qty, type: b.type, stop_price: b.stop_price, client_order_id: b.client_order_id, status: "new", filled_qty: "0", filled_avg_price: null };
     if (b.type === "market") { o.status = "filled"; o.filled_qty = b.qty; o.filled_avg_price = String(price[b.symbol]); }
@@ -101,6 +101,60 @@ const mk = (sym, side, entry, sd, qty, extra) => ({ rank: 1, sym, side, entry, s
   H.ok(cOK.status === "working" && orders.some(o => o.client_order_id.endsWith("NOK-E") && o.type === "stop"), "an on-time entry still rests its stop as before");
   const csv = T.eodCSV ? T.eodCSV(sN) : SIP.eodCSV(sN);
   H.ok(/NCH.*,skipped,/.test(csv), "end-of-day CSV marks it late = 'skipped' (chased entries stay 'Y')");
+  // 12/27: the broker refuses the stop while the last trade is still SHORT of the level (six entries on 12/23-12/24: BNTX, PAYS,
+  // GLUE, CWEN, URBN, TENB; five then triggered on paper, +1.19R together). That is not a late entry: it is tried again.
+  H.ok(SIP.CFG.RETRY_MS === 5 * 60000 && SIP.CFG.RETRY_EVERY_MS === 15000, "an entry refused with the price short of the level is tried again for 5 minutes, at most every 15 s");
+  const sR = T.freshDay(D); sR.scanned = true; sR.sessionKnown = true;
+  sR.cands = [mk("SHL", "long", 84.00, 1.6, 7), mk("SHS", "short", 67.88, 1.52, 8), mk("THR", "long", 12.68, 0.4, 31), mk("EXP", "long", 50.00, 1.0, 10), mk("GON", "long", 20.00, 0.5, 10)];
+  price.SHL = 83.60; price.SHS = 68.33; price.THR = 12.77; price.EXP = 49.90; price.GON = 19.95;
+  for (const k of ["SHL", "THR", "EXP", "GON"]) rejectEntry[k] = "stop price must be greater than current price"; rejectEntry.SHS = "stop price must be less than current price";
+  let nP = posts.length; LOG.length = 0;
+  await T.placeEntries(sR, log);
+  const [cSL, cSS, cTH, cEX, cGO] = sR.cands;
+  H.ok(cSL.entryRetry && cSL.entryRetry.n === 0 && !cSL.lateSkipped && !cSL.entryOrderId && /^at the level \(last \$83\.60, 0\.3R short of it\) and the broker refused the stop — trying again until \d+:\d\d ET$/.test(cSL.status)
+       && cSS.entryRetry && !cSS.lateSkipped && /last \$68\.33, 0\.3R short of it/.test(cSS.status) && LOG.some(l => /SHL LONG .*buy-stop \$84\.00 .*-> at the level/.test(l)),
+       "refused, last trade 0.3R SHORT of the level (a long and a short): not marked late, not skipped; the status says it is being tried again", cSL.status + " | " + cSS.status);
+  H.ok(cTH.lateSkipped && !cTH.entryRetry && /already through the level \(last \$12\.77, 0\.2R past\) — not chased/.test(cTH.status), "refused with the last trade THROUGH the level: skipped as late, as before (no-chase stands)", cTH.status);
+  H.ok(posts.slice(nP).filter(b => ["SHL", "SHS", "THR", "EXP", "GON"].includes(b.symbol)).length === 5 && !posts.slice(nP).some(b => b.type === "market"), "one order each on the first pass, and no market order");
+  // a pass inside the 15 s: nothing is sent
+  delete rejectEntry.SHL; price.GON = 20.10; nP = posts.length;
+  await T.retryEntries(sR, log);
+  H.ok(posts.length === nP && cSL.entryRetry.n === 0 && cSL.entryRetry.next > Date.now() + 14000 && cSL.entryRetry.next <= Date.now() + 15000, "a pass 5 s later sends nothing: the next try is 15 s after the last");
+  // 15 s on: the broker takes SHL's stop; SHS is still refused and still short; GON's price has now gone through
+  const due = () => { for (const c of sR.cands) if (c.entryRetry) c.entryRetry.next = 0; };
+  due(); LOG.length = 0;
+  await T.retryEntries(sR, log);
+  const oSL = orders.find(o => o.client_order_id === `sip-${D.replace(/-/g, "")}-SHL-E1`);
+  H.ok(cSL.status === "working" && cSL.entryOrderId === oSL.id && oSL.type === "stop" && +oSL.stop_price === 84 && cSL.entryRetry === null && cSL.oto && cSL.stopOrderId && !cSL.late
+       && LOG.some(l => /SHL LONG buy-stop \$84\.00 qty 7 -> working \(accepted on try 2; the first was refused with the price short of the level\)/.test(l)),
+       "second try: the same resting stop at the same level is accepted, with its protective stop leg, under a new order id", JSON.stringify(oSL && [oSL.client_order_id, oSL.stop_price]));
+  H.ok(cSS.entryRetry && cSS.entryRetry.n === 1 && !cSS.entryOrderId && /trying again/.test(cSS.status) && cGO.lateSkipped && cGO.entryRetry === null && /already through the level \(last \$20\.10, 0\.2R past\) — not chased/.test(cGO.status) && LOG.some(l => /GON LONG .*not chased/.test(l))
+       && !posts.slice(nP).some(b => b.type === "market"),
+       "still refused and still short: tried again next pass; the price gets through the level first: skipped as late, and nothing is sent at market");
+  // a candidate that already has its order is left alone; so is one with no retry pending
+  due(); nP = posts.length; await T.retryEntries(sR, log);
+  H.ok(!posts.slice(nP).some(b => ["SHL", "THR", "GON"].includes(b.symbol)) && posts.slice(nP).filter(b => b.symbol === "SHS").length === 1 && cSS.entryRetry.n === 2 && cSL.entryTry === 2, "a pass retries only what is still waiting");
+  // the buying-power cap holds on a retry: the room this entry would have used has gone to others
+  { const keepMax = sR.maxGross, keepGross = sR.grossWorking; sR.maxGross = 1000; sR.grossWorking = 900; due(); const n2 = posts.length, keepRetry = { ...cSS.entryRetry };
+    await T.retryEntries(sR, log);
+    H.ok(posts.slice(n2).filter(b => b.symbol === "SHS").length === 0 && cSS.entryRetry === null && cSS.status === "buying-power cap (simulated only)" && posts.slice(n2).filter(b => b.symbol === "EXP").length === 0 && cEX.entryRetry === null && cEX.status === "buying-power cap (simulated only)",
+      "a retry that would pass the buying-power cap is not sent (as in the first pass)", cSS.status);
+    sR.maxGross = keepMax; sR.grossWorking = keepGross; cSS.entryRetry = keepRetry; cSS.status = "at the level — trying again"; if (!cEX.entryRetry) { cEX.entryRetry = { until: Date.now() + 60000, n: 1, next: 0 }; } }
+  // the five minutes run out with the price never through and the broker never willing
+  cEX.entryRetry.until = Date.now() - 1; cSS.entryRetry.until = Date.now() - 1; nP = posts.length; LOG.length = 0;
+  await T.retryEntries(sR, log);
+  H.ok(cEX.refusedAtLevel && cEX.entryRetry === null && !cEX.lateSkipped && /the broker refused the stop for 5 minutes while the price was short of the level — not entered \(simulated only\)/.test(cEX.status) && posts.length === nP && LOG.some(l => /EXP LONG buy-stop \$50\.00 -> the broker refused/.test(l)),
+       "after 5 minutes it stops trying and says why; nothing more is sent", cEX.status);
+  H.ok(/SHL[^\n]*,try 2,[^,\n]*\n/.test(T.eodCSV ? T.eodCSV(sR) : SIP.eodCSV(sR)) && /EXP[^\n]*,refused,/.test(T.eodCSV ? T.eodCSV(sR) : SIP.eodCSV(sR)) && /THR[^\n]*,skipped,/.test(T.eodCSV ? T.eodCSV(sR) : SIP.eodCSV(sR)), "end-of-day CSV, late column: 'try 2' for the entry that got its order on the second try, 'refused' for the one that never did, 'skipped' for the one truly through");
+  // the same with chasing switched on: short of the level is still a retry, never a market order
+  { const sC = T.freshDay(D); sC.scanned = true; sC.sessionKnown = true; SIP.CFG.CHASE_LATE = true; sC.cands = [mk("CHS", "long", 30.00, 0.5, 10)]; price.CHS = 29.90; rejectEntry.CHS = "stop price must be greater than current price"; const n1 = posts.length;
+    await T.placeEntries(sC, log);
+    H.ok(sC.cands[0].entryRetry && !sC.cands[0].late && !posts.slice(n1).some(b => b.type === "market"), "with chasing on, an entry short of the level is retried too, not bought at market"); }
+  // RETRY_MS 0 restores the behaviour of 11/11 exactly
+  { const sO = T.freshDay(D); sO.scanned = true; sO.sessionKnown = true; SIP.CFG.CHASE_LATE = false; const keep = SIP.CFG.RETRY_MS; SIP.CFG.RETRY_MS = 0; sO.cands = [mk("OFF", "long", 30.00, 0.5, 10)]; price.OFF = 29.90; rejectEntry.OFF = "stop price must be greater than current price";
+    await T.placeEntries(sO, log); SIP.CFG.RETRY_MS = keep;
+    H.ok(sO.cands[0].lateSkipped && !sO.cands[0].entryRetry && /not chased/.test(sO.cands[0].status), "RETRY_MS = 0: as on 11/11 (every refusal is a late skip)"); }
+  for (const k of ["SHS", "THR", "EXP", "GON", "CHS", "OFF"]) delete rejectEntry[k];
   SIP.CFG.CHASE_LATE = true;
 
   // AAA fills at 30.62 — stop already resting, nothing new posted

@@ -72,10 +72,14 @@ const bigMorning = (sm) => 720 * (1 + (sm <= 570 ? 0 : sm < 600 ? 0.005 * (sm - 
       A._reset(); reads.length = 0; global.__apexJobs = { T20: { state: "done", result: res20 }, T21: { state: "done", result: res21 } };
       const b = await A.dayTestsLoad();
       H.ok(b.kind && b.size && reads.length === 0, "a run finished in this process is used directly");
-      // one run in this process, the other from the store; an incomplete run in this process shows nothing
+      // 12/27 (later): an incomplete run in this process is passed over for the stored result (the harness keeps a stored graded
+      // result when a re-run comes out incomplete); with an incomplete result in the store as well, there is no table
       A._reset(); global.__apexJobs = { T21: { state: "done", result: FS.t21({ SPY: sizeRows(() => 0.67), QQQ: null }, { asOf: LAST }) } };
       const c = await A.dayTestsLoad();
-      H.ok(c.kind && c.size === null && reads.join() === "apex:harness:T20", "an incomplete run in this process shows no table; the other test is still read from the store", reads.join());
+      H.ok(c.kind && c.size && c.size.checks[600] && reads.join() === "apex:harness:T20,apex:harness:T21", "an incomplete run in this process does not hide the stored graded table: both tests are read from the store", reads.join());
+      { A._reset(); const keepSz = kv["apex:harness:T21"]; kv["apex:harness:T21"] = { result: FS.t21({ SPY: sizeRows(() => 0.67), QQQ: null }, { asOf: LAST }) };
+        const c2 = await A.dayTestsLoad(); kv["apex:harness:T21"] = keepSz;
+        H.ok(c2.kind && c2.size === null, "an incomplete result in the store too: no table"); }
       // the store is down: nothing shown, nothing thrown
       A._reset(); delete global.__apexJobs; kv.down = true; reads.length = 0; const d = await A.dayTestsLoad();
       H.ok(d.kind === null && d.size === null && A.kindView() === undefined, "the store cannot be read: nothing is shown and nothing is thrown");

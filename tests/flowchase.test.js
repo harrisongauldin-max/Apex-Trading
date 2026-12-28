@@ -4,6 +4,7 @@
 "use strict";
 const H = require("./helpers"); H.quiet();
 const FB = require(H.R("flowBacktest.js")), STD = require(H.R("flowStd.js")), FC = require(H.R("flowChase.js"));
+FB.DL.PACE_MS = 0;   // 12/27: the live pace is one request every 0.4 s; the tests that page through hundreds of pages run without it
 const CFG = FC.CFG;
 
 let seed = 1919; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
@@ -99,13 +100,18 @@ const path = (open, a, steps = {}) => (m) => { let lvl = m <= 570 ? 0 : m >= 600
 
     // ───────── the background job behind ?tests=T19 ─────────
     const JD = weekdays("2025-09-01", 300), jb = []; for (const d of JD) for (const b of dayBars(d, path(100, gauss() * 0.006, { 690: gauss() * 0.008, 780: gauss() * 0.008 }))) jb.push(b);
-    let hour = 17; const asked = { m15: [], daily: [], adj: new Set() };
+    let hour = 17; const asked = { m15: [], daily: [], adj: new Set(), paged: 0, pages: {}, at: [], inFlight: 0, maxInFlight: 0, slow: 0 };
     const resp = (status, body) => ({ ok: status === 200, status, json: async () => body, text: async () => body });
     const jspy = {}, jbil = {}; { let a = 200, b = 90; for (const d of weekdays("2025-01-01", 520)) { a *= 1.0003; b *= 1.00008; jspy[d] = a; jbil[d] = b; } }
     const nodeFetch = async (url) => {
       url = String(url);
       const m = url.match(/\/stocks\/([A-Z]+)\/bars\?/); if (!m) return resp(404, "");
-      if (/timeframe=15Min/.test(url)) { asked.m15.push(m[1]); asked.adj.add((url.match(/adjustment=(\w+)/) || [])[1]); return resp(200, { bars: m[1] === "LLY" ? jb.slice(0, 2000) : jb, next_page_token: null }); }
+      if (/timeframe=15Min/.test(url)) {
+        asked.at.push(Date.now()); asked.inFlight++; asked.maxInFlight = Math.max(asked.maxInFlight, asked.inFlight);
+        await new Promise(z => asked.slow ? setTimeout(z, asked.slow) : setImmediate(z)); asked.inFlight--;
+        if (asked.paged) { const pg = +((url.match(/page_token=(\d+)/) || [])[1] || 0), per = asked.paged; asked.pages[m[1]] = (asked.pages[m[1]] || 0) + 1; if (!pg) asked.m15.push(m[1]);   // 12/27: a history that comes in pages
+          return resp(200, { bars: jb.slice(pg * per, pg * per + per), next_page_token: (pg + 1) * per < jb.length ? String(pg + 1) : null }); }
+        asked.m15.push(m[1]); asked.adj.add((url.match(/adjustment=(\w+)/) || [])[1]); return resp(200, { bars: m[1] === "LLY" ? jb.slice(0, 2000) : jb, next_page_token: null }); }
       asked.daily.push(m[1]); const ser = m[1] === "SPY" ? jspy : m[1] === "BIL" ? jbil : null;
       return ser ? resp(200, { bars: Object.keys(ser).map(d => ({ t: d + "T05:00:00Z", o: ser[d], c: ser[d] })), next_page_token: null }) : resp(404, "");
     };
@@ -123,9 +129,34 @@ const path = (open, a, steps = {}) => (m) => { let lvl = m <= 570 ? 0 : m >= 600
     H.ok(busy.status === 409 && asked.m15.length === 0, "a start during market hours is refused");
     hour = 17; const st = await call({ tests: "T19", start: "1", format: "json" }), fin = await waitDone();
     H.ok(st.json.state === "running" && fin.state === "done" && asked.m15.join() === FC.ALL().join() && [...asked.adj].join() === "split" && asked.daily.sort().join() === "BIL,SPY" && fin.progress.length === 18 && /^AAPL: 7800 bars, \d+ days to /.test(fin.progress[0]) && /^LLY: not enough history \(2000 bars\)/.test(fin.progress[11]),
-      "the job: 18 symbols of split-adjusted 15-minute bars, one after another, then the benchmark; a symbol with too little history is named", JSON.stringify(fin.progress.slice(0, 2)));
+      "the job: 18 symbols of split-adjusted 15-minute bars, then the benchmark, one progress line a symbol in the test's own order; a symbol with too little history is named", JSON.stringify(fin.progress.slice(0, 2)));
     H.ok(fin.result && fin.result.grade === "INCOMPLETE" && /no data for LLY/.test(fin.result.note) && /APEX FLOW HARNESS v1\.9 — T19/.test(fin.report) && /not run — no data for LLY/.test(fin.report) && logs.some(l => /\[FLOW-HARNESS\] T19 ran in \d+s — INCOMPLETE — no data for LLY/.test(l)),
       "a missing stock makes the run INCOMPLETE and the log line says why", JSON.stringify(logs.slice(-1)));
+    // ───────── 12/27: the whole history, three symbols at a time ─────────
+    // T19's first live run kept the 150-page cap that cut T20: a page holds about 13 sessions of a busy symbol, so 150 pages
+    // ended in 2023. Each symbol is now read to its end, three at a time, all on one pace, and a page is a heartbeat.
+    asked.paged = 26; asked.pages = {}; asked.m15.length = 0; asked.maxInFlight = 0;
+    await call({ tests: "T19", start: "1", format: "json" }); const finP = await waitDone();
+    H.ok(FC.ALL().every(k => asked.pages[k] === 300) && finP.progress.length === 18 && FC.ALL().every((k, i) => new RegExp(`^${k}: 7800 bars, 300 days to `).test(finP.progress[i])) && !Object.keys(global.__apexJobs.T19.sources).some(k => / note$/.test(k))
+      && !/no data for/.test(String(finP.result.note || "")) && !/not enough history/.test(finP.progress.join(" ")),
+      "a history of 300 pages a symbol is read to its end for all eighteen (the old limit was 150 pages), with no note and no symbol missing", JSON.stringify([asked.pages.AAPL, finP.result.grade, finP.result.note || null]));
+    H.ok(asked.maxInFlight === 3 && asked.m15.slice(0, 3).join() === FC.ALL().slice(0, 3).join(), "three downloads run at once, never more, taking the symbols in order", String(asked.maxInFlight));
+    asked.paged = 0;
+    // the pace: one request every PACE_MS across all three workers
+    FB.DL.PACE_MS = 25; asked.at.length = 0; asked.slow = 1; const t0 = Date.now();
+    await call({ tests: "T19", start: "1", format: "json" }); await waitDone(); FB.DL.PACE_MS = 0; asked.slow = 0;
+    { const gaps = asked.at.slice(1).map((t, i) => t - asked.at[i]), minGap = Math.min(...gaps);
+      H.ok(asked.at.length === 18 && minGap >= 24 && asked.at[17] - asked.at[0] >= 17 * 25 - 2, "with a pace of 25 ms no two of the eighteen requests are closer than that, whatever the three workers want and however long a symbol takes to reduce (live: 0.4 s, 150 a minute)", JSON.stringify([minGap, asked.at[17] - asked.at[0], Date.now() - t0, asked.at.length, gaps.join(" ")])); }
+    // "stuck" is 45 minutes without a page, not 45 minutes since the start
+    { const J = global.__apexJobs.T19, keep = { ...J };
+      Object.assign(J, { state: "running", startedAt: Date.now() - 70 * 60000, beatAt: Date.now() - 60000 }); const n0 = asked.at.length;
+      const a = (await call({ tests: "T19", start: "1", format: "json" })).json;
+      const sameRun = a.state === "running" && a.startedAt === J.startedAt && asked.at.length === n0;
+      J.beatAt = Date.now() - 46 * 60000; const was = J.startedAt;
+      const b = (await call({ tests: "T19", start: "1", format: "json" })).json; const finS = await waitDone();
+      H.ok(sameRun && b.state === "running" && b.startedAt !== was && finS.state === "done", "a run 70 minutes old whose last page came a minute ago is left to work; one silent for 46 minutes is replaced by a new run", JSON.stringify([sameRun, b.startedAt !== was]));
+      void keep; }
+    H.ok(/it takes 20-60 minutes/.test((delete global.__apexJobs.T19, (await call({ tests: "T19" })).body)), "the idle text gives T19's new length");
     // the other long tests are still reachable through the same route
     H.ok(/T18 has not been run/.test((await call({ tests: "T18" })).body) && /T17 has not been run/.test((await call({ tests: "T17" })).body), "T17 and T18 are untouched by the new test");
     // the dashboard: the button, the verdict card, and every element they write to exists

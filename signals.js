@@ -597,12 +597,9 @@ function isDST(date) {
 }
 
 function isMarketHours() {
-  const et   = getETTime();
-  const h    = et.getHours(), m = et.getMinutes();
-  const day  = et.getDay();
-  if (day === 0 || day === 6) return false;
-  const mins = h * 60 + m;
-  return mins >= 570 && mins <= 960; // 9:30 AM - 4:00 PM ET
+  // 12/27: by the exchange calendar (tradingTime.js): closed on a holiday, and from 1:00 pm on an early close. It was weekday +
+  // clock, and it ran through the minute of 4:00 pm, when every quote is already going stale (the false alarms at 16:00:01-03).
+  return require('./tradingTime').isOpenNow();
 }
 
 function isEntryWindow(optionType = null, isIndex = false) {

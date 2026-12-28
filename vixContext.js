@@ -128,4 +128,15 @@ function fields(lastReading) {
   };
 }
 
-module.exports = { FILES, parseCboeCsv, looksLikeSplit, splitFactor, anchored, buildRef, setRef, getRef, fields };
+// 12/27: VIXY's prior close and its date, from a snapshot. In the first minutes of a session the snapshot's dailyBar is still
+// the session that just ended and prevDailyBar the one before it, so the estimate was anchored two sessions back: 12/24
+// 9:30:03 read 16.67 off 12/22's close where 12/23's gave 15.38 (the same on 12/22 and 12/23, for up to six minutes). When
+// the newest daily bar is dated before today, IT is the prior close.
+function prevFromSnap(snap, todayET) {
+  const d10 = (b) => (b && b.t ? String(b.t).slice(0, 10) : null);
+  const db = (snap && snap.dailyBar) || {}, pb = (snap && snap.prevDailyBar) || {};
+  if (db.c > 0 && d10(db) && todayET && d10(db) < todayET) return { prev: db.c, date: d10(db), from: "dailyBar" };
+  return { prev: pb.c > 0 ? pb.c : null, date: d10(pb), from: "prevDailyBar" };
+}
+
+module.exports = { FILES, parseCboeCsv, looksLikeSplit, splitFactor, anchored, buildRef, setRef, getRef, fields, prevFromSnap };

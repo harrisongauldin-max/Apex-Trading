@@ -1031,4 +1031,5 @@ function textReport(res, sources = {}) {
 module.exports = { PASS, groupDays, pxAt, summ, sharpe, t1, t2, t2Day, t2opt, t3, t5, t6, t7, adxOf, t8, seriesStats, t8Report, fadeDay, concentration, run, textReport, etParts,
   t9, t10, t11, runB2, b2Report, B2_ETFS, gammaState, t12, t13, t2Rescore, levelsOf, staleOf, byYear, halves, grade,
   t17Rows, t17, t17Report, T17_TICKERS, T13F_FROM,
-  MIN_HALF_DAYS, MIN_CELL_DAYS, MAX_STALE_DAYS, COST_BP, SPLIT, B2_FROM, TRIALS_TO_DATE };
+  MIN_HALF_DAYS, MIN_CELL_DAYS, MAX_STALE_DAYS, COST_BP, SPLIT, B2_FROM, TRIALS_TO_DATE,
+  DL: { PACE_MS: 400, CAP: 900, BUDGET_MIN: 12 } };   // 12/27: the 15-minute download's limits (server.js fetch15): one request every 0.4 s across the whole job

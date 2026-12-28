@@ -62,6 +62,13 @@ const CFG = {
   COST_CLOSE_ATR: Number.isFinite(C.SIP_COST_CLOSE_ATR) ? C.SIP_COST_CLOSE_ATR : 0.02,
   MAX_LATE_R:     2,                            // already-through entries: market only if within 2R of the level
   CHASE_LATE:     C.SIP_CHASE_LATE === true,    // 11/11: false = an already-through entry is skipped live (still simulated)
+  // 12/27: the broker refuses a resting stop when ITS reference price is at or past the level, and that was read as "already
+  // through". On 12/23-12/24 it was so read for six entries whose last trade was still SHORT of the level (BNTX, PAYS, GLUE,
+  // CWEN, URBN, TENB: 0.0 to 0.3R short); five of them then triggered on paper for +1.19R together. No-chase is for an entry
+  // the price has passed. An entry the price has not reached is tried again every pass for RETRY_MS, and skipped as late only
+  // if the last trade does get through the level first.
+  RETRY_MS:       5 * 60000,
+  RETRY_EVERY_MS: 15000,                        // at most one more try every 15 s (20 in the 5 minutes), not one every 5-second pass
   // 11/05 (Harrison): the live stop unit. "noise" = each stock's own NOISE BAND N, set at 9:35 from the first 5-minute candle
   // (high - low), floored at 0.1 ATR (never tighter than the paper) and capped at 1 ATR (a huge gap candle can't shrink the
   // position to nothing). 1R = N: the stop, the -0.5R lock arm (+1N) and the 1N trail all move with today's real swings,
@@ -588,6 +595,68 @@ async function waitTerminal(ids) {
   return ids;   // still open after the wait
 }
 
+// One entry: the resting stop at the level, and what to do when the broker will not take it. Sets the candidate's status.
+// tag: the suffix of the order's client id ("E" the first time, "E1", "E2".. on a later try). -> { ok, retry?, skip?, msg? }
+const _refused = (r) => !r.ok && /stop.?price/i.test(r.msg) && /current|market|greater|less|above|below/i.test(r.msg);
+async function sendEntry(c, s, log, tag) {
+  const side = c.side === "long" ? "buy" : "sell";
+  const leg = () => (CFG.USE_OTO && !_otoUnsupported ? { order_class: "oto", stop_loss: { stop_price: stopPxFor(c, -1).toFixed(2) } } : {});
+  const send = async (b) => {
+    let rr = await placeOrder({ ...b, ...leg() });
+    if (!rr.ok && CFG.USE_OTO && !_otoUnsupported && /order.?class|oto|stop_loss|bracket|leg/i.test(rr.msg)) {
+      _otoUnsupported = true;   // this account/endpoint won't take the combined form: plain entry, stop placed on the fill
+      log("warn", `[SIP] one-triggers-other entry rejected (${rr.msg}) — falling back to entry, then stop on the fill`);
+      rr = await placeOrder(b);
+    }
+    return rr;
+  };
+  let r = await send({ symbol: c.sym, qty: String(c.qty), side, type: "stop", stop_price: c.entry.toFixed(2), time_in_force: "day", client_order_id: cid(s.day, c.sym, tag) });
+  // 11/03: Alpaca says the price is already past the level ("stop price must be greater/less than current price") —
+  // the paper counts that as an entry, so go at market. (Day 1 lost LPX this way: the old check used the last trade.)
+  if (_refused(r)) {
+    const px = await lastTrade(c.sym);
+    const pastR = px ? sgnOf(c) * (px - c.entry) / c.stopDist : 0;
+    if (px && pastR < 0 && CFG.RETRY_MS > 0) {
+      // 12/27: refused, yet the last trade is short of the level: the price is AT the level, not through it. Not late; tried again.
+      if (!c.entryRetry) c.entryRetry = { until: Date.now() + CFG.RETRY_MS, n: 0 };
+      c.entryRetry.next = Date.now() + CFG.RETRY_EVERY_MS;
+      r = { ok: false, retry: true, msg: `at the level (last $${px.toFixed(2)}, ${Math.abs(pastR).toFixed(1)}R short of it) and the broker refused the stop — trying again until ${hhmm(etParts(c.entryRetry.until).min)} ET` };
+    } else if (!CFG.CHASE_LATE) {
+      c.lateSkipped = true;
+      r = { ok: false, skip: true, msg: `already through the level${px ? ` (last $${px.toFixed(2)}, ${pastR.toFixed(1)}R past)` : ""} — not chased (simulated only)` };
+    } else if (pastR > CFG.MAX_LATE_R) { r = { ok: false, msg: `already ${pastR.toFixed(1)}R past the level — not chased` }; }
+    else {
+      r = await send({ symbol: c.sym, qty: String(c.qty), side, type: "market", time_in_force: "day", client_order_id: cid(s.day, c.sym, tag + "M") });
+      if (r.ok) c.late = true;
+    }
+  }
+  if (r.ok) {
+    c.status = "working"; c.entryOrderId = r.order.id; c.entryClientId = r.order.client_order_id; c.entryRetry = null;
+    const lg = Array.isArray(r.order.legs) && r.order.legs[0];
+    if (lg && lg.id) { c.oto = true; c.stopOrderId = lg.id; c.stopPx = +lg.stop_price || stopPxFor(c, -1); c.floorR = -1; }
+  }
+  else { c.status = r.retry || r.skip ? r.msg : `rejected: ${String(r.msg).slice(0, 80)}`; if (!r.retry) c.entryRetry = null; }
+  return r;
+}
+// 12/27: entries the broker refused while the price was short of the level, tried again each pass until RETRY_MS has run.
+async function retryEntries(s, log) {
+  for (const c of s.cands || []) {
+    const q = c.entryRetry; if (!q || c.entryOrderId) continue;
+    if (Date.now() > q.until) {
+      c.entryRetry = null; c.refusedAtLevel = true;
+      c.status = `the broker refused the stop for ${Math.round(CFG.RETRY_MS / 60000)} minutes while the price was short of the level — not entered (simulated only)`;
+      log("warn", `[SIP] #${c.rank} ${c.sym} ${c.side.toUpperCase()} ${c.side === "long" ? "buy" : "sell"}-stop $${c.entry.toFixed(2)} -> ${c.status}`);
+      continue;
+    }
+    if (Date.now() < (q.next || 0)) continue;
+    // the buying-power cap of placeEntries holds here too: a later candidate may have taken the room while this one waited
+    if (s.maxGross != null && (s.grossWorking || 0) + c.qty * c.entry > s.maxGross) { c.entryRetry = null; c.status = "buying-power cap (simulated only)"; log("warn", `[SIP] #${c.rank} ${c.sym} ${c.side.toUpperCase()} -> ${c.status} (on a retry)`); continue; }
+    q.n++;
+    const r = await sendEntry(c, s, log, "E" + q.n);
+    if (r.ok) { c.entryTry = q.n + 1; s.grossWorking = +((s.grossWorking || 0) + c.qty * c.entry).toFixed(0); log("trade", `[SIP] #${c.rank} ${c.sym} ${c.side.toUpperCase()} ${c.late ? "MARKET (already through)" : `${c.side === "long" ? "buy" : "sell"}-stop $${c.entry.toFixed(2)}`} qty ${c.qty} -> working (accepted on try ${q.n + 1}; the first was refused with the price short of the level)`); }
+    else if (!r.retry) log("warn", `[SIP] #${c.rank} ${c.sym} ${c.side.toUpperCase()} ${c.side === "long" ? "buy" : "sell"}-stop $${c.entry.toFixed(2)} -> ${c.status}`);
+  }
+}
 async function placeEntries(s, log) {
   const acct = await account();
   const shortOK = acct ? acct.shorting_enabled !== false : true;   // account read failed: try, Alpaca rejects if not allowed
@@ -600,41 +669,12 @@ async function placeEntries(s, log) {
     if (c.side === "short" && (!shortOK || !c.shortable || !c.etb)) { c.status = "no-borrow (simulated only)"; continue; }
     const notional = c.qty * c.entry;
     if (gross + notional > maxGross) { c.status = "buying-power cap (simulated only)"; continue; }
-    const side = c.side === "long" ? "buy" : "sell";
-    const leg = () => (CFG.USE_OTO && !_otoUnsupported ? { order_class: "oto", stop_loss: { stop_price: stopPxFor(c, -1).toFixed(2) } } : {});
-    const send = async (b) => {
-      let rr = await placeOrder({ ...b, ...leg() });
-      if (!rr.ok && CFG.USE_OTO && !_otoUnsupported && /order.?class|oto|stop_loss|bracket|leg/i.test(rr.msg)) {
-        _otoUnsupported = true;   // this account/endpoint won't take the combined form: plain entry, stop placed on the fill
-        log("warn", `[SIP] one-triggers-other entry rejected (${rr.msg}) — falling back to entry, then stop on the fill`);
-        rr = await placeOrder(b);
-      }
-      return rr;
-    };
-    let r = await send({ symbol: c.sym, qty: String(c.qty), side, type: "stop", stop_price: c.entry.toFixed(2), time_in_force: "day", client_order_id: cid(s.day, c.sym, "E") });
-    // 11/03: Alpaca says the price is already past the level ("stop price must be greater/less than current price") —
-    // the paper counts that as an entry, so go at market. (Day 1 lost LPX this way: the old check used the last trade.)
-    if (!r.ok && /stop.?price/i.test(r.msg) && /current|market|greater|less|above|below/i.test(r.msg)) {
-      const px = await lastTrade(c.sym);
-      const pastR = px ? sgnOf(c) * (px - c.entry) / c.stopDist : 0;
-      if (!CFG.CHASE_LATE) {
-        c.lateSkipped = true;
-        r = { ok: false, skip: true, msg: `already through the level${px ? ` (last $${px.toFixed(2)}, ${pastR.toFixed(1)}R past)` : ""} — not chased (simulated only)` };
-      } else if (pastR > CFG.MAX_LATE_R) { r = { ok: false, msg: `already ${pastR.toFixed(1)}R past the level — not chased` }; }
-      else {
-        r = await send({ symbol: c.sym, qty: String(c.qty), side, type: "market", time_in_force: "day", client_order_id: cid(s.day, c.sym, "EM") });
-        if (r.ok) c.late = true;
-      }
-    }
-    if (r.ok) {
-      c.status = "working"; c.entryOrderId = r.order.id; c.entryClientId = r.order.client_order_id; gross += notional;
-      const lg = Array.isArray(r.order.legs) && r.order.legs[0];
-      if (lg && lg.id) { c.oto = true; c.stopOrderId = lg.id; c.stopPx = +lg.stop_price || stopPxFor(c, -1); c.floorR = -1; }
-    }
-    else { c.status = r.skip ? r.msg : `rejected: ${String(r.msg).slice(0, 80)}`; }
+    const r = await sendEntry(c, s, log, "E");
+    if (r.ok) gross += notional;
     log(r.ok ? "trade" : "warn", `[SIP] #${c.rank} ${c.sym} ${c.side.toUpperCase()} rvol ${c.rvol}x ${c.late ? "MARKET (already through)" : `${c.side === "long" ? "buy" : "sell"}-stop $${c.entry.toFixed(2)}`} qty ${c.qty} ($${(notional / 1000).toFixed(1)}k) stop dist $${c.stopDist.toFixed(2)} -> ${c.status}`);
   }
   s.grossWorking = +gross.toFixed(0);
+  s.maxGross = isFinite(maxGross) ? +maxGross.toFixed(0) : null;   // 12/27: kept for retryEntries (null = no cap known)
   // options buying power check after the entries are resting (open orders hold buying power)
   const a2 = await account();
   const obp = a2 ? +(a2.options_buying_power || a2.buying_power || 0) : null;
@@ -1017,6 +1057,10 @@ async function tick(deps) {
       _lastPxAt = Date.now();
       try { await refreshLast(s); } catch (_) { /* display only — never blocks trading */ }
     }
+    // 12/27: entries the broker refused with the price still short of the level are tried again (for RETRY_MS from the first refusal)
+    if (live && s.scanned && p.min < exitMin && s.cands.some(c => c.entryRetry && !c.entryOrderId)) {
+      try { await retryEntries(s, log); await saveNow(); } catch (e) { log("warn", `[SIP] entry retry failed: ${e.message}`); }
+    }
     // intraday order management
     if ((live || s.carry.length) && p.min >= 9 * 60 + 30 && p.min < s.sessionCloseMin + 5 && [...s.cands, ...s.carry].some(c => c.entryOrderId || c.stopOrderId || c.closeOrderId)) {
       try { await poll(s, log); markDirty(); } catch (e) { log("warn", `[SIP] order poll failed: ${e.message}`); }
@@ -1070,7 +1114,7 @@ function eodCSV(s) {
     const i = c.ideal || {};
     lines.push([s.day, s.mode, c.rank || "", c.sym, c.side, f(c.rvol), f(c.atr), f(c.entry), f(c.stopDist, 4), c.qty || 0, f(c.status),
                 f(c.fillPx), f(c.exitPx), f(c.exitReason), f(c.pnl), f(c.R, 3), i.entered == null ? "" : i.entered, f(i.entryPx), f(i.exitPx),
-                f(i.reason), f(i.R, 3), f(c.entrySlipR, 3), f(c.slipR, 3), f(c.peakR), f(c.floorR), c.late ? "Y" : c.lateSkipped ? "skipped" : "", f(c.stopRejectMsg)].join(","));
+                f(i.reason), f(i.R, 3), f(c.entrySlipR, 3), f(c.slipR, 3), f(c.peakR), f(c.floorR), c.late ? "Y" : c.lateSkipped ? "skipped" : c.refusedAtLevel ? "refused" : c.entryTry ? "try " + c.entryTry : "", f(c.stopRejectMsg)].join(","));
   }
   return lines.join("\n");
 }
@@ -1090,7 +1134,7 @@ ${s.variants ? `<div style="margin-top:8px;font-weight:bold;color:#9cf">Exit var
 }
 
 module.exports = { alsoRan, CFG, tick, cashAdjustment, openRiskUsd, flattenAll, isSipOrder, eodCSV, eodSection, replayToday, EXIT_VARIANTS, historyTable, multiBars,   // 11/10: multiBars shared with the straddle RV forecast
-                   _t: { etParts, etToUtcMs, dailyStats, sizePosition, selectCandidates, simulate, summarize, setIO, freshDay, poll, exitPass, placeEntries, recordExit, closeMarket, brokerQty, refreshLast, simulateExit, replayVariants, manageExits, noiseBand, splitOpening, recordHistory, liveRuleKey,
+                   _t: { etParts, etToUtcMs, dailyStats, sizePosition, selectCandidates, simulate, summarize, setIO, freshDay, poll, exitPass, placeEntries, sendEntry, retryEntries, recordExit, closeMarket, brokerQty, refreshLast, simulateExit, replayVariants, manageExits, noiseBand, splitOpening, recordHistory, liveRuleKey,
                          setHistState: (st) => { _histState = st; }, moveStop, hardCap, lockFloorR, stopPxFor,
                          resetOto: () => { _otoUnsupported = false; },
                          setUniverse: (u) => { _universe = u; }, NON_COMMON_RE } };

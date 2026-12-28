@@ -839,7 +839,8 @@ async function getVolTermStructure() {
     let spyPrice = state.spyPrice || 0;
     if (!spyPrice || spyPrice < 100) {
       const liveQ = await getStockQuote("SPY").catch(() => null);
-      spyPrice = liveQ || 500; // hard fallback if quote fails
+      spyPrice = liveQ || state._liveSPY || 0;   // 12/27: was a made-up $500 that picked strikes $200 from the market
+      if (!(spyPrice > 100)) return null;
     }
     const nearStrike = Math.round(spyPrice / 5) * 5; // nearest $5 strike
 
@@ -1312,10 +1313,11 @@ async function getVIX() {
   // 10/6: ONE snapshot call (same budget as the old quotes/latest) gives VIXY now AND its prior close/date.
   const snap = await alpacaGet(`/stocks/VIXY/snapshot`, ALPACA_DATA);
   if (!snap || snap === ALPACA_CONN_DROP) return _vixCache.value;   // keep last known on error
-  const q = snap.latestQuote || {}, tr = snap.latestTrade || {}, pb = snap.prevDailyBar || {};
+  const q = snap.latestQuote || {}, tr = snap.latestTrade || {};
   const vixyNow  = (q.ap > 0 && q.bp > 0) ? (q.ap + q.bp) / 2 : (q.ap > 0 ? q.ap : (tr.p > 0 ? tr.p : null));
-  const vixyPrev = pb.c > 0 ? pb.c : null;
-  const prevDate = pb.t ? String(pb.t).slice(0, 10) : null;
+  // 12/27: the prior close is the newest daily bar until today's exists (VIXCTX.prevFromSnap)
+  const _pv = VIXCTX.prevFromSnap(snap, new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' }));
+  const vixyPrev = _pv.prev, prevDate = _pv.date;
   if (!(vixyNow > 0)) return _vixCache.value;
   try {
     if (!VIXCTX.getRef() && state._vixRef) VIXCTX.setRef(state._vixRef);          // restore after a restart

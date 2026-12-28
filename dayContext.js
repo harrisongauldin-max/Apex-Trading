@@ -17,7 +17,7 @@
 //   5. Event calendar: FOMC decision days (+ the session before — Lucca & Moench 2015 pre-FOMC drift), CPI,
 //      jobs report (NFP), monthly options expiration (third Friday; Ni, Pearson & Poteshman 2005 pinning;
 //      QOPEX = quarterly). Dates from the official BLS CPI and Employment Situation schedules and the Federal
-//      Reserve FOMC calendar. Only 2026 is loaded — other years tag "nocal" (add the next year's dates in Dec).
+//      Reserve FOMC calendar. 2026 and 2027 are loaded — other years tag "nocal" (add the next year's dates in Dec).
 //
 // Every entry point is wrapped by its caller; nothing here can break a scan.
 
@@ -33,6 +33,23 @@ const CAL = {
     // (2026: Juneteenth is Fri 6/19, so June monthly expiration is Thu 6/18).
     HOLIDAYS: ["2026-01-01","2026-01-19","2026-02-16","2026-04-03","2026-05-25","2026-06-19","2026-07-03",
                "2026-09-07","2026-11-26","2026-12-25"],
+  },
+  // 2027, read 12/27/2026 from the three official pages (2026 ran out on 12/31 and every date after it tagged "nocal"):
+  //   FOMC  federalreserve.gov/monetarypolicy/fomccalendars.htm — the second day of each two-day meeting. Jan 26-27, Mar 16-17,
+  //         Apr 27-28, Jun 8-9, Jul 27-28, Sep 14-15, Nov 16-17. The page calls every date tentative until confirmed at the
+  //         meeting before it, lists NO December meeting, and lists Oct 26-27 as a "Monetary Policy Strategy Meeting" with no
+  //         statement: that one is kept apart (FEDMTG below) and is not tagged as a rate decision. Re-read the page in September.
+  //   CPI   bls.gov/schedule/news_release/cpi.htm (8:30 am)        NFP   bls.gov/schedule/news_release/empsit.htm (8:30 am)
+  //   HOLIDAYS  the NYSE list already in tradingTime.js (6/18 is the third Friday of June: that expiry moves to Thu 6/17)
+  2027: {
+    FOMC: ["2027-01-27","2027-03-17","2027-04-28","2027-06-09","2027-07-28","2027-09-15","2027-11-17"],
+    FEDMTG: ["2027-10-27"],
+    CPI:  ["2027-01-13","2027-02-11","2027-03-10","2027-04-13","2027-05-12","2027-06-10","2027-07-14","2027-08-11",
+           "2027-09-14","2027-10-14","2027-11-10","2027-12-10"],
+    NFP:  ["2027-01-08","2027-02-05","2027-03-05","2027-04-02","2027-05-07","2027-06-04","2027-07-02","2027-08-06",
+           "2027-09-03","2027-10-08","2027-11-05","2027-12-03"],
+    HOLIDAYS: ["2027-01-01","2027-01-18","2027-02-15","2027-03-26","2027-05-31","2027-06-18","2027-07-05",
+               "2027-09-06","2027-11-25","2027-12-24"],
   },
 };
 
@@ -55,6 +72,7 @@ function eventTags(dateStr) {
   if (c.FOMC.includes(dateStr)) t.push("FOMC");
   const next = new Date(Date.UTC(y, m - 1, d) + 86400000).toISOString().slice(0, 10);
   if (c.FOMC.includes(next)) t.push("preFOMC");
+  if (c.FEDMTG && c.FEDMTG.includes(dateStr)) t.push("FEDMTG");   // on the Fed's calendar, but not listed as a rate decision
   if (c.CPI.includes(dateStr)) t.push("CPI");
   if (c.NFP.includes(dateStr)) t.push("NFP");
   if (monthlyOpex(y, m) === dateStr) t.push([3, 6, 9, 12].includes(m) ? "QOPEX" : "OPEX");

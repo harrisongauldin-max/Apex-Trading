@@ -38,6 +38,9 @@ const CFG = {
   // the report prints how many were left out, so the next run shows whether this rule finds them. Both verdicts were in
   // before the change (T20 fail by 13 to 41 points, T21 pass on 14 of 15 cells), and it moves under 1% of days.
   HALF_DAY_VOL: 0.20, HALF_DAY_FROM: 795,
+  // 12/27: the revision of the rules that decide which days are in the data. A stored result from another revision is not
+  // offered as the current result (the two runs of 12/27 left out none of the half days; revision 2 is the 20% rule above).
+  REV: 2,
 };
 const READINGS = ['noise_band', 'open_and_vwap', 'first_half_hour', 'opening_range', 'agreement'];
 const LATE_ONLY = new Set(['opening_range', 'agreement']);           // these need the first half hour to be over: 10:30 and 11:00 only
@@ -155,7 +158,7 @@ function t20(bySym, opts = {}) {
   });
   const passed = cells.filter(c => c.pass), g0 = bySym[CFG.GRADED];
   return { syms: CFG.SYMS, graded: CFG.GRADED, from: g0.from, to: g0.to, n: g0.days, each, cells, passed: passed.map(c => `${c.reading} at ${c.at}`),
-           trials: 1, cellsLooked: cells.length, asOf: opts.asOf || null, pass: dataOk && passed.length > 0, grade: dataOk ? (passed.length ? 'PASS' : 'fail') : 'INCOMPLETE' };
+           trials: 1, cellsLooked: cells.length, asOf: opts.asOf || null, rev: CFG.REV, pass: dataOk && passed.length > 0, grade: dataOk ? (passed.length ? 'PASS' : 'fail') : 'INCOMPLETE' };
 }
 
 // what the test says in one line, for the dashboard and for the agent
@@ -172,6 +175,7 @@ function summary(res) {
   if (res.note || !res.cells) return { grade: res.grade || 'INCOMPLETE', note: res.note || null };
   const p1 = (x) => (x == null || !isFinite(x) ? null : +(x * 100).toFixed(1)), g = res.graded, q = res.syms.find(k => k !== g);
   return { grade: res.grade, as_of: res.asOf || res.to, history: `${res.from} to ${res.to}, ${res.n} days`, reading: verdict(res),
+           ...(res.rev === CFG.REV ? {} : { rule_note: 'computed before the half-day rule of 12/27 (under 20% of the volume from 1:15 pm): the half days are still in these counts; a re-run is pending' }),
            whole_day_share_pct: res.each[g] ? { trend_up: p1(res.each[g].wholeDay.trend_up), trend_down: p1(res.each[g].wholeDay.trend_down), range: p1(res.each[g].wholeDay.range) } : null,
            columns: ['reading', 'at', 'days', 'right_pct', 'constant_guess', 'constant_right_pct', 'lift_points', 't', 'lift_2016_20', 'lift_2021_on', `${q}_lift_points`, 'said_trend_pct', 'move_its_way_bp', 'move_t', 'whole_day_right_pct', 'pass'],
            rows: res.cells.map(c => { const s = c[g], r = c[q]; return [c.reading, c.at, s.n, p1(s.right), s.constant || null, p1(s.constantRight), p1(s.lift), s.t == null ? null : +s.t.toFixed(2), s.h1 ? p1(s.h1.lift) : null, s.h2 ? p1(s.h2.lift) : null, p1(r.lift),
