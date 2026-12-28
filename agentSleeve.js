@@ -118,6 +118,12 @@ const CFG = {
   // read from the cache as well. If that block's text keeps changing it would be WRITTEN at twice the price each time, so after
   // FIXED_MAX_VERSIONS different texts in a day it is sent plainly for the rest of that day.
   FIXED_SPLIT: true, FIXED_MAX_VERSIONS: 24,
+  // 12/28 (L67, Harrison: "figure out how to decrease the cost per call without decreasing performance"): what each decision
+  // request is made of, recorded so the next change is sized on real numbers: the five token counts the API bills (fresh
+  // input, cache read, 1-hour write, 5-minute write, output) and the size in characters of every part sent, with a short
+  // fingerprint of each fresh field so it can be seen how often that field actually changes. Read-only: nothing the model
+  // is sent or asked changes. File: argo-agent-requests-<day>.csv.
+  REQ_LOG: C.AGENT_SLEEVE_REQ_LOG !== false, REQ_LOG_MAX: 240, REQ_DEEP: ["today", "record", "portfolio"],
   // 12/17 (Harrison: "fix the cache issue"). On 12/16 the block changed 12 times and was sent plainly from 14:05. Read from each
   // decision's cost: the block is about 3,000 tokens; a change costs about $0.03 once (a cache write), sending it plainly costs
   // about $0.015 at EVERY decision after. So the old limit of 8 cost more than it saved; it is 24 now, a guard against a block
@@ -190,6 +196,11 @@ const CFG = {
   // 5-minute and daily bars only (never the 1-minute requests). RELATIVE VOLUME: a symbol's volume so far today over its
   // average volume to the same minute across the last RVOL_DAYS sessions (at least RVOL_MIN_DAYS); read once a day.
   WATCH:        ["XLK", "XLF", "XLE", "XLV", "XLY", "XLP", "XLI", "XLU", "XLC", "SMH", "KRE", "IEF", "HYG", "UUP", "USO", "VIXY"],
+  // 12/28 (L67): THE PEER VIEW. Each stock's sector fund, from the funds already on the screen (the semiconductor names
+  // against SMH, not the broad technology fund). The stocks table gains one column: the stock's last 30 minutes minus its
+  // sector fund's. The same subtraction could be made from the two tables; the column makes leading and lagging one number.
+  PEERS: C.AGENT_SLEEVE_PEERS !== false,
+  SECTOR_OF:    { AAPL: "XLK", MSFT: "XLK", NVDA: "SMH", AVGO: "SMH", AMD: "SMH", AMZN: "XLY", TSLA: "XLY", GOOGL: "XLC", META: "XLC", JPM: "XLF", XOM: "XLE", LLY: "XLV" },
   WATCH_NOTE:   { XLK: "technology", XLF: "financials", XLE: "energy", XLV: "health care", XLY: "consumer discretionary", XLP: "consumer staples", XLI: "industrials", XLU: "utilities", XLC: "communication services",
                   SMH: "semiconductors", KRE: "regional banks", IEF: "7-10 year Treasuries (up = yields down)", HYG: "high-yield credit (down = credit stress)", UUP: "US dollar", USO: "crude oil", VIXY: "VIX futures (up = fear)" },
   WATCH_ENABLED: C.AGENT_SLEEVE_WATCH !== false, RVOL_DAYS: 10, RVOL_MIN_DAYS: 5, RVOL_GROUP: 6,
@@ -427,6 +438,9 @@ function defaultIO() {
     model: (body, timeoutMs) => req("https://api.anthropic.com/v1/messages", { method: "POST", body: JSON.stringify(body) }, timeoutMs || CFG.TIMEOUT_MS,
       { "x-api-key": C.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" }),
     hasKey: () => !!C.ANTHROPIC_API_KEY,
+    // 12/28 (L67): the earnings calendar (Finnhub). The key travels in a header, never in the address, so no log line can carry it.
+    // null when no key is set: the caller then says the dates are not known.
+    earn: C.FINNHUB_API_KEY ? (from, to) => req(`https://finnhub.io/api/v1/calendar/earnings?from=${from}&to=${to}`, {}, 10000, { "X-Finnhub-Token": C.FINNHUB_API_KEY, accept: "application/json" }) : null,
     // one stored value by key (read-only): where the harness keeps a finished long test. null if there is no store or no value.
     kv: async (key) => { if (!C.REDIS_URL || !C.REDIS_TOKEN) return null; const r = await req(`${C.REDIS_URL}/get/${encodeURIComponent(key)}`, {}, 8000, { Authorization: `Bearer ${C.REDIS_TOKEN}` }); return r && r.status === 200 && r.body && r.body.result ? JSON.parse(r.body.result) : null; },
   };
@@ -777,7 +791,7 @@ function eventClock(s, m) {
   if (next) out.next = { what: next.what, at: hhmm(next.at), in_minutes: Math.round(next.at - m) };
   const by = s.earn && s.earn.by ? Object.fromEntries(Object.entries(s.earn.by).filter(([k]) => NAMES().includes(k))) : {};
   if (Object.keys(by).length) out.earnings = by;
-  else if (s.earn && s.earn.known === false) out.earnings = "the earnings list could not be read today";
+  else if (s.earn && s.earn.known === false) out.earnings = "NOT KNOWN today (no earnings calendar could be read): any of your stocks may be reporting";
   return Object.keys(out).length ? out : undefined;
 }
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
@@ -815,24 +829,51 @@ async function earningsList(forDay, syms, untilISO) {
   }
   return { read, list: null };
 }
+// 12/28 (L67): one calendar row -> the words the agent is shown, with the numbers when the calendar has them
+const _epsWords = (r) => { const a = +r.epsActual, e = +r.epsEstimate, fa = r.epsActual != null && Number.isFinite(a), fe = r.epsEstimate != null && Number.isFinite(e);
+  return fa && fe ? `; EPS ${r2(a)} against ${r2(e)} expected` : fa ? `; EPS ${r2(a)}` : fe ? `; EPS expected ${r2(e)}` : ""; };
+// the calendar's rows for `day` and the session before it -> { known, by, src } | null when no calendar is connected or it did not answer usably
+async function earningsFromCalendar(day, syms) {
+  const f = io().earn; if (typeof f !== "function") return null;
+  const prev = prevSession(day);
+  let r = null; try { r = await f(prev || day, day); } catch (_) { r = null; }
+  const rows = ok2(r) && r.body && Array.isArray(r.body.earningsCalendar) ? r.body.earningsCalendar : null;
+  if (!rows) return { known: false, by: {}, src: "calendar", why: "the earnings calendar did not answer" };
+  // an answer with no company at all for two days is not "nobody reports": some company reports on every session, so an
+  // empty calendar is a plan limit or a fault, and the agent must not be told its stocks are clear on the strength of it
+  if (!rows.some(x => x && x.symbol && x.date)) return { known: false, by: {}, src: "calendar", why: "the earnings calendar came back empty for these two days" };
+  const by = {}, want = new Set(syms);
+  for (const x of rows) {
+    if (!x || !want.has(x.symbol)) continue;
+    const hr = String(x.hour || "").toLowerCase();
+    if (x.date === day) by[x.symbol] = (hr === "bmo" ? "reports today before the open (it is out: today's move is the reaction)" : hr === "amc" ? "reports today after the close" : hr === "dmh" ? "reports today during market hours" : "reports today (time not given)") + _epsWords(x);
+    else if (prev && x.date === prev && hr === "amc" && !by[x.symbol]) by[x.symbol] = "reported last night after the close (today's move is the reaction)" + _epsWords(x);
+  }
+  return { known: true, by, src: "calendar" };
+}
 async function earningsNow(day, syms) {
   const by = {}, prev = prevSession(day);
   if (!syms.length) return { known: true, by };
+  const cal = await earningsFromCalendar(day, syms);
+  if (cal && cal.known) return cal;
   const today = await earningsList(day, syms, null);
   if (today.list) { for (const k of today.list.before) by[k] = "reports today before the open (it is out: today's move is the reaction)"; for (const k of today.list.after) by[k] = "reports today after the close"; for (const k of today.list.untimed) if (!by[k]) by[k] = "reports today (time not given)"; }
   const last = prev ? await earningsList(prev, syms, prev + "T14:30:00Z") : { read: true, list: null };
   if (last.list) for (const k of last.list.after) if (!by[k]) by[k] = "reported last night after the close (today's move is the reaction)";
-  return { known: today.read, by };
+  // 12/28 (L67): `known` used to be "the news feed answered". The feed answers every day; the daily list it was read from is
+  // no longer published there, so the agent was told "none on today's published list" when no list existed. Known now means
+  // a list for today was actually found (or the calendar answered, above).
+  return { known: !!today.list, by, src: "news", why: today.list ? undefined : cal ? cal.why : !today.read ? "the news feed could not be read" : "no earnings calendar is connected, and the news feed no longer carries the daily list" };
 }
 // read it for the stocks not read yet today, and keep it with the day. Never throws.
 async function readEarnings(s, log) {
   if (!CFG.EVENTS_ENABLED) return;
   const have = (s.earn && s.earn.syms) || [], need = NAMES().filter(k => !have.includes(k));
   if (!need.length) return;
-  let e = null; try { e = await earningsNow(s.day, need); } catch (_) { e = { known: false, by: {} }; }
-  s.earn = { known: e.known && (!s.earn || s.earn.known !== false), syms: have.concat(need), by: Object.assign({}, s.earn && s.earn.by, e.by) };
-  const names = Object.entries(e.by).map(([k, v]) => `${k} ${v.replace(/ \(.*$/, "")}`);
-  log("scan", `[AGENT-SLEEVE] earnings among ${need.length} stock(s): ${e.known ? (names.join("; ") || "none on today's published list") : "the list could not be read"}`);
+  let e = null; try { e = await earningsNow(s.day, need); } catch (_) { e = { known: false, by: {}, why: "the earnings read failed" }; }
+  s.earn = { known: e.known && (!s.earn || s.earn.known !== false), syms: have.concat(need), by: Object.assign({}, s.earn && s.earn.by, e.by), src: e.src || (s.earn && s.earn.src) || null, why: e.known ? (s.earn && s.earn.why) || undefined : e.why || "not known" };
+  const names = Object.entries(e.by).map(([k, v]) => `${k} ${v.replace(/ \(it is out.*?\)| \(today's move.*?\)/, "")}`);
+  log(e.known ? "scan" : "warn", `[AGENT-SLEEVE] earnings among ${need.length} stock(s): ${e.known ? (names.join("; ") || `none today or last night (${e.src === "calendar" ? "earnings calendar" : "the feed's daily list"})`) : `NOT KNOWN: ${e.why || "the list could not be read"}`}`);
 }
 // the dates a desk would have on the wall
 function calendarView(day) {
@@ -1459,6 +1500,17 @@ async function chaseLoad() {
   return _chase.tab;
 }
 const chaseView = () => (CFG.RUN_ENABLED && _chase.tab ? _chase.tab : undefined);
+// 12/28 (L67): a stock's last 30 minutes less its sector fund's, in percentage points. null when the stock has no sector fund
+// on the list, the fund has no bar yet, or either has no bar from 30 minutes ago (the first half hour).
+const PEER_COL = "last_30min_vs_sector_pct";
+function vsSector(days, k, m, own30) {
+  const f = CFG.SECTOR_OF[k], d = f && days && days[f];
+  if (own30 == null || !d) return null;
+  const b = d.bars.filter(z => z.m <= m), l = b[b.length - 1], ago = b.filter(z => z.m <= m - 30).pop();
+  if (!l || !ago || !(ago.c > 0)) return null;
+  const f30 = pct(l.c, ago.c);
+  return f30 == null ? null : +(own30 - f30).toFixed(2);
+}
 function stocksView(days, ctx, px, m, mins) {
   if (!STOCKS().length) return null;
   const rows = [], not_today = {};
@@ -1469,9 +1521,9 @@ function stocksView(days, ctx, px, m, mins) {
     if (mins) { const b1 = mins[k] ? mins[k].bars.filter(z => z.m <= m) : [], ago = b1.filter(z => z.m <= m - 5).pop(); rows.push([k, r2(p), pct(p, d.open), pct(p, l.vwap), ago ? pct(p, ago.c) : null]); continue; }
     const ago = b.filter(z => z.m <= m - 30).pop();
     const fs = fundStats(c);
-    rows.push([k, r2(p), pct(p, c && c.prevClose), pct(p, d.open), pct(p, l.vwap), ago ? pct(p, ago.c) : null, l.hi > l.lo ? r2((Math.min(Math.max(p, l.lo), l.hi) - l.lo) / (l.hi - l.lo)) : null, relVol(days, k, m), fs ? fs.avg_daily_range_pct : null].concat(CFG.NO_CHASE ? [moveX(d.date, k, d.open, p, m)] : []).concat(CFG.RUN_ENABLED ? runCols(tapeOf(d, m, c), p, m) : []));
+    rows.push([k, r2(p), pct(p, c && c.prevClose), pct(p, d.open), pct(p, l.vwap), ago ? pct(p, ago.c) : null, l.hi > l.lo ? r2((Math.min(Math.max(p, l.lo), l.hi) - l.lo) / (l.hi - l.lo)) : null, relVol(days, k, m), fs ? fs.avg_daily_range_pct : null].concat(CFG.NO_CHASE ? [moveX(d.date, k, d.open, p, m)] : []).concat(CFG.RUN_ENABLED ? runCols(tapeOf(d, m, c), p, m) : []).concat(CFG.PEERS ? [vsSector(days, k, m, ago ? pct(p, ago.c) : null)] : []));
   }
-  return { columns: mins ? ["symbol", "last", "from_open_pct", "vs_vwap_pct", "last_5min_pct"] : ["symbol", "last", "day_pct", "from_open_pct", "vs_vwap_pct", "last_30min_pct", "place_in_day_range_0_to_1", "rel_volume", "avg_day_range_pct"].concat(CFG.NO_CHASE ? [MOVE_COL] : []).concat(CFG.RUN_ENABLED ? RUN_COLS : []), rows, not_today: byReason(not_today) };
+  return { columns: mins ? ["symbol", "last", "from_open_pct", "vs_vwap_pct", "last_5min_pct"] : ["symbol", "last", "day_pct", "from_open_pct", "vs_vwap_pct", "last_30min_pct", "place_in_day_range_0_to_1", "rel_volume", "avg_day_range_pct"].concat(CFG.NO_CHASE ? [MOVE_COL] : []).concat(CFG.RUN_ENABLED ? RUN_COLS : []).concat(CFG.PEERS ? [PEER_COL] : []), rows, not_today: byReason(not_today) };
 }
 // today's stocks in play, one row each: the tape now, and what the morning scan measured
 function playView(s, days, ctx, px, m) {
@@ -1754,6 +1806,7 @@ const SYSTEM = {
     "of the best point you banked, `after_exit_30min_mean_bp` above 0 means moves went on after your exits (you leave early), below 0 that they",
     "reversed (your exits are good). `winners_mean_worst_point_bp` says how much heat your winners took: a stop tighter than that cuts winners.",
     "THE WIDER TAPE. `sectors_and_macro` is a table of funds you are shown but cannot trade: " + CFG.WATCH.map(k => `${k} ${CFG.WATCH_NOTE[k]}`).join(", ") + ".",
+    ...(CFG.PEERS ? ["`" + PEER_COL + "` in the stocks table is the stock's last 30 minutes less its sector fund's (" + Object.entries(Object.entries(CFG.SECTOR_OF).reduce((a, [k, f]) => { (a[f] = a[f] || []).push(k); return a; }, {})).map(([f, ks]) => `${ks.join(", ")}: ${f}`).join("; ") + "): above zero it leads its sector, below it lags. A description of the last half hour, not a forecast."] : []),
     "Read it for what is leading and lagging, and for stress outside stocks (credit down, dollar or volatility up) that the index has not shown",
     "yet. `rel_volume` (on SPY, the funds and the stocks) is volume so far today over the usual volume by this time of day: 1 is normal, 2 is",
     "twice the usual. A break on high relative volume has more behind it than one on thin volume. `avg_day_range_pct` is how far that symbol",
@@ -1770,8 +1823,9 @@ const SYSTEM = {
     "THE CLOCK. `events` is present when there is something on it. `scheduled_today` lists today's scheduled releases with their usual",
     "times; `next` appears when one is within " + CFG.EVENT_SOON_MIN + " minutes, with the minutes left: the price can jump at the release, a stop is not a",
     "guaranteed price there, and the minutes before are usually quiet. `earnings` names the stocks you can hold that report today (before",
-    "the open: the report is out and today's move is the reaction; after the close: tonight) or reported last night. It comes from a",
-    "published daily list and can be incomplete: no entry is not proof that a stock does not report.",
+    "the open: the report is out and today's move is the reaction; after the close: tonight) or reported last night, with the reported and",
+    "expected earnings per share when the calendar has them. A calendar can be incomplete: no entry is not proof that a stock does not report.",
+    "If it says NOT KNOWN, no calendar could be read today: a stock that gaps or moves hard on no headline may simply have reported.",
     ] : []),
     "RISK. `portfolio.risk` is your whole book as one number: `if_spy_moves_1pct_usd` is what you make or lose if SPY rises 1% and every",
     "position follows its 20-day beta (shares and options together). Each share position shows its `typical_day_swing_usd`: size positions so",
@@ -2308,8 +2362,34 @@ function usageCost(model, u) {
   const cc = u.cache_creation || {}, w1h = +cc.ephemeral_1h_input_tokens || 0, w5m = cc.ephemeral_5m_input_tokens != null ? +cc.ephemeral_5m_input_tokens || 0 : Math.max(0, made - w1h);
   const rx = CFG.CACHE_READ_X[model] != null ? CFG.CACHE_READ_X[model] : CFG.CACHE_READ_X_DEFAULT;
   const inEq = base + w5m * CFG.CACHE_WRITE_X["5m"] + w1h * CFG.CACHE_WRITE_X["1h"] + read * rx;
-  return { tin: base + made + read, tout, read, cost: (inEq * p[0] + tout * p[1]) / 1e6 };
+  return { tin: base + made + read, tout, read, cost: (inEq * p[0] + tout * p[1]) / 1e6, base, w1h, w5m };
 }
+// 12/28 (L67): what one request was made of. -> [timeET, kind, model, round, chars: tools, system, fixed, now, later turns; tokens: fresh, read, w1h, w5m, out; usd; parts]
+// parts: "field:chars:fingerprint" for every field of the fresh half (one level into today / record / portfolio / the two index blocks), largest first.
+function reqRow(kind, rq, split, packet, u, over) {
+  const len = (x) => (typeof x === "string" ? x.length : x == null ? 0 : JSON.stringify(x).length);
+  const sys = Array.isArray(rq.system) ? rq.system.reduce((a, b) => a + len(b && b.text), 0) : len(rq.system);
+  const ct = (rq.messages && rq.messages[0] && rq.messages[0].content) || [];
+  const fixed = split ? len(ct[0] && ct[0].text) : 0, nowLen = split ? len(ct[1] && ct[1].text) : len(ct[0] && ct[0].text);
+  const later = (rq.messages || []).slice(1).reduce((a, mm) => a + len(mm && mm.content), 0);
+  const src = split ? split.now : packet, deep = new Set(CFG.REQ_DEEP.concat([CFG.TICKER, CFG.CONTEXT])), parts = [];
+  const fp = (v) => require("crypto").createHash("sha1").update(JSON.stringify(v === undefined ? null : v)).digest("hex").slice(0, 4);
+  if (src && typeof src === "object") for (const [k, v] of Object.entries(src)) {
+    const put = (name, val) => { if (val !== undefined) parts.push([name, JSON.stringify(val).length, fp(val)]); };   // a field with no value is not sent at all; null is sent as 4 characters
+    if (v && typeof v === "object" && !Array.isArray(v) && deep.has(k)) for (const [k2, v2] of Object.entries(v)) put(k + "." + k2, v2);
+    else put(k, v);
+  }
+  parts.sort((a, b) => b[1] - a[1]);
+  return [(packet && packet.time_et) || "", kind, rq.model, over && over.more ? 2 : 1, len(rq.tools), sys, fixed, nowLen, later,
+          u.base || 0, u.read || 0, u.w1h || 0, u.w5m || 0, u.tout || 0, +(+u.cost || 0).toFixed(5), parts.slice(0, 60).map(p => p.join(":")).join("|")];
+}
+const REQ_COLS = ["timeET", "kind", "model", "round", "toolsChars", "systemChars", "fixedBlockChars", "freshBlockChars", "laterTurnsChars", "tokensFresh", "tokensCacheRead", "tokensWrite1h", "tokensWrite5m", "tokensOut", "costUsd", "freshFields(name:chars:fingerprint)"];
+// kept in this process's memory, not in the saved state (about 1 KB a call would otherwise ride along on every state save): a
+// restart during the session loses the rows before it, and the file says how many calls it holds.
+let _reqLog = { day: null, rows: [] };
+function reqNote(s, row) { if (!s || !s.day) return; if (_reqLog.day !== s.day) _reqLog = { day: s.day, rows: [] }; if (_reqLog.rows.length < CFG.REQ_LOG_MAX) _reqLog.rows.push(row); }
+const reqRows = (s) => (s && _reqLog.day === s.day ? _reqLog.rows : []);
+function eodRequestsCSV(s) { return csv(["day"].concat(REQ_COLS), reqRows(s).map(r => [s.day].concat(r))); }
 
 // what the limits allow of a wanted position. cur / want: 1, -1, 0. -> { steps: ["out"] | ["in"] | ["out","in"] | [], dir, blocked }
 function plan(cur, target, m, changes) {
@@ -3443,7 +3523,8 @@ async function callModel(kind, packet, s, mem, now, over = {}) {
     } }
   meta.ms = Date.now() - t0;
   if (ok2(resp)) {
-    const { tin, tout, read, cost } = usageCost(rq.model, resp.body && resp.body.usage);
+    const uc = usageCost(rq.model, resp.body && resp.body.usage), { tin, tout, read, cost } = uc;
+    if (CFG.REQ_LOG) { try { reqNote(s, reqRow(kind, rq, split, packet, uc, over)); } catch (_) {} }
     s.tokIn += tin; s.tokOut += tout; s.usd = +(s.usd + cost).toFixed(4); mem.month.usd = +(mem.month.usd + cost).toFixed(4);
     const bm = s.byModel[rq.model] || (s.byModel[rq.model] = { calls: 0, usd: 0 }); bm.calls++; bm.usd = +(bm.usd + cost).toFixed(4);
     bm.tin = (bm.tin || 0) + tin; bm.tout = (bm.tout || 0) + tout; if (read) bm.read = (bm.read || 0) + read;
@@ -3586,7 +3667,7 @@ async function runPlan(s, now, state, log) {
     premarket: beforeOpen ? preRows() : premarketView(daysP, TRADABLE()),
     sectors_and_macro: WATCH().length ? { columns: ["symbol", "return_5d_pct", "return_20d_pct", "gap_pct", "from_open_pct"], rows: WATCH().map(k => { const f = fundStats(s.ctx[k]), o = openRow(k); return f || o ? [k, f ? f.return_5d_pct : null, f ? f.return_20d_pct : null, o ? o[1] : null, o ? o[2] : null] : null; }).filter(Boolean) } : null,
     positions_kept_overnight: Object.keys(peekBook(s)).length ? Object.entries(peekBook(s)).map(([k, p]) => ({ symbol: k, side: dirWord(p.dir), shares: p.qty, entered: p.entryDay ? `${p.entryDay} ${hhmm(p.entryM0)}` : null, entry_price: r2(p.entryRef || p.entryPx), stop: p.stop || null, target: p.target || null, last_close: r2(p.dayRef), premarket_last: preP && preP[k] ? r2(preP[k].last) : null })) : undefined,
-    calendar: Object.assign(calendarView(s.day), CFG.EVENTS_ENABLED ? { earnings_among_your_stocks: s.earn && Object.keys(s.earn.by || {}).length ? s.earn.by : s.earn && s.earn.known === false ? "the list could not be read" : "none on today's published list" } : {}), market_state: marketState(state),
+    calendar: Object.assign(calendarView(s.day), CFG.EVENTS_ENABLED ? { earnings_among_your_stocks: s.earn && Object.keys(s.earn.by || {}).length ? s.earn.by : s.earn && s.earn.known === false ? "NOT KNOWN today (no earnings calendar could be read): any of your stocks may be reporting" : "none today or last night" } : {}), market_state: marketState(state),
     fund_stats: Object.fromEntries(CFG.UNIVERSE.map(k => [k, fundStats(s.ctx[k])])),
     stocks_you_can_hold: STOCKS().length ? { not_today: byReason(_blk), stats_20d: Object.fromEntries(STOCKS().map(k => { const f = fundStats(s.ctx[k]), cr = correlations(s.ctx, [CFG.TICKER, k])[`${CFG.TICKER}/${k}`];
       return [k, f ? { last_close: r2((s.ctx[k] || {}).prevClose), return_5d_pct: f.return_5d_pct, return_20d_pct: f.return_20d_pct, avg_daily_range_pct: f.avg_daily_range_pct, pct_below_20d_high_close: f.pct_below_20d_high_close, correlation_with_SPY: cr != null ? cr : null } : null]; })) } : null,
@@ -4881,7 +4962,7 @@ function eodDay(s, mem) {
     weekly_letter: CFG.KNOW.week ? ((mem.letters || []).find(x => x.day === s.day) || undefined) : undefined,
     no_chase: CFG.NO_CHASE ? { gate: chaseRecord(mem), usual_move_known_for: _runBase.day === s.day ? _runBase.n : 0, refused: (s.chased || []).map(c => ({ at: hhmm(c.m), side: dirWord(c.dir), symbol: c.sym, price: c.ref, x_usual_move: c.x, by: c.how, times: c.n, following_it_60min_would_have_made_bp: c.bp != null ? c.bp : null, let_through: c.let || undefined })) } : undefined,   // 12/27
     rest_of_day_size: CFG.DAY_SIZE ? { readings: sizeDay(s) || null, table_shown: !!(_dayTests.size), kind_of_day_test_shown: !!(_dayTests.kind) } : undefined,   // 12/27: the morning's size reading at each check and what the rest of the day then was
-    events: { releases_today: eventsOn(s.day).map(e => (e.at != null ? `${hhmm(e.at)} ${e.what}` : e.what)), earnings_list_read: s.earn ? s.earn.known !== false : null, earnings_among_its_stocks: (s.earn && s.earn.by) || {} },
+    events: { releases_today: eventsOn(s.day).map(e => (e.at != null ? `${hhmm(e.at)} ${e.what}` : e.what)), earnings_list_read: s.earn ? s.earn.known !== false : null, earnings_source: s.earn ? (s.earn.known === false ? "none: " + (s.earn.why || "not known") : s.earn.src === "calendar" ? "earnings calendar (Finnhub)" : "the news feed's daily list") : null, earnings_among_its_stocks: (s.earn && s.earn.by) || {} },
     option_plumbing_test: (mem && mem.optTest && CFG.OPT_TEST && mem.optTest[CFG.OPT_TEST]) || null,
     history_questions: (s.hist || []).map(x => ({ at: hhmm(x.m), asked_by: x.who, question: x.q, cases: x.n, mean_pct: x.mean, pct_of_cases_up: x.up, pct_of_gaps_filled: x.filled, pct_of_cases: x.share != null ? x.share : undefined, every_day_mean_pct: x.base, std_errors_from_every_day: x.se, not_answered: x.err })),
     how_the_day_went: s.went || null,
@@ -4906,7 +4987,7 @@ function eodDay(s, mem) {
   };
 }
 // every file for the end-of-day email. -> [{ filename, text }]
-function eodFiles(s, mem) {
+function eodFiles(s, mem, opt) {
   if (!s) return [];
   const out = [], add = (filename, text) => { if (text) out.push({ filename, text }); };
   add(`argo-agentsleeve-${s.day}.csv`, eodCSV(s));
@@ -4915,6 +4996,8 @@ function eodFiles(s, mem) {
   add(`argo-agent-headlines-${s.day}.csv`, eodHeadlinesCSV(s));
   add(`argo-agent-passed-${s.day}.csv`, eodPassedCSV(s));
   if (!s.skip || (s.decs || []).length) { try { add(`argo-agent-day-${s.day}.json`, JSON.stringify(eodDay(s, mem), null, 1)); } catch (_) {} }
+  // 12/28 (L67): the request log is added where the e-mail is built (opt.requests), last, so the files before it keep their places
+  if (opt && opt.requests && CFG.REQ_LOG && reqRows(s).length) add(`argo-agent-requests-${s.day}.csv`, eodRequestsCSV(s));
   return out;
 }
 function eodSection(s, mem) {
@@ -4950,11 +5033,11 @@ function eodSection(s, mem) {
   if (s.lesson) h += `<div style="${f};font-size:12px;margin-top:6px;color:#333"><b>Its lesson from today:</b> ${esc(s.lesson)}</div>`;
   if (mem && mem.notebook) h += `<div style="${f};font-size:12px;margin-top:6px;color:#555"><b>Its notebook:</b> ${esc(mem.notebook)}</div>`;
   if (s.log && s.log.length) h += `<div style="${f};font-size:11px;margin-top:6px;color:#888">Last decisions: ${s.log.slice(-8).map(esc).join(" · ")}</div>`;
-  { const names = eodFiles(s, mem).map(x => x.filename); if (names.length) h += `<div style="${f};font-size:11px;color:#888;margin-top:4px">Attached: ${names.map(esc).join(", ")}. The decisions file has one row per decision with the price of every fund at that moment, what it held, what it did and why, and what the call cost.</div>`; }
+  { const names = eodFiles(s, mem, { requests: true }).map(x => x.filename); if (names.length) h += `<div style="${f};font-size:11px;color:#888;margin-top:4px">Attached: ${names.map(esc).join(", ")}. The decisions file has one row per decision with the price of every fund at that moment, what it held, what it did and why, and what the call cost.</div>`; }
   h += `<div style="${f};font-size:11px;color:#888;margin-top:4px">Line set 12/10 before the first trade: judged at ${CFG.REVIEW_TRADES} closed share trades; it must be ahead of ${Math.round(CFG.PASS_PCTL * 100)}% of the twins and average more than ${2 * CFG.COST_BP} bp a round trip at decision prices, or it goes to shadow. A trader with no skill in direction sits near 50%.</div>`;
   return h;
 }
 
-module.exports = { tapeOf, runCols, runAtTape, RUN_COLS, MOVE_COL, knowView, backfillMkt, kindOfSym, cleanTradeQ, storiesFor, fetchBarsMulti, barsCutNotes, BARS_MAX_PAGES, intraTables, chaseBaseOf, chaseBase, chasePrep, usualAt, moveX, chaseBlock, chaseRecord, noChaseView, _setRunBase: (b) => { _runBase = b || { day: "", tab: {}, n: 0 }; }, _runBase: () => _runBase, entryRecord, backfillRuns, chaseLoad, chaseView, _setChase: (t) => { _chase = { at: Date.now(), tab: t || null }; }, positionsView, sendExt, overnightCheck, carryOver, EXPIRIES, quotesNow, quoteBlock, quotesView, assetsNow, assetBlock, eventsOn, eventClock, earningsFrom, earningsNow, readEarnings, preOf, PRE_OPEN, watchFrom, cleanIntra, intraTable, intraAnswer, intraLabel, INTRA_WHEN, INTRA_THEN, unknownSyms, playList, playView, chartOf, cleanLook, callDecide, sizeFromStop, riskUnit, dayLossLimit, optMaxLoss, dayResultUsd, lossCheck, riskTable, restKind, placeRest, dropRests, restCheck, restOf, isRestOrder, cleanAlarms, alarmsOf, setAlarms, NAMES, replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
+module.exports = { reqRow, reqRows, eodRequestsCSV, REQ_COLS, vsSector, PEER_COL, earningsFromCalendar, tapeOf, runCols, runAtTape, RUN_COLS, MOVE_COL, knowView, backfillMkt, kindOfSym, cleanTradeQ, storiesFor, fetchBarsMulti, barsCutNotes, BARS_MAX_PAGES, intraTables, chaseBaseOf, chaseBase, chasePrep, usualAt, moveX, chaseBlock, chaseRecord, noChaseView, _setRunBase: (b) => { _runBase = b || { day: "", tab: {}, n: 0 }; }, _runBase: () => _runBase, entryRecord, backfillRuns, chaseLoad, chaseView, _setChase: (t) => { _chase = { at: Date.now(), tab: t || null }; }, positionsView, sendExt, overnightCheck, carryOver, EXPIRIES, quotesNow, quoteBlock, quotesView, assetsNow, assetBlock, eventsOn, eventClock, earningsFrom, earningsNow, readEarnings, preOf, PRE_OPEN, watchFrom, cleanIntra, intraTable, intraAnswer, intraLabel, INTRA_WHEN, INTRA_THEN, unknownSyms, playList, playView, chartOf, cleanLook, callDecide, sizeFromStop, riskUnit, dayLossLimit, optMaxLoss, dayResultUsd, lossCheck, riskTable, restKind, placeRest, dropRests, restCheck, restOf, isRestOrder, cleanAlarms, alarmsOf, setAlarms, NAMES, replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
   buildDay, barAt, buildPacket, modelRequest, parseDecision, hardError, plan, etParts, freshDay, memOf, summarize, markedLines, freeRests, restStale, dayWas, readNow, captureReads, scoreReads, readRecord, readView, READ_SEED, ladFloor, ladNext, ladderMove, ladderView, backfillLadder, ladderPrep, recOf, pricingHeld, opxText, closeRefs, handCloses, REPLAY_KEYS, dayTestsLoad, sizeBase, sizePrep, sizeNow, captureSize, sizeView, kindView, sizeThen, sizeDay, _setDayTests: (k, z) => { _dayTests = { at: Date.now(), kind: k || null, size: z || null }; }, _setSizeBase: (b) => { _sizeBase = b || { day: "", med: null, n: 0 }; },
-  _setIO: (x) => { _io = x; }, _setBlocks: (x) => { _blk = x || {}; }, _setOptIO: (x) => { _optIO = x; }, _strict: () => Object.assign({}, _strictLvl), _toolsKey, _reset: () => { _strictLvl = {}; _strictInit = false; _busy = false; _blk = {}; _play = []; _swept = false; _qt = {}; _intra = { day: "", tab: {} }; _chase = { at: 0, tab: null }; _runBase = { day: "", tab: {}, n: 0 }; _runBaseP = null; _barsCut = []; _dayTests = { at: 0, kind: null, size: null }; _sizeBase = { day: "", med: null, n: 0 }; _news = { day: "", at: 0, seeded: false, map: new Map() }; _vol = { day: "", at: 0, prof: null }; _cacheOff = false; _cacheTried = false; _oview = {}; _hist = { day: "", bars: {} }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };
+  _setIO: (x) => { _io = x; }, _setBlocks: (x) => { _blk = x || {}; }, _setOptIO: (x) => { _optIO = x; }, _strict: () => Object.assign({}, _strictLvl), _toolsKey, _reset: () => { _reqLog = { day: null, rows: [] }; _strictLvl = {}; _strictInit = false; _busy = false; _blk = {}; _play = []; _swept = false; _qt = {}; _intra = { day: "", tab: {} }; _chase = { at: 0, tab: null }; _runBase = { day: "", tab: {}, n: 0 }; _runBaseP = null; _barsCut = []; _dayTests = { at: 0, kind: null, size: null }; _sizeBase = { day: "", med: null, n: 0 }; _news = { day: "", at: 0, seeded: false, map: new Map() }; _vol = { day: "", at: 0, prof: null }; _cacheOff = false; _cacheTried = false; _oview = {}; _hist = { day: "", bars: {} }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };

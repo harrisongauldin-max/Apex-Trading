@@ -74,8 +74,9 @@ const world = (o = {}) => { const pxFor = Object.assign({ SPY: () => 720, DIA: (
     { const s = S(w), b = s.book, c1005 = callAt(w, "10:05").packet, st = c1005.stocks_you_can_hold, n = st.columns.length, ai = st.rows.find(r => r[0] === "AAPL"), nv = st.rows.find(r => r[0] === "NVDA"), tlt = c1005.funds.find(f => f.symbol === "TLT");
       H.ok(w.logs.some(l => /no-chase: the usual move by time of day is known for 18 of 18 symbols \(14 sessions; SPY by 10:00: 0\.40%, by 12:00: 0\.40%\) — an entry with a move of 2x or more is refused from 10:00 to 14:30/.test(l)) && (w.intraReqs || []).filter(x => x.split(",").length === 18).length === 1,
         "the usual moves are read once, before the plan, for the six funds and the twelve stocks in one request, and logged", JSON.stringify(w.intraReqs));
-      H.ok(st.columns[n - 4] === A.MOVE_COL && st.columns.slice(-3).join() === A.RUN_COLS.join() && near(ai[n - 4], 2.5, 0.02) && near(nv[n - 4], -1.5, 0.02) && near(tlt[A.MOVE_COL], 2.5, 0.02) && c1005.SPY[A.MOVE_COL] === 0,
-        "every stock's row, every fund and SPY carry the move as a multiple of the usual move by now (AAPL +2.5, NVDA -1.5, TLT +2.5, SPY 0)", JSON.stringify([ai[n - 4], nv[n - 4], tlt[A.MOVE_COL], c1005.SPY[A.MOVE_COL]]));
+      const mc = st.columns.indexOf(A.MOVE_COL);   // 12/28 (L67): the peer column is last now, so the move column is found by name
+      H.ok(mc > 0 && st.columns.slice(mc + 1, mc + 4).join() === A.RUN_COLS.join() && st.columns[n - 1] === A.PEER_COL && near(ai[mc], 2.5, 0.02) && near(nv[mc], -1.5, 0.02) && near(tlt[A.MOVE_COL], 2.5, 0.02) && c1005.SPY[A.MOVE_COL] === 0,
+        "every stock's row, every fund and SPY carry the move as a multiple of the usual move by now (AAPL +2.5, NVDA -1.5, TLT +2.5, SPY 0)", JSON.stringify([ai[mc], nv[mc], tlt[A.MOVE_COL], c1005.SPY[A.MOVE_COL]]));
       H.ok(b.MSFT && b.MSFT.dir === 1 && !/not done/.test(lineAt(w, "9:50")), "9:50, MSFT up about 2.7x its usual move by then: taken (the test measured nothing before 10:00, so nothing is refused before it)", lineAt(w, "9:50"));
       const l5 = lineAt(w, "10:05");
       H.ok(/long AAPL \(not done: AAPL is \+1\.00% from its open, 2\.5x its usual move by 10:05: an entry with a move of 2x or more is refused \(after such moves the next hour has gone against them\)\. Wait for it to come back under 2x, or pass\)/.test(l5)

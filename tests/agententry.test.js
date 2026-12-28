@@ -65,8 +65,8 @@ const t19res = (o = {}) => Object.assign({ from: "2016-01-25", to: "2026-12-16",
     w.pxFor.AAPL = (sm) => 250 * (1 - 0.004 * Math.min(1, Math.max(0, sm - 570) / 30));          // down 40 bp by 10:00, flat after
     A._setChase(FC.agentTable(t19res()));
     await w.run(540, 625);
-    { const s = S(w), c1005 = callAt(w, "10:05").packet, st = c1005.stocks_you_can_hold, ai = st.rows.find(r => r[0] === "AAPL"), n = st.columns.length, iwm = c1005.funds.find(f => f.symbol === "IWM"), spy = c1005.SPY;
-      H.ok(st.columns.slice(-3).join() === A.RUN_COLS.join() && ai.length === n && ai[n - 3] < -0.4 && ai[n - 3] > -0.8 && ai[n - 1] <= 6 && ai[n - 2] >= 30 && typeof iwm.run_from_open_vs_avg_range === "number" && iwm.min_since_day_high <= 6 && typeof spy.run_from_open_vs_avg_range === "number" && spy.min_since_day_high <= 6 && spy.min_since_day_low >= 30,
+    { const s = S(w), c1005 = callAt(w, "10:05").packet, st = c1005.stocks_you_can_hold, ai = st.rows.find(r => r[0] === "AAPL"), n = st.columns.indexOf(A.RUN_COLS[2]) + 1 /* 12/28 (L67): the peer column follows the three run columns */, iwm = c1005.funds.find(f => f.symbol === "IWM"), spy = c1005.SPY;
+      H.ok(st.columns.slice(n - 3, n).join() === A.RUN_COLS.join() && st.columns[n] === A.PEER_COL && ai.length === st.columns.length && ai[n - 3] < -0.4 && ai[n - 3] > -0.8 && ai[n - 1] <= 6 && ai[n - 2] >= 30 && typeof iwm.run_from_open_vs_avg_range === "number" && iwm.min_since_day_high <= 6 && typeof spy.run_from_open_vs_avg_range === "number" && spy.min_since_day_high <= 6 && spy.min_since_day_low >= 30,
         "every row says how far the move has run: a stock down 40 bp shows over half an ordinary day, at its low now and 30+ minutes off its high; the funds and SPY carry the same three figures", JSON.stringify([ai, iwm.run_from_open_vs_avg_range, spy.min_since_day_low]));
       const tr = s.trades, aa = tr.find(t => t.sym === "AAPL"), tl = tr.find(t => t.sym === "TLT");
       H.ok(tr.length === 2 && aa.run && near(aa.run.bp, 40, 2) && aa.run.ext >= 0.9 && aa.run.r > 0.4 && tl.run && tl.run.bp < 30 && tl.run.bp >= 0 && Object.keys(s.tape).length >= 18 && s.tape.AAPL.open === 250,
@@ -136,7 +136,7 @@ const t19res = (o = {}) => Object.assign({ from: "2016-01-25", to: "2026-12-16",
     A._setChase(FC.agentTable(t19res()));
     await w.run(540, 582);
     { const pk = callAt(w, "9:40").packet;
-      H.ok(!pk.stocks_you_can_hold.columns.some(c => A.RUN_COLS.includes(c)) && pk.stocks_you_can_hold.columns.slice(-2).join() === "avg_day_range_pct," + A.MOVE_COL && pk.SPY.run_from_open_vs_avg_range === undefined && pk.follow_or_wait_base_rates === undefined && S(w).book.TLT && S(w).book.TLT.run === undefined && !S(w).tape && A.entryRecord(recs) === null,
+      H.ok(!pk.stocks_you_can_hold.columns.some(c => A.RUN_COLS.includes(c)) && pk.stocks_you_can_hold.columns.slice(-3).join() === "avg_day_range_pct," + A.MOVE_COL + "," + A.PEER_COL && pk.SPY.run_from_open_vs_avg_range === undefined && pk.follow_or_wait_base_rates === undefined && S(w).book.TLT && S(w).book.TLT.run === undefined && !S(w).tape && A.entryRecord(recs) === null,
         "switched off: no extra columns, no measurement at entry, no record split, no table"); }
     A.CFG.RUN_ENABLED = true; A.CFG.ENTRY_REC_MIN = 5;
     H.done();

@@ -111,7 +111,7 @@ function intraHist(n, base = 100) {
       "scheduled releases come from the system's own calendar, with their usual times: the FOMC decision at 14:00, CPI and jobs at 8:30, options expiry at the close");
     { const s = { day: "2026-12-09", earn: { known: true, by: { AVGO: "reports today after the close", ZZZZ: "reports today after the close" } } };
       const e1 = A.eventClock(s, 600), e2 = A.eventClock(s, 800), e3 = A.eventClock(s, 845), e0 = A.eventClock({ day: DAY }, 600), eDown = A.eventClock({ day: DAY, earn: { known: false, by: {} } }, 600);
-      H.ok(e1.scheduled_today.join() === "14:00 the FOMC rate decision (press conference 14:30)" && e1.next === undefined && e2.next.in_minutes === 40 && e2.next.at === "14:00" && e3.next === undefined && e1.earnings.AVGO === "reports today after the close" && !("ZZZZ" in e1.earnings) && e0 === undefined && /could not be read/.test(eDown.earnings),
+      H.ok(e1.scheduled_today.join() === "14:00 the FOMC rate decision (press conference 14:30)" && e1.next === undefined && e2.next.in_minutes === 40 && e2.next.at === "14:00" && e3.next === undefined && e1.earnings.AVGO === "reports today after the close" && !("ZZZZ" in e1.earnings) && e0 === undefined && /^NOT KNOWN today/.test(eDown.earnings),
         "the clock at a decision: today's releases; one within the hour is counted down; earnings only for stocks it can hold; nothing to show is not shown; a list that could not be read is said", JSON.stringify([e1, e2.next])); }
     { const art = (d, body, syms) => ({ id: "e" + d, headline: `Earnings Scheduled For ${d}`, created_at: "2026-12-11T09:00:00Z", source: "benzinga", symbols: syms, content: body });
       const body = '<p><strong>Companies Reporting Before The Bell</strong></p><p>• Eli Lilly (NYSE:<a href="x">LLY</a>) is expected to report quarterly earnings at $5.00 per share.</p><p>• Macys (NYSE:M) is likely to report.</p><p><strong>Companies Reporting After The Bell</strong></p><p>• Broadcom (NASDAQ:AVGO) is estimated to report quarterly earnings at $1.40 per share.</p><p>• Play A (NYSE: PLAYA ) is projected to report.</p>';
@@ -135,7 +135,7 @@ function intraHist(n, base = 100) {
         "when the day's stocks in play are known the list is read for them too; the tab's route and the day file carry it", JSON.stringify(p2.events));
       w = world({ script: byTime({}) }); w.newsDown = true;
       await w.run(540, 576);
-      H.ok(S(w).earn.known === false && w.planCalls[0].packet.calendar.earnings_among_your_stocks === "the list could not be read" && /could not be read/.test(w.modelCalls[0].packet.events.earnings) && !S(w).halt, "the feed is down: the model is told the list could not be read, and the day goes on"); }
+      H.ok(S(w).earn.known === false && /^NOT KNOWN today/.test(w.planCalls[0].packet.calendar.earnings_among_your_stocks) && /^NOT KNOWN today/.test(w.modelCalls[0].packet.events.earnings) && S(w).earn.why === "the news feed could not be read" && !S(w).halt, "the feed is down: the model is told earnings are NOT KNOWN today, and the day goes on"); }
 
     // ---------- 5. one whole session of the build as deployed ----------
     w = world({ planScript: () => ({ day_type: "trend_up", playbook: "buy strength", notebook: "", opening_orders: [trig("SPY", "above", 720.25, "SPY", "long", 717.5, { target_price: 724 })] }),

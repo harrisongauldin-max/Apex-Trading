@@ -422,7 +422,7 @@ async function sendEmail(type) {
       // 12/11 (Harrison: "we need good EOD data from the agent"): also its option trades, every decision as a row (prices,
       // holdings, action, reason, cost of the call) and the whole day as one JSON file. Each file on its own: one failing never drops the rest.
       try {
-        for (const _f of require('./agentSleeve').eodFiles(_eodSnap.agentSleeve, _eodSnap.agentSleeveMem)) {
+        for (const _f of require('./agentSleeve').eodFiles(_eodSnap.agentSleeve, _eodSnap.agentSleeveMem, { requests: true })) {
           try { attachments.push({ filename: _f.filename, content: Buffer.from(_f.text, "utf8").toString("base64") }); } catch (_agErr1) { /* this file only */ }
         }
       } catch (_agErr) { /* best-effort — never block the email */ }

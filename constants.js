@@ -34,6 +34,12 @@ const REDIS_CHAINSNAP_SAVE_MIN = 60;      // 10/12: option-chain snapshots persi
 // ("Nasdaq") whose only reading in twelve session logs was "QQQ mild bullish +5", 31 times. With this false the bot
 // makes no Marketaux request and the key can be removed from Railway. true restores both, under L64's daily budget.
 const MARKETAUX_ENABLED = false;
+// 12/28 (L67): an earnings calendar for the agent. Its list of who reports today was read from a daily roundup article in
+// Alpaca's news feed ("Earnings Scheduled For <date>", a Benzinga item). That feed is company items from another supplier
+// now, the article no longer comes, and the agent was told "none on today's published list" every day. With a Finnhub key
+// here (free plan: the earnings calendar a month ahead, 60 calls a minute) the agent reads Finnhub's calendar instead: one
+// request a morning. Without a key it is told plainly that earnings dates are not known. Set it on Railway, never in chat.
+const FINNHUB_API_KEY   = process.env.FINNHUB_API_KEY || '';
 const MARKETAUX_KEY     = process.env.MARKETAUX_API_KEY || process.env.MARKETAUX_KEY || '';  // 7/1 fix: accept either name (market.js read MARKETAUX_KEY; constants read MARKETAUX_API_KEY — a keyless path failed silently)
 
 // ─── Capital / risk ──────────────────────────────────────────────
@@ -1172,7 +1178,7 @@ module.exports = {
   VIX_ANCHOR_ENABLED, VIX_LOWBASE_SUPPRESS, LOG_CHECKPOINT_MIN,
   ALPACA_OPT_SNAP, ALPACA_NEWS, OPTION_FEED, GMAIL_USER, RESEND_API_KEY,
   ANTHROPIC_API_KEY, ANTHROPIC_MODEL, REDIS_URL, REDIS_TOKEN, REDIS_KEY, REDIS_COMPRESS, REDIS_CHAINSNAP_SAVE_MIN,
-  REDIS_SAVE_INTERVAL, MARKETAUX_KEY, MARKETAUX_ENABLED, MONTHLY_BUDGET, DEFAULT_VIX, CAPITAL_FLOOR,
+  REDIS_SAVE_INTERVAL, MARKETAUX_KEY, MARKETAUX_ENABLED, FINNHUB_API_KEY, MONTHLY_BUDGET, DEFAULT_VIX, CAPITAL_FLOOR,
   REVENUE_THRESHOLD, BONUS_AMOUNT, MAX_HEAT, MAX_SECTOR_PCT, DATA_GATHER_MODE,
   STOP_LOSS_PCT, FAST_STOP_PCT, FAST_STOP_HOURS, TAKE_PROFIT_PCT,
   PARTIAL_CLOSE_PCT, TRAIL_ACTIVATE_PCT, TRAIL_STOP_PCT, BREAKEVEN_LOCK_PCT,
