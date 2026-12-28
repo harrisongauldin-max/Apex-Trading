@@ -78,7 +78,7 @@ async function _retainToRedis(name, dateStr, csv) {
   try { logEvent("scan", `[RETAIN] ${name} ${dateStr}: ${data.length} rows, ${ok}/${nChunks} chunk(s) -> Redis`); } catch (_) {}
 }
 const { countRecentDayTrades } = require('./risk');
-const { getNewsForTicker, getUpcomingMacroEvents, getMarketauxNews } = require('./market');
+const { getNewsForTicker, getUpcomingMacroEvents } = require('./market');
 
 let _getAgentBriefing = async () => '';
 let _getMacroNews     = async () => ({});
@@ -1002,11 +1002,13 @@ async function sendMorningBriefing() {
     _marketContext.macro = freshMacro;
     const macro = freshMacro;
 
-    // Also fetch Marketaux directly for guaranteed fresh headlines
-    const mxDirect = await getMarketauxNews();
+    // 12/28 (L65): Marketaux is no longer read here. Its three articles were every "Top Story" this e-mail has shown
+    // (mostly Indian business press and press releases), because the macro read above is not connected to this module.
     const today     = new Date();
     const dateStr   = today.toLocaleDateString('en-US', { weekday:'long', month:'long', day:'numeric', year:'numeric' });
-    const macroSignal = (macro.signal || 'neutral').toUpperCase();
+    // 12/28 (L65): this tile has read NEUTRAL in every e-mail because there is no signal behind it: the Claude news agent is off and
+    // the keyword count is not applied to any score. It says so instead of naming a state nothing measured.
+    const macroSignal = macro.signal ? macro.signal.toUpperCase() : 'NOT SCORED';
 
     // - Agent narrative briefing -
     let agentNarrative = null;
@@ -1150,22 +1152,8 @@ async function sendMorningBriefing() {
         );
       });
     }
-    // Last resort: use pre-fetched Marketaux headlines directly
-    if (storyItems.length === 0 && mxDirect && mxDirect.length > 0) {
-      mxDirect.slice(0, 5).forEach(a => {
-        if (a.headline && !storySet.has(a.headline)) {
-          storySet.add(a.headline);
-          storyItems.push(
-            `<div style="margin-bottom:8px;padding-bottom:8px;border-bottom:1px solid #eee">
-              <span style="font-size:9px;color:#555;letter-spacing:1px">${(a.source||'MARKETAUX').toUpperCase()}</span><br>
-              <span style="font-size:11px;color:#111">${a.headline}</span>
-            </div>`
-          );
-        }
-      });
-    }
     const headlinesHTML = storyItems.length > 0
-      ? divider + sectionHead(`Top Stories (${macro.sourceCount || 'Alpaca + Marketaux'})`) + storyItems.join('')
+      ? divider + sectionHead(`Top Stories (${macro.sourceCount || 'Alpaca'})`) + storyItems.join('')
       : ''; // omit section entirely if truly nothing available
 
     // - Economic calendar -

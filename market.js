@@ -41,7 +41,7 @@ function registerMacroCallbacks(cbs) {
   if (cbs.applyIntradayRegimeOverride) _applyIntradayRegimeOverride = cbs.applyIntradayRegimeOverride;
   if (cbs.applyExitUrgency)           _applyExitUrgency           = cbs.applyExitUrgency;
 }
-const { SLOW_CACHE_TTL, BARS_CACHE_TTL, MARKETAUX_KEY,
+const { SLOW_CACHE_TTL, BARS_CACHE_TTL, MARKETAUX_KEY, MARKETAUX_ENABLED,
         MS_PER_DAY, ALPACA_NEWS, VIX_HISTORY_URL, OPTION_FEED,
         VIX_ANCHOR_ENABLED = true, VIX_LOWBASE_SUPPRESS = false } = require('./constants');
 const VIXCTX = require('./vixContext');   // 10/6: VIX anchoring + term structure
@@ -248,7 +248,7 @@ async function getMarketauxNews() {
   // 7/1 fix: use the reconciled module-level MARKETAUX_KEY (reads MARKETAUX_API_KEY || MARKETAUX_KEY)
   // instead of a local process.env.MARKETAUX_KEY shadow, which was keyless whenever only the
   // MARKETAUX_API_KEY name was set on Railway.
-  if (!MARKETAUX_KEY) return [];
+  if (!MARKETAUX_ENABLED || !MARKETAUX_KEY) return [];                     // 12/28 (L65): switched off, see constants.js
   // Return cached data if fresh enough
   // 12/28: an answer with no articles in it is an answer too (it was asked again on every call, because only a non-empty list counted as cached)
   if (_marketauxCache.fetchedAt && Date.now() - _marketauxCache.fetchedAt < MARKETAUX_CACHE_MS) {
@@ -282,13 +282,31 @@ async function getMarketauxNews() {
   }
 }
 
+// 12/28 (L65): keywords were matched as substrings (text.includes). On 206 saved headlines "war" matched ten and all ten
+// were other words (Hardware, Awarded, Rewards, Malware, Howard, Software); 'ft ' (Financial Times) matched "Microsoft "
+// and "Shift ". A keyword now has to stand as a word or phrase of its own. With inflect, the last word may carry a plain
+// ending (tariff/tariffs, downgrade/downgrades/downgraded, default/defaulted), never -ing ("accord" is not "according").
+const _wordRe = new Map();
+function hasWord(text, kw, inflect = true) {
+  const key = (inflect ? "i:" : "x:") + kw;
+  let re = _wordRe.get(key);
+  if (!re) {
+    const k = String(kw).trim().toLowerCase();
+    const body = k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+    const tail = !inflect ? "" : "(?:" + ["s", /(s|x|z|ch|sh)$/.test(k) ? "es" : null, /e$/.test(k) ? "d" : "ed"].filter(Boolean).join("|") + ")?";
+    re = new RegExp("(?<![a-z0-9])" + body + tail + "(?![a-z0-9])");
+    _wordRe.set(key, re);
+  }
+  return re.test(String(text || "").toLowerCase());
+}
+
 function scoreArticle(article) {
   const text       = (article.headline + " " + (article.summary || "")).toLowerCase();
   const source     = (article.source || "").toLowerCase();
   const ageMinutes = (Date.now() - new Date(article.publishedAt || 0).getTime()) / 60000;
 
   // Source credibility multiplier
-  const isCredible    = CREDIBLE_SOURCES.some(s => source.includes(s) || text.includes(s));
+  const isCredible    = CREDIBLE_SOURCES.some(s => hasWord(source, s, false) || hasWord(text, s, false));   // 12/28: whole words ('ft ' matched "Microsoft ")
   const sourceMult    = isCredible ? 1.5 : 1.0;
 
   // Recency multiplier - news within 2 hours is most relevant
@@ -302,7 +320,7 @@ function scoreArticle(article) {
   const triggers = [], sectorImpact = { bearish: new Set(), bullish: new Set() };
 
   for (const entry of MACRO_BEARISH_KEYWORDS) {
-    if (text.includes(entry.kw)) {
+    if (hasWord(text, entry.kw)) {
       const pts = entry.w * sourceMult * recencyMult;
       bearishScore += pts;
       triggers.push({ kw: entry.kw, pts: parseFloat(pts.toFixed(1)), direction: "bearish" });
@@ -315,7 +333,7 @@ function scoreArticle(article) {
   }
 
   for (const entry of MACRO_BULLISH_KEYWORDS) {
-    if (text.includes(entry.kw)) {
+    if (hasWord(text, entry.kw)) {
       const pts = entry.w * sourceMult * recencyMult;
       bullishScore += pts;
       triggers.push({ kw: entry.kw, pts: parseFloat(pts.toFixed(1)), direction: "bullish" });
@@ -415,7 +433,7 @@ async function getNewsForTicker(ticker) {
     const answered = !!data && Array.isArray(data.news);
     const mxKey = 'mxnews:' + ticker, mxHeld = getCached(mxKey, MX_TICKER_TTL);
     if (mxHeld) return setCache('news:' + ticker, mxHeld.list);
-    if (MARKETAUX_KEY && answered && mxAllow("ticker")) {
+    if (MARKETAUX_ENABLED && MARKETAUX_KEY && answered && mxAllow("ticker")) {   // 12/28 (L65): switched off, see constants.js
       const name    = COMPANY_NAMES[ticker] || ticker;
       const url     = `https://api.marketaux.com/v1/news/all?search=${encodeURIComponent(name)}&language=en&limit=3&api_token=${MARKETAUX_KEY}`;
       setCache(mxKey, { list: [] });                                        // asked: not again for an hour, whatever comes back (replaced below if it had news)
@@ -533,7 +551,7 @@ async function getMacroNews(stateRef = null) {
     const directionTriggers = Object.entries(triggerMap)
       .filter(([kw]) => {
         // Keep only keywords that match the dominant direction
-        const isBearishKw = MACRO_BEARISH_KEYWORDS.some(e => typeof e === 'object' ? e.keyword === kw : e === kw);
+        const isBearishKw = MACRO_BEARISH_KEYWORDS.some(e => typeof e === 'object' ? e.kw === kw : e === kw);   // 12/28: was e.keyword, a field the list does not have, so nothing was ever 'bearish' here and a bullish reading listed "war, downgrade" as its triggers
         return isBearishSignal ? isBearishKw : !isBearishKw;
       })
       .sort((a,b) => b[1]-a[1])
@@ -546,7 +564,10 @@ async function getMacroNews(stateRef = null) {
       : `Alpaca(${alpacaArticles.length})`;
 
     if (uniqueTriggers.length > 0) {
-      logEvent("macro", `Macro: ${signal} | ${sourceCount} | triggers: ${uniqueTriggers.join(", ")} | modifier: ${scoreModifier > 0 ? "+" : ""}${scoreModifier}`);
+      // 12/28 (L65): Alpaca's feed is company items now (fiscal.ai), so this is a keyword count over company headlines. While the
+      // Claude news agent is off it reaches no score (the scan reads state._agentMacro, which is neutralised), and the line says so.
+      const _applied = require('./constants').AGENT_ENABLED !== false;
+      logEvent("macro", `${_applied ? "Macro" : "Headline keywords (company headlines; not applied to any score)"}: ${signal} | ${sourceCount} | triggers: ${uniqueTriggers.join(", ")} | ${_applied ? "modifier" : "would-be modifier"}: ${scoreModifier > 0 ? "+" : ""}${scoreModifier}`);
     }
     // Check for macro shift even on keyword path
     _checkMacroShift(signal);
@@ -554,12 +575,15 @@ async function getMacroNews(stateRef = null) {
     // Without this, first scan after boot scores with no agent signal (neutral default)
     // even when macro is clearly bearish from keywords
     if (!state._agentMacro || !state._agentMacro.timestamp) {
-      const seededSignal = signal; // keyword signal as temporary seed
-      const seedRegime   = signal === "strongly bearish" ? "trending_bear"
-                         : signal === "bearish"          ? "trending_bear"
-                         : signal === "mild bearish"     ? "choppy"
-                         : signal === "strongly bullish" ? "trending_bull"
-                         : signal === "bullish"          ? "trending_bull"
+      // 12/28 (L65): with the Claude news agent off nothing ever replaced this seed, so after a state reset the keyword count
+      // (company headlines) was the macro signal for the next four hours. While the agent is off the seed is neutral.
+      const _agentOff    = require('./constants').AGENT_ENABLED === false;
+      const seededSignal = _agentOff ? "neutral" : signal; // keyword signal as temporary seed
+      const seedRegime   = seededSignal === "strongly bearish" ? "trending_bear"
+                         : seededSignal === "bearish"          ? "trending_bear"
+                         : seededSignal === "mild bearish"     ? "choppy"
+                         : seededSignal === "strongly bullish" ? "trending_bull"
+                         : seededSignal === "bullish"          ? "trending_bull"
                          : "neutral";
       markDirty(); // C6: persist agent macro immediately -- drives all gate decisions
       markFresh('_agentMacro');   // 7/31: freshness registry
@@ -567,13 +591,13 @@ async function getMacroNews(stateRef = null) {
         signal:      seededSignal,
         confidence:  "medium", // keyword is less reliable than agent - medium confidence
         regime:      seedRegime,
-        entryBias:   signal.includes("bearish") ? "puts_on_bounces" : signal.includes("bullish") ? "calls_on_dips" : "neutral",
+        entryBias:   seededSignal.includes("bearish") ? "puts_on_bounces" : seededSignal.includes("bullish") ? "calls_on_dips" : "neutral",
         tradeType:   "spread",
         vixOutlook:  state.vix >= 30 ? "spiking" : state.vix >= 25 ? "elevated_stable" : "unknown",
         timestamp:   new Date().toISOString(),
-        _seededFromKeyword: true, // flag - will be overwritten when agent runs
+        _seededFromKeyword: !_agentOff, // flag - will be overwritten when agent runs
       };
-      logEvent("scan", `[MACRO] No prior signal - seeding the macro signal from the keyword scorer: ${seededSignal} (medium conf)` + (require('./constants').AGENT_ENABLED === false ? " - the Claude agent is switched off, so this stands" : " - agent will override on next run"));
+      logEvent("scan", `[MACRO] No prior signal - ${_agentOff ? "the Claude news agent is switched off, so the macro signal starts neutral (the keyword count is not used)" : "seeding the macro signal from the keyword scorer: " + seededSignal + " (medium conf) - agent will override on next run"}`);
     }
 
     // - Agent enhancement - replace keyword scoring with Claude analysis -
@@ -1449,7 +1473,7 @@ module.exports = {
   getCached, setCache, getMacroNews, getFearAndGreed, getMarketBreadth, computeBreadthLab,
   getSyntheticPCR, getVolTermStructure, getCBOESKEW, getSentimentSignal,
   getDXY, getYieldCurve, getEarningsDate, getNewsForTicker, analyzeNews, getMarketauxNews, mxAllow, mxRefused, mxUsage, MX_BUDGET, MX_TICKER_MAX, MX_TICKER_TTL, MX_RETRY_MS,
-  scoreArticle, getAnalystActivity, getShortInterestSignal,
+  scoreArticle, hasWord, getAnalystActivity, getShortInterestSignal,
   getUpcomingMacroEvents, getMacroCalendarModifier, getPreMarketData,
   checkVIXVelocity, getVIXReversionDays, getVIX, getVixFields, getVIXDailyCloses, setMarketContext, registerMacroCallbacks,
 };

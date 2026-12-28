@@ -6,6 +6,9 @@
 "use strict";
 process.env.MARKETAUX_API_KEY = "test-key";
 const H = require("./helpers"); H.quiet();
+// 12/28 (L65): Marketaux is switched off in constants.js (tests/newsfeed.test.js checks that nothing is sent). This file
+// checks the budget that applies if it is switched back on, so it turns the switch on before the module under test loads.
+const _C = require(H.R("constants.js")); const SHIPPED_OFF = _C.MARKETAUX_ENABLED === false; _C.MARKETAUX_ENABLED = true;
 const RealDate = Date; let NOW = RealDate.parse("2026-12-29T14:30:00Z");
 global.Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(NOW); } static now() { return NOW; } };
 const MIN = 60 * 1000;
@@ -30,6 +33,7 @@ const use = () => M.mxUsage();
 
 (async () => {
   try {
+    H.ok(SHIPPED_OFF, "as shipped, Marketaux is switched off (this file tests the budget behind the switch)");
     H.ok(M.MX_BUDGET * 2 <= 90 && M.MX_TICKER_MAX < M.MX_BUDGET && M.MX_BUDGET >= 24 + M.MX_TICKER_MAX,
       "two running copies of the bot stay under the plan's 100 requests a day, and one copy's budget covers the hourly headlines (24) plus the per-ticker share");
 
