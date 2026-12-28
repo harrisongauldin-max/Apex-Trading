@@ -136,7 +136,7 @@ const t19res = (o = {}) => Object.assign({ from: "2016-01-25", to: "2026-12-16",
     A._setChase(FC.agentTable(t19res()));
     await w.run(540, 582);
     { const pk = callAt(w, "9:40").packet;
-      H.ok(pk.stocks_you_can_hold.columns.slice(-1)[0] === "avg_day_range_pct" && pk.SPY.run_from_open_vs_avg_range === undefined && pk.follow_or_wait_base_rates === undefined && S(w).book.TLT && S(w).book.TLT.run === undefined && !S(w).tape && A.entryRecord(recs) === null,
+      H.ok(!pk.stocks_you_can_hold.columns.some(c => A.RUN_COLS.includes(c)) && pk.stocks_you_can_hold.columns.slice(-2).join() === "avg_day_range_pct," + A.MOVE_COL && pk.SPY.run_from_open_vs_avg_range === undefined && pk.follow_or_wait_base_rates === undefined && S(w).book.TLT && S(w).book.TLT.run === undefined && !S(w).tape && A.entryRecord(recs) === null,
         "switched off: no extra columns, no measurement at entry, no record split, no table"); }
     A.CFG.RUN_ENABLED = true; A.CFG.ENTRY_REC_MIN = 5;
     H.done();

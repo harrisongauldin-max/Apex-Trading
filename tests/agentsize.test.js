@@ -154,7 +154,7 @@ const bigMorning = (sm) => 720 * (1 + (sm <= 570 ? 0 : sm < 600 ? 0.005 * (sm - 
     { const on = A.CFG.DAY_SIZE; A.CFG.DAY_SIZE = false;
       w = world(); A._setDayTests(FD.agentFacts(res20), FS.agentTable(res21)); w.pxFor.SPY = bigMorning; await w.run(540, 610); const dayFile = A.eodDay(S(w), M(w)); A.CFG.DAY_SIZE = on;
       const p = packetAt(w, "10:00");
-      H.ok(p && !("rest_of_day_size" in p.today) && !("kind_of_day_test" in p.record) && !(w.intraReqs || []).length && !S(w).sizeReads && dayFile.rest_of_day_size === undefined, "AGENT_SLEEVE_DAY_SIZE off: no history read, no reading, nothing in the record or the day file"); }
+      H.ok(p && !("rest_of_day_size" in p.today) && !("kind_of_day_test" in p.record) && !(w.intraReqs || []).some(x => !x.includes(",")) && !S(w).sizeReads && dayFile.rest_of_day_size === undefined, "AGENT_SLEEVE_DAY_SIZE off: no history read, no reading, nothing in the record or the day file"); }
 
     // =============== the prompt ===============
     { const d = A.SYSTEM.decide;
