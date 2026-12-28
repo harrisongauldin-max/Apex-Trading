@@ -1816,7 +1816,7 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
       // 12/27 (later): nor is a T20 or T21 result computed under an older rule for which days count (the two complete runs of
       // 12/27 left out none of the half days). Its stored copy stays where it is, for the agent and the open summary routes,
       // until a new run replaces it; here it is not "done", so one press of RUN starts the new run.
-      const _revOf = { T20: "./flowDayType", T21: "./flowDaySize" }[bigTest], _rev = _revOf ? require(_revOf).CFG.REV : null;
+      const _revOf = { T19: "./flowChase", T20: "./flowDayType", T21: "./flowDaySize" }[bigTest], _rev = _revOf ? require(_revOf).CFG.REV : null;
       const _oldRule = (r) => _rev != null && !!r && r.grade !== "INCOMPLETE" && r.rev !== _rev;
       if (J.state === "idle" && !J.looked) { J.looked = true; const sv = await loadJ(); if (sv && sv.report && J.state === "idle" && !(sv.result && sv.result.grade === "INCOMPLETE") && !_oldRule(sv.result)) Object.assign(J, sv, { state: "done", restored: true }); else if (sv && _oldRule(sv.result)) J.oldRule = true; }
       // 12/27: "stuck" is 45 minutes without a page arriving, not 45 minutes since the start: T19 now reads eighteen whole
@@ -1934,7 +1934,7 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
             if (r && r.status === 429 && tries < 6) { tries++; await new Promise(z => setTimeout(z, 3000 * tries)); continue; }
             if (!r || !r.ok) { J.sources[tk + " note"] = `fetch stopped (HTTP ${r ? r.status : "timeout"}) after ${pages} pages`; break; }
             const d = await r.json(); tries = 0;
-            if (Array.isArray(d.bars)) for (const b of d.bars) { const q = FB.etParts(b.t); if (q.m >= 570 && q.m < 960) out.push(full ? { t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v, vw: b.vw } : { t: b.t, o: b.o, c: b.c }); }
+            if (Array.isArray(d.bars)) for (const b of d.bars) { const q = FB.etParts(b.t); if (q.m >= 570 && q.m < 960) out.push(full ? { t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v, vw: b.vw } : { t: b.t, o: b.o, c: b.c, v: b.v }); }   // 12/27: T19 keeps the volume too (its half-day rule)
             token = d.next_page_token || null; pages++; J.beatAt = Date.now();
             if (!token) break;
             if (pages >= CAP) { J.sources[tk + " note"] = `stopped at the ${CAP}-page cap with history still to come (last bar ${out.length ? String(out[out.length - 1].t).slice(0, 10) : "none"})`; break; }
@@ -1999,7 +1999,7 @@ app.get("/api/flow-backtest", requireSecret, async (req, res) => {
       if (req.query.format === "json") return res.json(view);
       return res.type("text/plain").send(J.state === "done" ? J.report
         : J.state === "running" ? `${bigTest} is running (${Math.round((Date.now() - J.startedAt) / 1000)} s).\n${(J.progress || []).join("\n")}`
-        : J.state === "error" ? `${bigTest} failed: ${J.error}` : `${bigTest} has not been run${J.oldRule ? " under the rules now in force (the stored result left out none of the half days; it is not offered here)" : ""}. Add &start=1 (after 4:15 PM ET) to start it; it takes ${bigTest === "T17" ? "10-20" : bigTest === "T20" || bigTest === "T21" ? "3-8" : bigTest === "T19" ? "20-60" : "5-10"} minutes.`);
+        : J.state === "error" ? `${bigTest} failed: ${J.error}` : `${bigTest} has not been run${J.oldRule ? " under the rules now in force (the stored result did not leave out the half days; it is not offered here)" : ""}. Add &start=1 (after 4:15 PM ET) to start it; it takes ${bigTest === "T17" ? "10-20" : bigTest === "T20" || bigTest === "T21" ? "3-8" : bigTest === "T19" ? "20-60" : "5-10"} minutes.`);
     }
     // v1.6 (12/1): ?tests=B3 runs the three daily-data tests graded on the v1.6 standard (T14 rebalancing pressure, T15
     // VIX ETP rule, T16 macro announcement days) and re-scores T11 — 5 small Alpaca daily-bar downloads + 4 Cboe files, so

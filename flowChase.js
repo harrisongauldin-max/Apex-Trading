@@ -27,6 +27,11 @@ const CFG = {
   MIN_DAYS: 2000, MAX_GAP: 0.25, MIN_BARS: 24,           // a symbol's history; an open more than 25% from the prior close is a data break; a full session has 26 bars
   BUCKETS: [0, 0.5, 1, 1.5, 2],                          // the table: move as a multiple of the average, lower edges
   REV_T: -3.0,                                           // the reversal reading (see the pass line)
+  // 12/27: the pass line says "full sessions only", and the bar-count rule below did not deliver it for a busy symbol: on an
+  // early close its after-hours prints fill the afternoon's bars, so the day looked whole. The run of 12/27 kept every half
+  // day of SPY's (2,761 days where T20's re-run has 2,738) and most of the others'. The rule that works is T20's: a day with
+  // under 20% of its volume from 1:15 pm. REV: as flowDayType.CFG.REV.
+  HALF_DAY_VOL: 0.20, HALF_DAY_FROM: 795, REV: 2,
 };
 const ALL = () => CFG.STOCKS.concat(CFG.FUNDS);
 const bucketOf = (x) => { let k = 0; for (let i = 0; i < CFG.BUCKETS.length; i++) if (x >= CFG.BUCKETS[i]) k = i; return k; };
@@ -43,13 +48,23 @@ function rowsOf(bars) {
   for (const b of bars || []) {
     const q = FB.etParts(b.t); if (q.m < 570 || q.m >= 960 || !(+b.c > 0) || !(+b.o > 0)) continue;
     if (!map.has(q.day)) map.set(q.day, new Map());
-    map.get(q.day).set(q.m, { o: +b.o, c: +b.c });
+    map.get(q.day).set(q.m, { o: +b.o, c: +b.c, v: +b.v || 0 });
   }
   const dates = [...map.keys()].sort(), hist = CFG.CHECKS.map(() => []), rows = [], gaps = [];
-  let prevClose = null, days = 0;
+  let prevClose = null, days = 0, halfDays = 0;
   for (const date of dates) {
-    const d = map.get(date), first = d.get(570), lastM = Math.max(...d.keys());
-    if (!first || d.size < CFG.MIN_BARS || lastM < 960 - CFG.TF) continue;                 // a half day or a gappy one: not a full session
+    const d = map.get(date), first = d.get(570), ms = [...d.keys()], lastM = Math.max(...ms);
+    if (!first || d.size < CFG.MIN_BARS || lastM < 960 - CFG.TF) {                         // a short or gappy day: not a full session
+      if (first && lastM === 780 - CFG.TF && d.size >= 13) { halfDays++; prevClose = d.get(lastM).c; }   // a clean 1:00 pm close: its close is the next day's prior close
+      continue;
+    }
+    // 12/27: an early close whose afternoon is filled by after-hours prints (see CFG.HALF_DAY_VOL). Bars without volume
+    // (older callers) are judged by the bar count alone, as before.
+    const volAll = ms.reduce((x, m) => x + d.get(m).v, 0), volLate = ms.filter(m => m >= CFG.HALF_DAY_FROM).reduce((x, m) => x + d.get(m).v, 0);
+    if (volAll > 0 && volLate / volAll < CFG.HALF_DAY_VOL) {
+      halfDays++; const lastReg = Math.max(...ms.filter(m => m < 780)); if (isFinite(lastReg)) prevClose = d.get(lastReg).c;   // the 1:00 pm close, not an after-hours print
+      continue;
+    }
     const open = first.o, close = d.get(lastM).c;
     if (prevClose > 0 && Math.abs(open / prevClose - 1) > CFG.MAX_GAP) { gaps.push(date); prevClose = close; continue; }   // an unadjusted split
     prevClose = close; days++;
@@ -71,7 +86,7 @@ function rowsOf(bars) {
     CFG.CHECKS.forEach((T, i) => { if (moves[i] != null) { hist[i].push(Math.abs(moves[i])); if (hist[i].length > CFG.NOISE_DAYS) hist[i].shift(); } });   // today joins the average only after it is used
     rows.push(row);
   }
-  return { days, from: rows.length ? rows[0].date : null, to: rows.length ? rows[rows.length - 1].date : null, gaps, rows };
+  return { days, from: rows.length ? rows[0].date : null, to: rows.length ? rows[rows.length - 1].date : null, gaps, halfDays, rows };
 }
 
 const staleOf = (to, asOf) => (to && asOf ? Math.round((Date.parse(asOf + 'T12:00:00Z') - Date.parse(to + 'T12:00:00Z')) / 864e5) : null);
@@ -101,7 +116,7 @@ function t19(bySym, daily, opts = {}) {
     const t = bySym[k], tr = t.rows.filter(r => r.n && mOf[r.date] != null), stale = staleOf(t.to, opts.asOf);
     const ok = t.days >= CFG.MIN_DAYS && stale != null && stale <= FB.MAX_STALE_DAYS;
     if (!ok && CFG.STOCKS.includes(k)) dataOk = false;
-    each[k] = { days: t.days, from: t.from, to: t.to, staleDays: stale, ok, gaps: (t.gaps || []).length, trades: tr.length, perTrade: FB.summ(tr.map(r => r.ret * 1e4)),
+    each[k] = { days: t.days, from: t.from, to: t.to, staleDays: stale, ok, gaps: (t.gaps || []).length, halfDays: t.halfDays || 0, trades: tr.length, perTrade: FB.summ(tr.map(r => r.ret * 1e4)),
                 up: FB.summ(tr.filter(r => r.dir > 0).map(r => r.ret * 1e4)), down: FB.summ(tr.filter(r => r.dir < 0).map(r => r.ret * 1e4)) };
   }
   const rows = port(CFG.STOCKS), fund = port(CFG.FUNDS), spyStale = staleOf(ds[ds.length - 1], opts.asOf);
@@ -123,7 +138,7 @@ function t19(bySym, daily, opts = {}) {
            perTrade: { all: tr(CFG.STOCKS), up: tr(CFG.STOCKS, r => r.dir > 0), down: tr(CFG.STOCKS, r => r.dir < 0), morning: tr(CFG.STOCKS, when(600, 630)), midday: tr(CFG.STOCKS, when(660, 750)), afternoon: tr(CFG.STOCKS, when(780, 870)) },
            fundPort: { alpha: STD.alphaStats(fund.map(r => r.x), fund.map(r => r.m)), perDay: FB.summ(fund.map(r => r.x * 1e4)), gross: FB.summ(fund.map(r => r.g * 1e4)), perTrade: tr(CFG.FUNDS) },
            table: { stocks: table(CFG.STOCKS), funds: table(CFG.FUNDS) },
-           trials: 1, trialsToDate: opts.trials || FB.TRIALS_TO_DATE, asOf: opts.asOf || null, pass: score.pass, grade: score.grade };
+           trials: 1, trialsToDate: opts.trials || FB.TRIALS_TO_DATE, asOf: opts.asOf || null, rev: CFG.REV, pass: score.pass, grade: score.grade };
 }
 
 // what the test says in one line, for the dashboard and for the agent
@@ -167,7 +182,7 @@ function t19Report(res, sources = {}) {
     L.push(`   not graded — by when it first became extended: 10:00-10:30 ${fs(res.perTrade.morning)} · 11:00-12:30 ${fs(res.perTrade.midday)} · 13:00-14:30 ${fs(res.perTrade.afternoon)}`);
     L.push(`   not graded — the six funds (${CFG.FUNDS.join(', ')}) as a portfolio: net ${fs(res.fundPort.perDay)}, before costs ${fs(res.fundPort.gross)}, alpha ${p(res.fundPort.alpha.alphaAnn)} a year (t ${f2(res.fundPort.alpha.t)}); per trade ${fs(res.fundPort.perTrade)}`);
     L.push('   not graded — each symbol alone, per trade before costs:');
-    for (const k of ALL()) { const e = res.each[k]; L.push(`      ${k.padEnd(5)} ${fs(e.perTrade)} · up ${f2(e.up.mean, 1)} / down ${f2(e.down.mean, 1)} · ${e.days} days to ${e.to}${e.gaps ? ` · ${e.gaps} day(s) dropped as data breaks` : ''}${e.ok ? '' : `  ⚠ ${e.days < CFG.MIN_DAYS ? 'fewer than ' + CFG.MIN_DAYS + ' days' : 'data ends ' + e.staleDays + ' days before the run'}`}`); }
+    for (const k of ALL()) { const e = res.each[k]; L.push(`      ${k.padEnd(5)} ${fs(e.perTrade)} · up ${f2(e.up.mean, 1)} / down ${f2(e.down.mean, 1)} · ${e.days} days to ${e.to}${e.halfDays ? ` · ${e.halfDays} half days left out` : ''}${e.gaps ? ` · ${e.gaps} day(s) dropped as data breaks` : ''}${e.ok ? '' : `  ⚠ ${e.days < CFG.MIN_DAYS ? 'fewer than ' + CFG.MIN_DAYS + ' days' : 'data ends ' + e.staleDays + ' days before the run'}`}`); }
     L.push('');
     L.push(`   THE TABLE (not graded; this is what the agent is shown): the next ${CFG.HOLD} minutes in the direction of the move so far, at every`);
     L.push('   half-hour check, by how far the symbol had moved against its own average for that time of day. Day-level means, before costs.');

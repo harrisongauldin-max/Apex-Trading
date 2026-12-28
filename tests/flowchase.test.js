@@ -98,6 +98,26 @@ const path = (open, a, steps = {}) => (m) => { let lvl = m <= 570 ? 0 : m >= 600
       "report: grade, the standard's lines, before costs and the reversal reading, each symbol, the table, the pass line, the limits");
     H.ok(/not run — no data for AAPL, MSFT/.test(FC.t19Report(FC.t19({}, {}, {}), {})), "nothing fetched: the report says what is missing");
 
+    // ───────── 12/27: "full sessions only" for a busy symbol ─────────
+    // On an early close a busy symbol's after-hours prints fill the afternoon's bars, so the day had 26 bars and passed for a
+    // full session: the run of 12/27 kept all of SPY's half days (2,761 days where T20's re-run has 2,738). The rule that
+    // worked for T20 and T21: a day with under 20% of its volume from 1:15 pm is an early close.
+    { const HD = weekdays("2026-03-02", 20), thin = (day, f) => dayBars(day, f).map(b => { const m = FB.etParts(b.t).m; return m >= 780 ? { ...b, v: 12 } : b; });   // 13 bars of 1,000, then 13 of 12: 1.2% of the volume after 1:00 pm
+      let hb = []; for (let i = 0; i < 14; i++) hb = hb.concat(dayBars(HD[i], path(100, i % 2 ? 0.005 : -0.005)));
+      hb = hb.concat(thin(HD[14], path(100, 0.012, { 780: 0.30 })));          // an early close: extended at 10:00, and an after-hours print 30% above the open
+      hb = hb.concat(dayBars(HD[15], path(101.5, 0.0)));                       // the next day opens 0.3% above the 1:00 pm close (101.2), 22% below the after-hours print
+      hb = hb.concat(dayBars(HD[16], path(101.5, 0.02), { until: 780 }));     // a clean early close: 13 bars
+      hb = hb.concat(dayBars(HD[17], path(103.6, 0.0)));                       // opens near that day's close
+      const RH = FC.rowsOf(hb), noVol = FC.rowsOf(hb.map(b => ({ t: b.t, o: b.o, c: b.c })));
+      H.ok(FC.CFG.REV === 2 && FC.CFG.HALF_DAY_VOL === 0.20 && FC.CFG.HALF_DAY_FROM === 795 && RH.halfDays === 2 && RH.days === 16 && !RH.rows.some(r => r.date === HD[14] || r.date === HD[16]),
+        "an early close whose afternoon is after-hours prints is left out and counted, as a clean 13-bar one is (2 half days, 16 sessions)", JSON.stringify([RH.halfDays, RH.days]));
+      H.ok(RH.gaps.length === 0 && RH.rows.some(r => r.date === HD[15]) && RH.rows.some(r => r.date === HD[17]), "the day after each takes the 1:00 pm close as its prior close (no data break from the after-hours print, none after the clean one)", JSON.stringify(RH.gaps));
+      H.ok(noVol.halfDays === 1 && noVol.days === 17 && noVol.rows.some(r => r.date === HD[14]), "bars with no volume are judged by the bar count alone, as before (only the clean early close is seen)", JSON.stringify([noVol.halfDays, noVol.days]));
+      let full = []; for (let i = 0; i < 16; i++) full = full.concat(dayBars(HD[i], path(100, 0.004)));
+      H.ok(FC.rowsOf(full).halfDays === 0 && FC.rowsOf(full).days === 16, "an ordinary day (42% of its volume from 1:15 pm here) is never taken for an early close");
+      const svT = H.read("server.js");
+      H.ok(/_revOf = \{ T19: "\.\/flowChase", T20: "\.\/flowDayType", T21: "\.\/flowDaySize" \}/.test(svT) && /: \{ t: b\.t, o: b\.o, c: b\.c, v: b\.v \}/.test(svT), "the harness keeps T19's bar volume and holds a stored T19 result to the same revision rule as T20 and T21"); }
+
     // ───────── the background job behind ?tests=T19 ─────────
     const JD = weekdays("2025-09-01", 300), jb = []; for (const d of JD) for (const b of dayBars(d, path(100, gauss() * 0.006, { 690: gauss() * 0.008, 780: gauss() * 0.008 }))) jb.push(b);
     let hour = 17; const asked = { m15: [], daily: [], adj: new Set(), paged: 0, pages: {}, at: [], inFlight: 0, maxInFlight: 0, slow: 0 };

@@ -213,7 +213,7 @@ const path = (open, a, steps = {}) => (m) => { let lvl = m <= 570 ? 0 : m >= 600
         delete global.__apexJobs; const o1 = (await call3({ tests: "T21", format: "json" })).json, o1t = (await call3({ tests: "T21" })).body;
         const fnO = H.extractBlock(sv, "async function harnessSummary(test, modPath)", { includeHead: true }), hsO = new Function("require", "const _hsView = {}; " + fnO + "; return harnessSummary;")(req3);
         const openO = await hsO("T21", "./flowDaySize");
-        H.ok(good.rev === FS.CFG.REV && FS.CFG.REV === 2 && FD.CFG.REV === 2 && o1.state === "idle" && o1.result === null && o1.oldRule === true && /T21 has not been run under the rules now in force \(the stored result left out none of the half days/.test(o1t) && !!kv["apex:harness:T21"],
+        H.ok(good.rev === FS.CFG.REV && FS.CFG.REV === 2 && FD.CFG.REV === 2 && o1.state === "idle" && o1.result === null && o1.oldRule === true && /T21 has not been run under the rules now in force \(the stored result did not leave out the half days/.test(o1t) && !!kv["apex:harness:T21"],
           "a stored result from before the half-day rule of 12/27 is not offered as done (the stored copy is left where it is)", JSON.stringify([o1.state, o1.oldRule, o1t.slice(0, 120)]));
         H.ok(openO.grade === "PASS" && /computed before the half-day rule of 12\/27 .* a re-run is pending/.test(openO.rule_note) && !("rule_note" in FS.summary(good)), "the open route still shows that stored result, and says it predates the rule; a current result carries no such note", JSON.stringify(openO.rule_note));
         ops.length = 0; logs3.length = 0;
