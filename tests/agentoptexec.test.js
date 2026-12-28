@@ -54,8 +54,11 @@ ex.initExecution({ dryRunMode: false, syncCash: async () => {} });
 
   // 4. a position opened through the old route before this build: the real exit engine still leaves it alone and closes it if carried overnight
   if (pos) {
+    // 12/28: "three hours old" must still be TODAY in New York, or the engine rightly calls it carried overnight: between
+    // midnight and 3:00 am ET this test failed on the clock alone. The age is three hours, or the time since ET midnight if less.
+    const _et = new Date(new Date().toLocaleString("en-US", { timeZone: "America/New_York" })), AGE3H = Math.min(3 * 3600e3, Math.max(60e3, (_et.getHours() * 3600 + _et.getMinutes() * 60 + _et.getSeconds()) * 1000 - 60e3));
     const run = async (p) => EE.checkExits([p], { [p.contractSymbol]: { latestQuote: { bp: +(p.currentPrice - 0.02).toFixed(2), ap: +(p.currentPrice + 0.02).toFixed(2) }, greeks: { delta: -0.2, theta: -0.3 } } }, [740.2], {}, { scanET: new Date() });
-    const deep = Object.assign({}, pos, { _agentHold: true, entryStrategy: "agent-sleeve", _straddleHold: false, _isStraddle: false, currentPrice: pos.premium * 0.35, _lastRealPrice: pos.premium * 0.35, openDate: new Date(Date.now() - 3 * 3600e3).toISOString() });
+    const deep = Object.assign({}, pos, { _agentHold: true, entryStrategy: "agent-sleeve", _straddleHold: false, _isStraddle: false, currentPrice: pos.premium * 0.35, _lastRealPrice: pos.premium * 0.35, openDate: new Date(Date.now() - AGE3H).toISOString() });
     let d1 = null, d2 = null, d3 = null, err = "";
     try { d1 = await run(Object.assign({}, deep)); d2 = await run(Object.assign({}, deep, { _agentHold: false, entryStrategy: "breakout-or-context" })); d3 = await run(Object.assign({}, deep, { openDate: new Date(Date.now() - 30 * 3600e3).toISOString() })); } catch (e) { err = e.message; }
     const acts = (d) => (Array.isArray(d) ? d : (d && d.decisions) || []).filter(x => x.action === "close").map(x => x.reason);

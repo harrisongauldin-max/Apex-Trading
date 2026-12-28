@@ -901,6 +901,16 @@ const AGENT_SLEEVE_DAY_SIZE     = true;                // 12/27 (Harrison: "lets
 // 12/27 (Harrison: "Yes"): the agent's no-chase gate. A new share entry or an add in the direction of a move that is already
 // 2x or more the symbol's usual move for that time of day is refused (10:00-14:30 ET, its twelve stocks and six funds). false = off.
 const AGENT_SLEEVE_NO_CHASE = true;
+// 12/28 (Harrison: "Get started on all"): what the agent is told beyond prices (agentKnow.js). Information only: none of
+// these refuses, sizes or places a trade. One switch each; false for the whole object switches all of them off.
+//   book: exposure by group, the scenario grid, market against picks      costs: its measured round-trip cost
+//   cards: hypothesis cards from the review                              tod: the standing time-of-day tables
+//   levels: daily chart levels                                           history: its own past trades on request
+//   story: the summary behind a headline, where the feed carries one     week: the weekly letter across every sleeve
+const AGENT_SLEEVE_KNOW = { book: true, costs: true, cards: true, tod: true, levels: true, history: true, story: true, week: true };
+// The most of the share budget one group of positions may be, net, in percent (big tech, financials, ...). 0 = NOT SET: the
+// figure is Harrison's to give (MG-5). The agent is shown its exposure by group either way; nothing is refused on it.
+const AGENT_SLEEVE_GROUP_CAP_PCT = 0;
 const AGENT_SLEEVE_DAY_READ_SHOWN = false;             // 12/23 (Harrison: "yes" to hiding them): the three readings are still recorded and scored every night, but the 5-minute decisions are no longer shown them or their count. On 12/23 the agent sold a condor because "all three opening reads say range" (-$79; the day trended), against a prompt that said none is proven. They come back as a tested table if harness test T20 finds one that beats the base rate. true = shown as on 12/22-12/23
 const AGENT_SLEEVE_LADDER        = true;               // 12/19 (Harrison: "What if we used the same logic that the apex algorithm uses" ... "Build that and then deploy"): the option book's trail-floor ladder moves the stop of the agent's share positions, in units of each trade's own stop distance, without the 25-minute no-arm cut; the target and time limit it states are replayed each night, not armed. false = stop, target and time limit as before
 const AGENT_SLEEVE_REST_HOLD_MIN = 10;                 // 12/18 (Harrison: 30 minutes is "to long of a wait"): an entry order unfilled this many minutes comes off the broker and stops holding budget; code watches its level instead. Half of the resting orders that filled on 12/16-12/17 filled within 8 minutes. 0 = an order holds its budget until it is replaced
@@ -1221,7 +1231,7 @@ module.exports = {
   TREND_ROLL_DTE, TREND_COOLDOWN_DAYS, TREND_MODE, TREND_RETIRE_LIVE, TREND_RETIRE_AFTER_ET, TREND_TICKERS, TREND_EXIT_MODE, TREND_CHANDELIER_ATR, TREND_CHANDELIER_CHECK_ET, TREND_MA_FAST, TREND_MA_SLOW, TREND_RSI_MIN, TREND_RSI_MAX, TREND_OVEREXT_ATR, TREND_BREADTH_MIN,
   TREND_CUTOFF_ET, TREND_RISK_BUDGET, TREND_TRAIL_ARM_PCT, TREND_STOP_UNDL_PCT, TREND_STOP_PCT, TREND_ATR_STOP_MULT, TREND_USTOP_FLOOR, TREND_USTOP_CEIL, TREND_STALE_DAYS, TREND_STALE_PEAK, TREND_TRAIL_GIVEBACK_PCT,
   QMOM_ENABLED, QMOM_MODE, QMOM_TICKER, QMOM_NOTIONAL_PCT, QMOM_ALLOW_SHORT,
-  AGENT_SLEEVE_ENABLED, AGENT_SLEEVE_MODE, AGENT_SLEEVE_MODEL, AGENT_SLEEVE_EFFORT, AGENT_SLEEVE_PLAN_MODEL, AGENT_SLEEVE_NOTIONAL_PCT, AGENT_SLEEVE_DAY_LOSS_R, AGENT_SLEEVE_REST_HOLD_MIN, AGENT_SLEEVE_LADDER, AGENT_SLEEVE_DAY_READ, AGENT_SLEEVE_DAY_READ_SHOWN, AGENT_SLEEVE_DAY_SIZE, AGENT_SLEEVE_NO_CHASE, AGENT_SLEEVE_OPTIONS, AGENT_SLEEVE_STOCKS, AGENT_SLEEVE_WATCH, AGENT_SLEEVE_HISTORY, AGENT_SLEEVE_OPT_TEST, AGENT_SLEEVE_FAST, AGENT_SLEEVE_FAST_MODEL,
+  AGENT_SLEEVE_ENABLED, AGENT_SLEEVE_MODE, AGENT_SLEEVE_MODEL, AGENT_SLEEVE_EFFORT, AGENT_SLEEVE_PLAN_MODEL, AGENT_SLEEVE_NOTIONAL_PCT, AGENT_SLEEVE_DAY_LOSS_R, AGENT_SLEEVE_REST_HOLD_MIN, AGENT_SLEEVE_LADDER, AGENT_SLEEVE_DAY_READ, AGENT_SLEEVE_DAY_READ_SHOWN, AGENT_SLEEVE_DAY_SIZE, AGENT_SLEEVE_NO_CHASE, AGENT_SLEEVE_KNOW, AGENT_SLEEVE_GROUP_CAP_PCT, AGENT_SLEEVE_OPTIONS, AGENT_SLEEVE_STOCKS, AGENT_SLEEVE_WATCH, AGENT_SLEEVE_HISTORY, AGENT_SLEEVE_OPT_TEST, AGENT_SLEEVE_FAST, AGENT_SLEEVE_FAST_MODEL,
   SIP_ENABLED, SIP_MODE, SIP_SLEEVE_USD, SIP_OPT_BP_RESERVE,
   SIP_EXIT_MODE, SIP_LOCK_AT_R, SIP_LOCK_FLOOR_R, SIP_TRAIL_FROM_R, SIP_TRAIL_R, SIP_HARD_CAP_R, SIP_USE_OTO, SIP_CHASE_LATE, SIP_STOP_BASE, SIP_COST_ENTRY_ATR, SIP_COST_EXIT_ATR, SIP_COST_CLOSE_ATR, SIP_STOP_MODE, SIP_NOISE_MULT,
   EODM_ENABLED, EODM_TICKERS, EODM_ENTRY_START_ET, EODM_ENTRY_END_ET, EODM_EXIT_ET, EODM_REQUIRE_NEG_GAMMA, EODM_HOLD_MIN, EODM_MODE,

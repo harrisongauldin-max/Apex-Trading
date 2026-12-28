@@ -142,9 +142,9 @@ const world = (o = {}) => { const pxFor = Object.assign({ SPY: () => 720, DIA: (
     { const s = S(w), p = callAt(w, "10:05").packet, st = p.stocks_you_can_hold, ai = st.rows.find(r => r[0] === "AAPL");
       H.ok(s.book.AAPL && !(s.chased || []).length && ai[st.columns.indexOf(A.MOVE_COL)] === null && p.today.no_chase.on === false && w.logs.some(l => /no-chase: no symbol has 14 full sessions of 15-minute bars — the gate refuses nothing today/.test(l)),
         "no history: the column is empty, nothing is refused, and the log says so"); }
-    A.CFG.NO_CHASE = false;
+    A.CFG.NO_CHASE = false; A.CFG.KNOW.tod = false;   // 12/28: the time-of-day tables are built from the same read, so both are off here
     w = world({ pxFor: { AAPL: path(250, 0.010) }, script: byTime({ "10:05": { orders: [order("AAPL", "long", 250)], reason: "joining" } }) });
-    await w.run(540, 612);
+    await w.run(540, 612); A.CFG.KNOW.tod = true;
     { const s = S(w), p = callAt(w, "10:05").packet;
       H.ok(s.book.AAPL && !p.stocks_you_can_hold.columns.includes(A.MOVE_COL) && !("no_chase" in p.today) && !("no_chase_gate" in p.record) && !(w.intraReqs || []).some(x => x.split(",").length === 18) && !(s.chased || []).length && !/no-chase/.test(w.logs.join(" ")),
         "AGENT_SLEEVE_NO_CHASE = false: no column, no request for the history, no refusal, nothing noted (the prompt's paragraph is built from the constant at load)"); }
