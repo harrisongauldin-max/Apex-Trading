@@ -675,6 +675,7 @@ async function runScan() {
 
     await checkScaleIns();
 
+    require('./state').expireAgentMacro(MACRO_MAX_AGE_MIN);   // 12/28 (L66): a stale stored signal is replaced at its source, for every reader
     const agentMacroForAuth = state._agentMacro;
     const agentAuthAge = agentMacroForAuth?.timestamp
       ? (Date.now() - new Date(agentMacroForAuth.timestamp).getTime()) / 60000 : 999;

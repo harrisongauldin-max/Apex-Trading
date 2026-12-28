@@ -131,7 +131,7 @@ const { getAgentMacroAnalysis, initAgent,
 const { getRegimeRulebook, INSTRUMENT_CONSTRAINTS }       = require('./entryEngine');
 const { executeCreditSpread }                             = require('./execution');
 const { getTimeAdjustedStop, getTimeOfDayAnalysis }       = require('./exitEngine');
-const { getMacroNews, getUpcomingMacroEvents }            = require('./market');
+const { getMacroNews, getMacroForReports, getUpcomingMacroEvents } = require('./market');
 const { getDrawdownProtocol, getPnLByTicker,
         getPnLBySector, getPnLByScoreRange, getTaxLog,
         getStreakAnalysis, countRecentDayTrades, isDayTrade,
@@ -290,6 +290,7 @@ async function initState() {
     }
   }
 
+  require('./state').expireAgentMacro(require('./constants').MACRO_MAX_AGE_MIN || 240);   // 12/28 (L66): before anything reads it
   if (state._agentMacro?.signal) {
     const modeMap = {
       "strongly bearish": "defensive", "bearish": "cautious", "mild bearish": "cautious",
@@ -2825,6 +2826,19 @@ initState().then(async () => {
     getMacroNews:        getMacroNews,
     calcRSI:             calcRSI,
   });
+
+  // 12/28 (L66): THE REPORTS WERE NEVER CONNECTED. initReporting() was defined and imported and never called, so the morning
+  // e-mail, the pre-market assessment and the after-hours context ran on stand-ins (macro {}, Fear & Greed 50, no VIX). Two
+  // of the three then failed on the empty macro: the pre-market e-mail was never sent and the after-hours context never
+  // completed. Connected here: the macro reading, in the form the reports may show (market.js getMacroForReports).
+  // NOT connected, on purpose:
+  //   getVIX              the reports would then WRITE state.vix every 15 minutes outside market hours, from after-hours VIXY
+  //                       quotes, and the scan's VIX logic (anchor, velocity baseline) has never run with that;
+  //   getFearAndGreed     nothing in a report shows it, and it would poll CNN all night from the same address the scan uses;
+  //   the Claude briefing it is a model call each morning by the old agent, which is switched off (and the monthly cap is Harrison's);
+  //   setReportingContext the reports only write to that object (their own copy of macro and Fear & Greed); pointing it at the
+  //                       scan's context would let a report overwrite what the scan reads.
+  initReporting({ getMacroNews: (opt) => getMacroForReports(state, opt) });
 
   initReconciler({
     state:             state,

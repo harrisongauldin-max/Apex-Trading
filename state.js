@@ -998,6 +998,31 @@ const FRESHNESS_EXPECT = {
   _vixSustained:  { max: 120,   scoring: true  },   // rolling VIX mean
 };
 
+// 12/28 (L66): THE STORED MACRO SIGNAL EXPIRES. state._agentMacro is the old Claude news agent's last output. On 12/28 it was
+// still the reading of 7/20: signal "mild bearish", mode "cautious", tradeType "none", vixOutlook "elevated_stable",
+// positionSizeMult 0.75, SPY levels 740/751. The scan's own macro context neutralises it for age (8/12), but about thirty
+// other lines read the object directly (the index score's vixOutlook and signal, the call fast-stop and thesis checks in
+// the exit engine, the VIX call gate, trade records) and none of those looks at its age. Checking age in thirty places is
+// thirty chances to miss one, so the object itself is replaced once it is older than maxAgeMin: every field carries the
+// value its readers already fall back to when the field is missing. The timestamp is kept, so the age shown on the
+// dashboard stays true, and what was replaced is kept in _was. A fresh agent result simply overwrites it.
+const AGENT_MACRO_NEUTRAL = Object.freeze({ signal: "neutral", confidence: "low", regime: "neutral", entryBias: "neutral", tradeType: "spread",
+  vixOutlook: "unknown", mode: "normal", modifier: 0, exitUrgency: "hold", positionSizeMult: 1.0 });
+function expireAgentMacro(maxAgeMin = 240, nowMs = Date.now()) {
+  try {
+    const m = state._agentMacro;
+    if (!m || m._expired || !m.timestamp) return false;
+    const t = Date.parse(m.timestamp);
+    if (!Number.isFinite(t) || (nowMs - t) / 60000 <= maxAgeMin) return false;
+    const was = {}; for (const k of ["signal", "confidence", "regime", "entryBias", "tradeType", "vixOutlook", "mode", "modifier", "exitUrgency", "positionSizeMult"]) if (m[k] !== undefined) was[k] = m[k];
+    state._agentMacro = Object.assign({}, AGENT_MACRO_NEUTRAL, { catalysts: [], timestamp: m.timestamp, _expired: true, _expiredAt: new Date(nowMs).toISOString(), _was: was });
+    const days = (nowMs - t) / 864e5;
+    logEvent("warn", `[MACRO] the stored macro signal is ${days >= 2 ? days.toFixed(0) + " days" : ((nowMs - t) / 36e5).toFixed(1) + " hours"} old (from ${String(m.timestamp).slice(0, 10)}): replaced with neutral values for every reader. It was: ${Object.entries(was).map(([k, v]) => k + " " + v).join(", ")}`);
+    markDirty();
+    return true;
+  } catch (_) { return false; }
+}
+
 let _lastFreshnessWarnAt = 0;
 function auditFreshness() {
   try {
@@ -1021,7 +1046,7 @@ function auditFreshness() {
 }
 
 module.exports = { state, markDirty, saveStateNow, flushStateIfDirty, logEvent, dataGatherActive, mrFadeActive, recordStandDown,
-                   markFresh, auditFreshness,
+                   markFresh, auditFreshness, expireAgentMacro, AGENT_MACRO_NEUTRAL,
                    redisSave, redisLoad, defaultState, saveDailyLogToRedis, saveTelemetryToRedis, saveOutcomesToRedis, fetchRecentOutcomeRows, getETDateStr,
                    restoreBuffersFromRedis, parseRedisBlob, rolloverBuffers,
                    writeJournalEntry, updateJournalExit, loadJournalDay, saveJournalDay, getJournalRange,

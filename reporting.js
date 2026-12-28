@@ -998,7 +998,7 @@ async function sendMorningBriefing() {
     const pdtUsed   = countRecentDayTrades();
     const pdtLeft   = Math.max(0, 3 - pdtUsed);
     // Fetch fresh macro + news at send time - don't rely on cached context
-    const freshMacro = await _getMacroNews();
+    const freshMacro = (await _getMacroNews({ headlines: true })) || {};   // 12/28 (L66): the morning e-mail is the one report that shows headlines
     _marketContext.macro = freshMacro;
     const macro = freshMacro;
 
@@ -1153,7 +1153,7 @@ async function sendMorningBriefing() {
       });
     }
     const headlinesHTML = storyItems.length > 0
-      ? divider + sectionHead(`Top Stories (${macro.sourceCount || 'Alpaca'})`) + storyItems.join('')
+      ? divider + sectionHead(macro.notScored ? `Newest company headlines (${macro.sourceCount || 'Alpaca'}) - not scored` : `Top Stories (${macro.sourceCount || 'Alpaca'})`) + storyItems.join('')
       : ''; // omit section entirely if truly nothing available
 
     // - Economic calendar -
@@ -1217,14 +1217,17 @@ async function sendMorningBriefing() {
 async function premarketAssessment() {
   // Always run - even with no positions, show macro outlook and day plan
   try {
-    const macro = await _getMacroNews();
+    const macro = (await _getMacroNews()) || {};
     _marketContext.macro = macro;
     const fg   = await _getFearGreed();
     const vix  = await _getVIX();
     if (vix) state.vix = vix;
     _marketContext.fearGreed = fg;
+    // 12/28 (L66): with no macro signal this printed "Macro:undefined", and the e-mail below threw on macro.signal.toUpperCase()
+    // in its subject and its MACRO tile, so the pre-market e-mail was never sent, with or without positions.
+    const macroLabel = macro.signal ? String(macro.signal).toUpperCase() : 'NOT SCORED';
 
-    logEvent("scan", `[PREMARKET] Assessing ${state.positions.length} positions | VIX:${state.vix} | Macro:${macro.signal}`);
+    logEvent("scan", `[PREMARKET] Assessing ${state.positions.length} positions | VIX:${state.vix} | Macro:${macro.signal || 'not scored'}`);
 
     // Assess each position - build recommendation
     const assessments = [];
@@ -1315,7 +1318,7 @@ async function premarketAssessment() {
       const watches = assessments.filter(a => a.recommendation === "WATCH");
       const holds  = assessments.filter(a => a.recommendation === "HOLD");
       const subject = assessments.length === 0
-        ? `APEX Pre-Market - No Positions | ${macro.signal.toUpperCase()} | ${new Date().toLocaleDateString()}`
+        ? `APEX Pre-Market - No Positions | Macro ${macroLabel} | ${new Date().toLocaleDateString()}`
         : closes.length
         ? `APEX Pre-Market - ${closes.length} CLOSE, ${watches.length} WATCH | ${new Date().toLocaleDateString()}`
         : `APEX Pre-Market - All Clear | ${new Date().toLocaleDateString()}`;
@@ -1345,7 +1348,7 @@ async function premarketAssessment() {
             </div>
             <div style="flex:1;text-align:center;padding:8px;border-right:1px solid #ccc">
               <div style="font-size:9px;color:#555;letter-spacing:1px">MACRO</div>
-              <div style="font-size:14px;font-weight:bold;color:${macro.mode==='aggressive'?'#006600':macro.mode==='defensive'?'#cc0000':'#333'}">${macro.signal.toUpperCase()}</div>
+              <div style="font-size:14px;font-weight:bold;color:${macro.mode==='aggressive'?'#006600':macro.mode==='defensive'?'#cc0000':'#333'}">${macroLabel}</div>
             </div>
             <div style="flex:1;text-align:center;padding:8px;border-right:1px solid #ccc">
               <div style="font-size:9px;color:#555;letter-spacing:1px">CLOSE</div>
@@ -1392,10 +1395,12 @@ async function updateAfterHoursContext() {
   if (isMarketHours()) return; // market scan handles this during hours
   try {
     // - Macro / sentiment context -
-    const macro = await _getMacroNews();
+    const macro = (await _getMacroNews()) || {};
     _marketContext.macro = macro;
-    if (macro.mode !== "normal") {
-      logEvent("macro", `[AH] Overnight macro: ${macro.signal} - ${macro.triggers.slice(0,3).join(", ")}`);
+    // 12/28 (L66): with the stand-in macro ({}) the mode was undefined, which is "not normal", and macro.triggers.slice threw:
+    // this function has stopped here on every run, so no after-hours estimate was ever written. It needs a real mode to speak.
+    if (macro.mode && macro.mode !== "normal") {
+      logEvent("macro", `[AH] Overnight macro: ${macro.signal} - ${(macro.triggers || []).slice(0,3).join(", ")}`);
     }
     const fg = await _getFearGreed();
     _marketContext.fearGreed = fg;
@@ -1499,8 +1504,12 @@ async function updateAfterHoursContext() {
       }
     }
 
-    logEvent("scan", `[AH] Context updated | VIX:${state.vix} | F&G:${fg.score} | Macro:${macro.signal}`);
-    markDirty();
+    // 12/28 (L66): this line used to carry a Fear & Greed of 50 that nothing had measured. Now that the function completes it
+    // would also be written every 15 minutes all night, so it is logged, and state saved, only when there were positions to estimate.
+    if (state.positions.length > 0) {
+      logEvent("scan", `[AH] Context updated | VIX:${state.vix} | Macro:${macro.signal || 'not scored'}`);
+      markDirty();
+    }
   } catch(e) { console.error("[AH] Context update error:", e.message); }
 }
 

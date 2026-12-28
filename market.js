@@ -699,6 +699,18 @@ async function getMacroNews(stateRef = null) {
   }
 }
 
+// 12/28 (L66): what the report e-mails may show of the headline read. While the Claude news agent is off there is no macro
+// signal: the keyword count over company headlines is not one (L65), so the reports get no signal, no mode and no triggers,
+// and only the newest headlines when they ask for them (the morning e-mail does; the pre-market and after-hours reports do
+// not, so nothing is read or logged every 15 minutes overnight). With the agent on, the reports get the full reading.
+async function getMacroForReports(stateRef, opt = {}) {
+  if (require('./constants').AGENT_ENABLED !== false) return getMacroNews(stateRef);
+  const base = { signal: null, scoreModifier: 0, mode: "normal", triggers: [], topStories: [], sectorBearish: [], sectorBullish: [], headlines: [], sourceCount: null, notScored: true };
+  if (!opt || !opt.headlines) return base;
+  try { const k = await getMacroNews(stateRef); return Object.assign({}, base, { headlines: (k && k.headlines) || [], sourceCount: (k && k.sourceCount) || null }); }
+  catch (_) { return base; }
+}
+
 async function getFearAndGreed() {
   const cached = getCached("feargreed:v1");
   if (cached) return cached;
@@ -1470,7 +1482,7 @@ async function getVIXDailyCloses(limit = 252) {
 
 function setMarketContext(ctx) { marketContext = ctx; }
 module.exports = {
-  getCached, setCache, getMacroNews, getFearAndGreed, getMarketBreadth, computeBreadthLab,
+  getCached, setCache, getMacroNews, getMacroForReports, getFearAndGreed, getMarketBreadth, computeBreadthLab,
   getSyntheticPCR, getVolTermStructure, getCBOESKEW, getSentimentSignal,
   getDXY, getYieldCurve, getEarningsDate, getNewsForTicker, analyzeNews, getMarketauxNews, mxAllow, mxRefused, mxUsage, MX_BUDGET, MX_TICKER_MAX, MX_TICKER_TTL, MX_RETRY_MS,
   scoreArticle, hasWord, getAnalystActivity, getShortInterestSignal,
