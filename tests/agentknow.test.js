@@ -171,6 +171,13 @@ const callAt = (w, t) => w.modelCalls.find(c => c.packet && c.packet.time_et ===
     { const sys = sysOf(w.modelCalls[0].body).replace(/\s+/g, " "), rsys = sysOf(w.reviewCalls[0].body).replace(/\s+/g, " ");
       H.ok(/WHAT YOU KNOW\. `knowledge` is fixed for the day/.test(sys) && /No cap on a group has been set/.test(sys) && /`my_trades`/.test(sys) && /HYPOTHESIS CARDS\./.test(rsys) && /`weekly_letter`/.test(rsys) && /nothing is moved by it/.test(rsys),
         "the prompts: what the block is for, that no group cap is set, how to ask for its own trades; the review's cards, letter and allocation note"); }
+    // =============== 12/28: the owner's frame (Harrison: "it's not just my money. It's the agents") ===============
+    { const all = [A.SYSTEM.decide, A.SYSTEM.plan, A.SYSTEM.review].map(x => String(x).replace(/\s+/g, " "));
+      H.ok(C.AGENT_SLEEVE_OWNER === true && A.CFG.OWNER === true && all.every(x => /^You run this book as its owner\. The account is yours and Harrison's together/.test(x) && /THINK AS THE OWNER\./.test(x) && /Protect the capital first/.test(x) && /Patience is a position and so is conviction/.test(x)),
+        "the decision, the plan and the review all open as the owner of the book, with the owner's seven habits");
+      H.ok(all.every(x => !/the money is not real/.test(x) && !/as an experiment in learning by trial and error/.test(x) && /It is a paper account today, and the record you build in it decides what follows, so trade it as the real thing/.test(x)),
+        "\"the money is not real\" and \"an experiment\" are gone; that it is a paper account is still said, once, as a fact");
+      H.ok(all.every(x => /You are judged at 200 closed share trades/.test(x) && /a day with none teaches nothing and is a failed day/.test(x) && /each trade risks 0\.1% of the account/.test(x)), "how it is judged and the need for trades are as they were: the frame changed, no rule did"); }
   } catch (e) { H.ok(false, "agentknow.test crashed: " + (e && e.stack || e)); }
   H.done();
 })();

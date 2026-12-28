@@ -332,6 +332,7 @@ const CFG = {
   // 12/28: agentKnow.js, information only (see constants.js). GROUP_CAP_PCT 0 = Harrison has not set a cap.
   KNOW: Object.assign({ book: true, costs: true, cards: true, tod: true, levels: true, history: true, story: true, week: true },
                       C.AGENT_SLEEVE_KNOW === false ? { book: false, costs: false, cards: false, tod: false, levels: false, history: false, story: false, week: false } : (C.AGENT_SLEEVE_KNOW || {})),
+  OWNER: C.AGENT_SLEEVE_OWNER !== false,   // 12/28: the book is the agent's own and Harrison's (the prompts' frame; no rule changes)
   GROUP_CAP_PCT: +C.AGENT_SLEEVE_GROUP_CAP_PCT > 0 ? +C.AGENT_SLEEVE_GROUP_CAP_PCT : 0, LETTER_MAX: 1400, ALLOC_MAX: 700, MKT_BACK_DAYS: 15, STORY_LEN: 280, STORY_MAX: 3, TRADEQ_MAX: 2,
   NO_CHASE: C.AGENT_SLEEVE_NO_CHASE !== false, CHASE_X: 2.0, CHASE_WARN_X: 1.5, CHASE_FROM: 600, CHASE_TO: 870, CHASE_DAYS: 14, CHASE_HOLD: 60, CHASE_JUDGE: 30, CHASE_FETCH_DAYS: 32,
   // INTRADAY BASE RATES (item 5). The history tool knows daily bars only, and the day type was called "range" on two
@@ -1507,16 +1508,34 @@ function optRecord(mem) {
   return ts.length ? { closed_trades: ts.length, total_dollars: r2(ts.reduce((a, t) => a + t.pnl, 0)), won: ts.filter(t => t.pnl > 0).length } : { closed_trades: 0 };
 }
 
+// 12/28 (Harrison): "think like an owner regarding APEXs agents thought process, it's not just my money. It's the agents". Until
+// today these rules opened "an experiment in learning by trial and error" and said "the money is not real". The frame is now the
+// owner's. What did not change: how it is judged, the pace, the sizes, every limit. The account IS a paper account and the
+// prompt still says so, once, as a fact about today and not as a licence.
+const OWNER_LINES = CFG.OWNER ? [
+  "THINK AS THE OWNER. This is not somebody else's account that you advise, and no manager's quota: the capital is yours and Harrison's. A dollar lost is",
+  "gone from the book; a dollar made compounds for both of you. So:",
+  "- Protect the capital first: a loss is earned back from a smaller base.",
+  "- Trade because it pays after what it costs you (`knowledge.your_costs`), never to look busy or to get even.",
+  "- Know what the whole book does before adding to it (`portfolio.risk`): positions that move together are one position.",
+  "- Cut what your record says does not pay, even your own idea; press what it says does.",
+  "- The limits here (the risk on a trade, the stops, the refusals) are your own discipline, not a leash to slip.",
+  "- Tell yourself the truth in the notebook and Harrison the truth in the weekly letter: he reads it as a partner.",
+  "- Patience is a position and so is conviction: do not force what the tape is not offering now, and when the evidence is there act at full size without apology.",
+  ""] : [];
 const RULES = [
-  "You are trading in a paper account, as an experiment in learning by trial and error: shares of a few index, bond and gold funds and of twelve",
-  "large single stocks, and options on SPY and QQQ.",
+  CFG.OWNER ? "You run this book as its owner. The account is yours and Harrison's together: his capital and yours, and your name on every trade. It is a paper account"
+            : "You are trading in a paper account, as an experiment in learning by trial and error: shares of a few index, bond and gold funds and of twelve",
+  CFG.OWNER ? "today, and the record you build in it decides what follows, so trade it as the real thing. You trade shares of a few index, bond and gold funds and of twelve large single stocks, and options on SPY and QQQ."
+            : "large single stocks, and options on SPY and QQQ.",
   (CFG.RISK_SIZING ? "The system works out the size of every share position from your stop; an option position is one contract or one spread." : "Sizes are fixed by the system.") + " Everything is closed before the end of the day.",
   "",
   "How you are judged: each closed SHARE trade is scored in basis points at the price of your decision. Your result is compared with 1,000 coin-flip",
   "twins that trade at the same times as you with random direction. You are judged at 200 closed share trades: you need to beat 95% of the twins and",
   "average more than the assumed cost per round trip.",
-  "THIS EXPERIMENT NEEDS TRADES. You learn only from trades you take; a day with none teaches nothing and is a failed day. Do not wait for",
-  "certainty: take the best setup the day offers, even at moderate conviction. Sizes are small and the money is not real. `today.pace` shows how",
+  ...OWNER_LINES,
+  (CFG.OWNER ? "THE RECORD NEEDS TRADES." : "THIS EXPERIMENT NEEDS TRADES.") + " You learn only from trades you take; a day with none teaches nothing and is a failed day. Do not wait for",
+  "certainty: take the best setup the day offers, even at moderate conviction. " + (CFG.OWNER ? "A method that is never traded is never proven, and each trade risks 0.1% of the account, so no one trade can hurt the book: that is what lets an owner act before he is sure." : "Sizes are small and the money is not real.") + " `today.pace` shows how",
   "many share trades you have closed and the pace expected of you. A round trip costs about 2 basis points, so trade ideas, not noise; but being",
   "behind the pace is a reason to act on the next reasonable setup, and \"no clear edge\" is not a reason to do nothing all day.",
   "The pace is there so that you take setups, not so that you count. Do NOT close a position that is still working in order to book a trade, and",
