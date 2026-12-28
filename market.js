@@ -215,21 +215,54 @@ function getCached(key, ttl = SLOW_CACHE_TTL) {
 
 function setCache(key, data) { _slowCache.set(key, { data, ts: Date.now() }); return data; }
 
+// 12/28 (Harrison: "why do i keep getting emails from marketaux about hitting my daily limit"): the free plan allows 100
+// requests a day, and the bot reached it by about 12:30 pm ET on every session since at least 12/8 (the vendor's e-mail each
+// day), after which the Marketaux headlines were stale for the rest of the day. Nothing counted the requests, so which of the
+// two callers spent them was not known. Now: every request is counted by caller and by UTC day (kept in state, so a restart
+// does not lose the count), the day stops at MX_BUDGET, the per-ticker fallback has its own smaller share, and a refusal
+// from the vendor (402 or 429) ends the day's requests at once instead of being asked again.
+// The budget is 45 and not 90 because TWO Railway projects build and run this code, and each counts for itself: 2 x 45
+// stays under the plan's 100. One process needs at most 24 (the hourly headlines) + 20 (per ticker).
+const MX_BUDGET = 45, MX_TICKER_MAX = 20, MX_TICKER_TTL = 60 * 60 * 1000, MX_RETRY_MS = 10 * 60 * 1000;
+function mxUse(nowMs = Date.now()) {
+  const day = new Date(nowMs).toISOString().slice(0, 10);
+  if (!state._mxUse || state._mxUse.day !== day) {
+    const y = state._mxUse;
+    if (y && y.n) console.log(`[MARKETAUX] ${y.day}: ${y.n} requests (headlines ${y.macro || 0}, per-ticker ${y.ticker || 0})${y.held ? `, ${y.held} not sent (the day's budget)` : ""}${y.stopped ? "; the vendor refused one, so the rest of the day was not asked" : ""}`);
+    state._mxUse = { day, n: 0, macro: 0, ticker: 0, held: 0, stopped: false };
+  }
+  return state._mxUse;
+}
+// may this caller ("macro" | "ticker") send one request now? Counts it if so.
+function mxAllow(site, nowMs = Date.now()) {
+  const u = mxUse(nowMs);
+  if (u.stopped || u.n >= MX_BUDGET || (site === "ticker" && u.ticker >= MX_TICKER_MAX)) { u.held++; return false; }
+  u.n++; u[site] = (u[site] || 0) + 1; try { markDirty(); } catch (_) {}
+  return true;
+}
+// the vendor said no (402 payment required, 429 too many requests): nothing more today
+function mxRefused(status, nowMs = Date.now()) { if (status === 402 || status === 429) { const u = mxUse(nowMs); if (!u.stopped) { u.stopped = true; console.log(`[MARKETAUX] the vendor answered ${status} after ${u.n} requests today: no more are sent until tomorrow (UTC)`); } return true; } return false; }
+const mxUsage = () => Object.assign({ budget: MX_BUDGET, per_ticker_max: MX_TICKER_MAX }, mxUse());
+
 async function getMarketauxNews() {
   // 7/1 fix: use the reconciled module-level MARKETAUX_KEY (reads MARKETAUX_API_KEY || MARKETAUX_KEY)
   // instead of a local process.env.MARKETAUX_KEY shadow, which was keyless whenever only the
   // MARKETAUX_API_KEY name was set on Railway.
   if (!MARKETAUX_KEY) return [];
   // Return cached data if fresh enough
-  if (_marketauxCache.data.length > 0 && Date.now() - _marketauxCache.fetchedAt < MARKETAUX_CACHE_MS) {
+  // 12/28: an answer with no articles in it is an answer too (it was asked again on every call, because only a non-empty list counted as cached)
+  if (_marketauxCache.fetchedAt && Date.now() - _marketauxCache.fetchedAt < MARKETAUX_CACHE_MS) {
     return _marketauxCache.data;
   }
+  // 12/28: a failed or empty answer was asked again on the very next call; it now waits MX_RETRY_MS
+  if (_marketauxCache.failedAt && Date.now() - _marketauxCache.failedAt < MX_RETRY_MS) return _marketauxCache.data;
+  if (!mxAllow("macro")) return _marketauxCache.data;
   try {
     const url = `https://api.marketaux.com/v1/news/all?language=en&limit=20&api_token=${MARKETAUX_KEY}&filter_entities=true&must_have_entities=false`;
     const res  = await withTimeout(fetch(url), 8000);
-    if (!res.ok) return _marketauxCache.data; // return stale on error
+    if (!res.ok) { mxRefused(res.status); _marketauxCache.failedAt = Date.now(); return _marketauxCache.data; } // return stale on error
     const data = await res.json();
-    if (!data.data) return _marketauxCache.data;
+    if (!data.data) { _marketauxCache.failedAt = Date.now(); return _marketauxCache.data; }
     _marketauxCache = {
       fetchedAt: Date.now(),
       data: data.data.map(a => ({
@@ -244,6 +277,7 @@ async function getMarketauxNews() {
     return _marketauxCache.data;
   } catch(e) {
     console.log("[MARKETAUX] Fetch error:", e.message);
+    _marketauxCache.failedAt = Date.now();
     return _marketauxCache.data; // return stale on error
   }
 }
@@ -375,10 +409,18 @@ async function getNewsForTicker(ticker) {
 
     // Alpaca genuinely returned empty (not a dead connection) - try Marketaux with company name.
     // MARKETAUX_KEY is the reconciled module-level constant (reads MARKETAUX_API_KEY || MARKETAUX_KEY).
-    if (MARKETAUX_KEY) {
+    // 12/28: "genuinely empty" now means Alpaca ANSWERED with a news list that has nothing in it. A failed request (null:
+    // an HTTP error, a timeout) is not "no news" either, and was sent on to Marketaux every 10 minutes for every ticker.
+    // And one ticker is asked of Marketaux at most once an hour, whatever the answer was.
+    const answered = !!data && Array.isArray(data.news);
+    const mxKey = 'mxnews:' + ticker, mxHeld = getCached(mxKey, MX_TICKER_TTL);
+    if (mxHeld) return setCache('news:' + ticker, mxHeld.list);
+    if (MARKETAUX_KEY && answered && mxAllow("ticker")) {
       const name    = COMPANY_NAMES[ticker] || ticker;
       const url     = `https://api.marketaux.com/v1/news/all?search=${encodeURIComponent(name)}&language=en&limit=3&api_token=${MARKETAUX_KEY}`;
+      setCache(mxKey, { list: [] });                                        // asked: not again for an hour, whatever comes back (replaced below if it had news)
       const res     = await withTimeout(fetch(url), 6000);
+      if (!res.ok) mxRefused(res.status);
       if (res.ok) {
         const mxData = await res.json();
         if (mxData.data && mxData.data.length > 0) {
@@ -389,6 +431,7 @@ async function getNewsForTicker(ticker) {
             created_at: a.published_at || new Date().toISOString(),
             author:     a.source || "Marketaux",
           }));
+          setCache(mxKey, { list: normalized });
           return setCache('news:' + ticker, normalized);
         }
       }
@@ -1405,7 +1448,7 @@ function setMarketContext(ctx) { marketContext = ctx; }
 module.exports = {
   getCached, setCache, getMacroNews, getFearAndGreed, getMarketBreadth, computeBreadthLab,
   getSyntheticPCR, getVolTermStructure, getCBOESKEW, getSentimentSignal,
-  getDXY, getYieldCurve, getEarningsDate, getNewsForTicker, analyzeNews, getMarketauxNews,
+  getDXY, getYieldCurve, getEarningsDate, getNewsForTicker, analyzeNews, getMarketauxNews, mxAllow, mxRefused, mxUsage, MX_BUDGET, MX_TICKER_MAX, MX_TICKER_TTL, MX_RETRY_MS,
   scoreArticle, getAnalystActivity, getShortInterestSignal,
   getUpcomingMacroEvents, getMacroCalendarModifier, getPreMarketData,
   checkVIXVelocity, getVIXReversionDays, getVIX, getVixFields, getVIXDailyCloses, setMarketContext, registerMacroCallbacks,
