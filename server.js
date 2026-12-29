@@ -2866,12 +2866,12 @@ initState().then(async () => {
     }
   } catch (e) { logEvent("error", `[QMOM] could not start: ${e.message}`); }
 
-  // 12/29 (Harrison): the wide screen (wideScreen.js), a SHADOW prototype. Own 5 s clock; it acts once a minute, reads bars only.
+  // 12/29 (Harrison): the wide screen (wideScreen.js), a prototype. Own 5 s clock; it acts once a minute and reads bars only.
   try {
     const WS = require('./wideScreen');
     if (WS.CFG.ENABLED) {
       setInterval(() => { if (isShuttingDown || HANDOFF.isHeld()) return; WS.tick({ state, logEvent, markDirty }).catch(e => logEvent("warn", `[WIDE-SCREEN] ${e.message}`)); }, 5000);
-      logEvent("scan", `[WIDE-SCREEN] ON (SHADOW) - ${WS.SYMS.length} large caps in ${Object.keys(WS.GROUPS).length} sectors, once a minute: logs what it would promote, places no order, shows the agent nothing`);
+      logEvent("scan", `[WIDE-SCREEN] ON - ${WS.SYMS.length} large caps in ${Object.keys(WS.GROUPS).length} sectors, once a minute: names those trading at ${WS.CFG.RVOL_MIN}x the list's volume; no order, no model call; its names are ${require('./constants').AGENT_SLEEVE_WIDE !== false ? "offered to the agent sleeve" : "NOT offered to the agent sleeve (shadow)"}`);
     }
   } catch (e) { logEvent("error", `[WIDE-SCREEN] could not start: ${e.message}`); }
 

@@ -1,5 +1,6 @@
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════
-// WIDE SCREEN (12/29, prototype). SHADOW: it places no order and shows the agent nothing.
+// WIDE SCREEN (12/29, prototype). It reads bars: no order, no model call. Step 1 ran it as a shadow for an hour; from step 2
+// the same day the agent sleeve is offered its first names of the day (agentSleeve.js CFG.WIDE_ENABLED).
 //
 // Harrison, 12/29: "why dont we diversify?" ... "is there a way to show the stocks without using tokens? ... we still have
 // all the automated trading on apex with no agentic input. is there a way we can use that prebuilt plumbing" ... "every 5
@@ -16,7 +17,12 @@
 //                sessions (15-minute bars, interpolated inside a bar)
 //   move_x       its move from today's open / its average absolute move from the open by the same time over those
 //                sessions (signed: + up, - down). The same idea as the agent's no-chase column.
-// PROMOTED (shadow): rel_volume >= RVOL_MIN on HOLD consecutive minutes, once a symbol a day, at most MAX_DAY a day.
+//   vs_list      rel_volume / the median rel_volume of the whole list at that minute. 12/29, first morning: a holiday week,
+//                the whole market at about 0.6x its usual volume and the busiest name on the list at 1.03x. A fixed line on
+//                rel_volume names nobody on such a day and everybody on a day the whole market trades double (an index
+//                rebalance, an options expiry). What marks a stock as in play is its volume against the day's crowd.
+// PROMOTED: vs_list >= RVOL_MIN and rel_volume >= RVOL_FLOOR (at least its own usual volume) on HOLD consecutive minutes,
+// once a symbol a day, at most MAX_DAY a day.
 // Ranked on volume, not on the move: a screen that promotes whatever has moved most hands the agent the entries its
 // no-chase gate refuses. Published basis for volume as the key: Zarattini, Barbon and Aziz (2024), "A Profitable Day
 // Trading Strategy for the U.S. Equity Market" (stocks in play, ranked by relative volume). That paper is about the
@@ -36,7 +42,7 @@ const CFG = {
   // history ended in the middle of the alphabet. So long reads go a few symbols at a time, each well under the cap.
   BASE_CHUNK: 8, DAY_CHUNK: 20, BASE_OK_SHARE: 0.5,
   FROM: 585, TO: 930,                                      // promotions between 9:45 and 15:30 ET
-  RVOL_MIN: 2.0, HOLD: 2, MAX_DAY: 12,
+  RVOL_MIN: 2.0, RVOL_FLOOR: 1.0, HOLD: 2, MAX_DAY: 12, MED_MIN: 20,   // MED_MIN: fewest symbols with a reading for a median to mean anything
   CHECKS: [600, 630, 660, 690, 720, 750, 780, 810, 840, 870, 900, 930],   // the half-hour table
   LOG_TOP: 5,
 };
@@ -115,20 +121,29 @@ function reading(d, base, m) {
   const uc = usualAt(base.cum, m), um = usualAt(base.mv, m);
   return { p: x.c, from_open_pct: pct(x.c, d.open), rel_volume: uc > 0 ? r2(x.cum / uc) : null, move_x: um > 0 ? r2((x.c / d.open - 1) / um) : null };
 }
+// the list's median rel_volume at minute m (null with fewer than MED_MIN readings)
+function medianAt(days, bases, m) {
+  const v = []; for (const k of Object.keys(days)) { const r = reading(days[k], bases[k], m); if (r && r.rel_volume != null) v.push(r.rel_volume); }
+  if (v.length < CFG.MED_MIN) return null;
+  v.sort((a, b) => a - b); const h = v.length >> 1;
+  return v.length % 2 ? v[h] : (v[h - 1] + v[h]) / 2;
+}
+const vsList = (r, med) => (r && r.rel_volume != null && med > 0 ? r2(r.rel_volume / med) : null);
 // every promotion of the day up to minute `upTo`, in time order. days: { sym: dayOf }, bases: { sym: baselineOf }
 function promotions(days, bases, upTo) {
   const out = [], run = {}, done = new Set(), last = Math.min(upTo, CFG.TO);
   for (let m = CFG.FROM; m <= last; m++) {
-    const hits = [];
+    const hits = [], med = medianAt(days, bases, m);
+    if (med == null) continue;
     for (const k of Object.keys(days)) {
       if (done.has(k)) continue;
       const d = days[k], x = at(d, m);
       if (!x || x.e !== m) { continue; }                                // no bar closed this minute: neither a hit nor a break
-      const r = reading(d, bases[k], m);
-      if (r && r.rel_volume != null && r.rel_volume >= CFG.RVOL_MIN) { run[k] = (run[k] || 0) + 1; if (run[k] >= CFG.HOLD) hits.push({ m, sym: k, group: GROUP_OF[k] || "", ...r }); }
+      const r = reading(d, bases[k], m), vl = vsList(r, med);
+      if (vl != null && vl >= CFG.RVOL_MIN && r.rel_volume >= CFG.RVOL_FLOOR) { run[k] = (run[k] || 0) + 1; if (run[k] >= CFG.HOLD) hits.push({ m, sym: k, group: GROUP_OF[k] || "", ...r, vs_list: vl, list_median: r2(med) }); }
       else run[k] = 0;
     }
-    for (const h of hits.sort((a, b) => b.rel_volume - a.rel_volume)) { if (out.length >= CFG.MAX_DAY) return out; done.add(h.sym); out.push(h); }
+    for (const h of hits.sort((a, b) => b.vs_list - a.vs_list)) { if (out.length >= CFG.MAX_DAY) return out; done.add(h.sym); out.push(h); }
   }
   return out;
 }
@@ -138,20 +153,20 @@ function fwd(d, m, mins, closeAt) {
 }
 const sgn = (x) => (x > 0 ? 1 : x < 0 ? -1 : 0);
 const csv = (rows) => rows.map(r => r.map(v => (v == null ? "" : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v)).join(",")).join("\n") + "\n";
-const TABLE_COLS = ["day", "time", "symbol", "group", "price", "from_open_pct", "rel_volume", "move_x", "last_30min_pct", "promoted_at", "next_30min_pct", "next_60min_pct", "to_close_pct"];
-const PROMO_COLS = ["day", "time", "symbol", "group", "price", "rel_volume", "move_x", "from_open_pct", "next_30min_pct", "next_60min_pct", "to_close_pct", "with_move_30min_pct", "with_move_60min_pct", "with_move_to_close_pct"];
+const TABLE_COLS = ["day", "time", "symbol", "group", "price", "from_open_pct", "rel_volume", "vs_list", "move_x", "last_30min_pct", "promoted_at", "next_30min_pct", "next_60min_pct", "to_close_pct"];
+const PROMO_COLS = ["day", "time", "symbol", "group", "price", "rel_volume", "vs_list", "list_median", "move_x", "from_open_pct", "next_30min_pct", "next_60min_pct", "to_close_pct", "with_move_30min_pct", "with_move_60min_pct", "with_move_to_close_pct"];
 function tableCSV(day, days, bases, promos, upTo) {
   const closeAt = 570 + TT.sessionMinutes(day), pa = {}; for (const p of promos) pa[p.sym] = hhmm(p.m);
   const rows = [TABLE_COLS];
-  for (const m of CFG.CHECKS) { if (m > upTo || m > closeAt) break;
+  for (const m of CFG.CHECKS) { if (m > upTo || m > closeAt) break; const med = medianAt(days, bases, m);
     for (const k of Object.keys(days).sort()) { const d = days[k], r = reading(d, bases[k], m); if (!r) continue; const ago = at(d, m - 30);
-      rows.push([day, hhmm(m), k, GROUP_OF[k] || "", r.p, r.from_open_pct, r.rel_volume, r.move_x, ago ? pct(r.p, ago.c) : null, pa[k] || "", fwd(d, m, 30, Math.min(upTo, closeAt)), fwd(d, m, 60, Math.min(upTo, closeAt)), upTo >= closeAt ? fwd(d, m, null, closeAt) : null]); } }
+      rows.push([day, hhmm(m), k, GROUP_OF[k] || "", r.p, r.from_open_pct, r.rel_volume, vsList(r, med), r.move_x, ago ? pct(r.p, ago.c) : null, pa[k] || "", fwd(d, m, 30, Math.min(upTo, closeAt)), fwd(d, m, 60, Math.min(upTo, closeAt)), upTo >= closeAt ? fwd(d, m, null, closeAt) : null]); } }
   return csv(rows);
 }
 function promoCSV(day, days, promos, upTo) {
   const closeAt = 570 + TT.sessionMinutes(day), lim = Math.min(upTo, closeAt), rows = [PROMO_COLS];
   for (const p of promos) { const d = days[p.sym], s = sgn(p.from_open_pct), f30 = fwd(d, p.m, 30, lim), f60 = fwd(d, p.m, 60, lim), fc = upTo >= closeAt ? fwd(d, p.m, null, closeAt) : null, w = (x) => (x == null || !s ? null : r2(s * x));
-    rows.push([day, hhmm(p.m), p.sym, p.group, p.p, p.rel_volume, p.move_x, p.from_open_pct, f30, f60, fc, w(f30), w(f60), w(fc)]); }
+    rows.push([day, hhmm(p.m), p.sym, p.group, p.p, p.rel_volume, p.vs_list, p.list_median, p.move_x, p.from_open_pct, f30, f60, fc, w(f30), w(f60), w(fc)]); }
   return csv(rows);
 }
 
@@ -182,7 +197,7 @@ async function loadBase(day, log, state) {
   const { bars, failed } = await fetchChunked(SYMS, start, end, "15Min", CFG.BASE_CHUNK), out = {};
   for (const k of SYMS) { const b = baselineOf(bars[k], day); if (b) out[k] = slim(b); }
   const n = Object.keys(out).length, ok = n >= SYMS.length * CFG.BASE_OK_SHARE;
-  if (log) log(ok ? "scan" : "warn", `[WIDE-SCREEN] baseline: ${n} of ${SYMS.length} symbols have ${CFG.BASE_MIN_DAYS}+ full sessions of 15-minute history${n ? ` (most: ${Math.max(...Object.values(out).map(b => b.n))} sessions)` : ""}${failed.length ? `; ${failed.length} could not be read` : ""}${ok ? "" : ": too few, it is read again next minute"} | SHADOW: no order, nothing shown to the agent`);
+  if (log) log(ok ? "scan" : "warn", `[WIDE-SCREEN] baseline: ${n} of ${SYMS.length} symbols have ${CFG.BASE_MIN_DAYS}+ full sessions of 15-minute history${n ? ` (most: ${Math.max(...Object.values(out).map(b => b.n))} sessions)` : ""}${failed.length ? `; ${failed.length} could not be read` : ""}${ok ? "" : ": too few, it is read again next minute"} | reads bars only: no order, no model call`);
   if (!ok) return null;
   if (state) state._wideBase = { day, bases: out };
   return out;
@@ -217,14 +232,14 @@ async function tick({ state, logEvent, markDirty, now = Date.now() } = {}) {
     for (const q of promos) {
       if (_m.logged.has(q.sym)) continue; _m.logged.add(q.sym);
       if (q.m < upTo - 3) continue;                                    // found on a re-read after a restart: already logged by the process before
-      log("scan", `[WIDE-SCREEN] would promote ${q.sym} (${q.group}) at ${hhmm(q.m)}: ${q.rel_volume}x its usual volume, ${q.from_open_pct >= 0 ? "+" : ""}${q.from_open_pct}% from the open${q.move_x != null ? ` (${Math.abs(q.move_x)}x its usual move)` : ""} at ${q.p} | SHADOW (${promos.indexOf(q) + 1} of at most ${CFG.MAX_DAY} today)`);
+      log("scan", `[WIDE-SCREEN] promoted ${q.sym} (${q.group}) at ${hhmm(q.m)}: ${q.rel_volume}x its usual volume, ${q.vs_list}x the list's median (${q.list_median}x), ${q.from_open_pct >= 0 ? "+" : ""}${q.from_open_pct}% from the open${q.move_x != null ? ` (${Math.abs(q.move_x)}x its usual move)` : ""} at ${q.p} | ${promos.indexOf(q) + 1} of at most ${CFG.MAX_DAY} today`);
     }
     if (CFG.CHECKS.includes(upTo) && _m.topAt !== upTo) {
       _m.topAt = upTo;
-      const top = Object.keys(days).map(k => ({ k, r: reading(days[k], _m.bases[k], upTo) })).filter(x => x.r && x.r.rel_volume != null).sort((a, b) => b.r.rel_volume - a.r.rel_volume).slice(0, CFG.LOG_TOP);
-      log("scan", `[WIDE-SCREEN] ${hhmm(upTo)} top by volume: ${top.map(x => `${x.k} ${x.r.rel_volume}x ${x.r.from_open_pct >= 0 ? "+" : ""}${x.r.from_open_pct}%`).join(", ") || "none"} | ${Object.keys(days).length} symbols read, ${promos.length} promoted so far`);
+      const top = Object.keys(days).map(k => ({ k, r: reading(days[k], _m.bases[k], upTo) })).filter(x => x.r && x.r.rel_volume != null).sort((a, b) => b.r.rel_volume - a.r.rel_volume).slice(0, CFG.LOG_TOP), med = medianAt(days, _m.bases, upTo);
+      log("scan", `[WIDE-SCREEN] ${hhmm(upTo)} top by volume: ${top.map(x => `${x.k} ${x.r.rel_volume}x ${x.r.from_open_pct >= 0 ? "+" : ""}${x.r.from_open_pct}%`).join(", ") || "none"} | list median ${med != null ? r2(med) + "x" : "n/a"} | ${Object.keys(days).length} symbols read, ${promos.length} promoted so far`);
     }
-    if (state) { state._wideScreen = { day: p.day, at: hhmm(upTo), symbols: Object.keys(days).length, baseline: Object.keys(_m.bases).length, promoted: promos.map(q => ({ at: hhmm(q.m), sym: q.sym, group: q.group, p: q.p, rel_volume: q.rel_volume, move_x: q.move_x, from_open_pct: q.from_open_pct })) }; if (markDirty) markDirty(); }
+    if (state) { state._wideScreen = { day: p.day, at: hhmm(upTo), symbols: Object.keys(days).length, baseline: Object.keys(_m.bases).length, promoted: promos.map(q => ({ at: hhmm(q.m), sym: q.sym, group: q.group, p: q.p, rel_volume: q.rel_volume, vs_list: q.vs_list, move_x: q.move_x, from_open_pct: q.from_open_pct })) }; if (markDirty) markDirty(); }
     _m.err = 0;
   } catch (e) {
     _m.err = (_m.err || 0) + 1;
@@ -244,7 +259,7 @@ async function eodFiles(day, now = Date.now(), state = null) {
   const promos = promotions(days, _m.bases, upTo);
   return [{ filename: `argo-widescreen-${day}.csv`, text: tableCSV(day, days, _m.bases, promos, upTo) }, { filename: `argo-widescreen-promoted-${day}.csv`, text: promoCSV(day, days, promos, upTo) }];
 }
-const status = (state) => { const w = state && state._wideScreen; return w ? { day: w.day, at: w.at, symbols: w.symbols, baseline: w.baseline, promoted: (w.promoted || []).length, shadow: true } : { day: null, shadow: true, enabled: CFG.ENABLED }; };
+const status = (state) => { const w = state && state._wideScreen; return w ? { day: w.day, at: w.at, symbols: w.symbols, baseline: w.baseline, promoted: (w.promoted || []).length, offered_to_agent: C.AGENT_SLEEVE_WIDE !== false } : { day: null, enabled: CFG.ENABLED, offered_to_agent: C.AGENT_SLEEVE_WIDE !== false }; };
 
-module.exports = { CFG, GROUPS, GROUP_OF, SYMS, baselineOf, usualAt, dayOf, at, reading, promotions, fwd, tableCSV, promoCSV, fetchChunked, TABLE_COLS, PROMO_COLS, tick, eodFiles, status, openISO,
+module.exports = { CFG, GROUPS, GROUP_OF, SYMS, baselineOf, usualAt, dayOf, at, reading, medianAt, promotions, fwd, tableCSV, promoCSV, fetchChunked, TABLE_COLS, PROMO_COLS, tick, eodFiles, status, openISO,
   _setFetch: (f) => { _fetch = f || null; }, _reset: () => { _m = fresh(null); _busy = false; } };

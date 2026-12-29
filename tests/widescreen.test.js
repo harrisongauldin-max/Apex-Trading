@@ -51,29 +51,42 @@ const mins1 = (to, volFn, priceFn, open = 100) => { const b = []; for (let m = 5
     const dB = W.dayOf(mins1(700, () => 100, flat), DAY);                                                   // usual volume: never
     // C: 2.05x at 9:45 on one burst, back under 2x a minute later, then twice two heavy minutes from 10:30
     const cVol = (m) => (m < 585 ? 205 : m >= 630 && m < 700 ? 600 : 10), dC = W.dayOf(mins1(700, cVol, flat), DAY);
-    const bases = { AAA: base, BBB: base, CCC: base }, dset = { AAA: dA, BBB: dB, CCC: dC };
+    // the crowd: five names at exactly their usual volume, so the list's median is 1 and vs_list equals rel_volume
+    W.CFG.MED_MIN = 5;
+    const crowd = (o, b, to = 700) => { for (let i = 1; i <= 5; i++) { o["F" + i] = W.dayOf(mins1(to, () => 100, flat), DAY); b["F" + i] = base; } return o; };
+    const bases = { AAA: base, BBB: base, CCC: base }, dset = crowd({ AAA: dA, BBB: dB, CCC: dC }, bases);
+    H.ok(W.medianAt(dset, bases, 600) === 1 && W.medianAt({ AAA: dA, BBB: dB }, bases, 600) === null, "the list's median volume reading at a minute; with too few names there is none");
     const pr = W.promotions(dset, bases, 700);
-    H.ok(pr.length === 2 && pr[0].sym === "AAA" && pr[0].m === 586 && pr[0].rel_volume === 3, "three times its usual volume from the open: promoted at 9:46, the second minute it held (never before 9:45)");
+    H.ok(pr.length === 2 && pr[0].sym === "AAA" && pr[0].m === 586 && pr[0].rel_volume === 3 && pr[0].vs_list === 3 && pr[0].list_median === 1, "three times the list's volume from the open: promoted at 9:46, the second minute it held (never before 9:45)");
     const rc585 = W.reading(dC, base, 585), rc586 = W.reading(dC, base, 586);
     H.ok(rc585.rel_volume >= 2 && rc586.rel_volume < 2 && pr[1].sym === "CCC" && pr[1].m > 630 && W.reading(dC, base, pr[1].m - 1).rel_volume >= 2 && W.reading(dC, base, pr[1].m - 2).rel_volume < 2,
       "one minute over the line is not a promotion: it must hold two minutes running (CCC: over at 9:45, under at 9:46, promoted only once it held later)");
     H.ok(!pr.some(p => p.sym === "BBB") && W.promotions(dset, bases, 585).length === 0 && W.promotions(dset, bases, 586).length === 1, "usual volume is never promoted; the list as of a minute holds only what had happened by then");
     { const gap = { open: dA.open, mins: dA.mins.filter(x => x.e !== 586) };                                 // no bar closed at 9:46
-      H.ok(W.promotions({ AAA: gap }, bases, 700)[0].m === 587, "a minute with no bar neither counts nor breaks the run"); }
+      H.ok(W.promotions(crowd({ AAA: gap }, {}), bases, 700)[0].m === 587, "a minute with no bar neither counts nor breaks the run"); }
     { const was = W.CFG.MAX_DAY; W.CFG.MAX_DAY = 1; const one = W.promotions(dset, bases, 700); W.CFG.MAX_DAY = was;
       H.ok(one.length === 1 && one[0].sym === "AAA", "at most MAX_DAY a day, first come"); }
     { const late = W.dayOf(mins1(960, (m) => (m < 935 ? 100 : 20000), flat), DAY);
-      H.ok(W.promotions({ AAA: late }, bases, 960).length === 0, "nothing is promoted after 15:30"); }
-    { const two = W.promotions({ AAA: dA, DDD: W.dayOf(mins1(700, () => 500, flat), DAY) }, { AAA: base, DDD: base }, 700);
+      H.ok(W.promotions(crowd({ AAA: late }, {}, 960), bases, 960).length === 0, "nothing is promoted after 15:30"); }
+    { const b2 = { AAA: base, DDD: base }, two = W.promotions(crowd({ AAA: dA, DDD: W.dayOf(mins1(700, () => 500, flat), DAY) }, b2), b2, 700);
       H.ok(two.length === 2 && two[0].sym === "DDD" && two[1].sym === "AAA" && two[0].m === two[1].m, "two in the same minute: the heavier volume first"); }
+    // the crowd decides: a quiet market and a busy one
+    { const q = {}, qb = {}; for (let i = 1; i <= 6; i++) { q["Q" + i] = W.dayOf(mins1(700, () => 50, flat), DAY); qb["Q" + i] = base; }                 // everyone at half volume
+      q.HOT = W.dayOf(mins1(700, () => 120, flat), DAY); qb.HOT = base; q.WARM = W.dayOf(mins1(700, () => 90, flat), DAY); qb.WARM = base;
+      const pq = W.promotions(q, qb, 700);
+      H.ok(pq.length === 1 && pq[0].sym === "HOT" && pq[0].rel_volume === 1.2 && pq[0].vs_list === 2.4 && pq[0].list_median === 0.5, "a quiet day (12/29: the whole list near 0.6x): a name at 1.2x its usual is 2.4x the crowd and is promoted; one at 0.9x is 1.8x the crowd but under its own usual volume and is not", JSON.stringify(pq.map(x => [x.sym, x.rel_volume, x.vs_list])));
+      const bz = {}, bb = {}; for (let i = 1; i <= 6; i++) { bz["B" + i] = W.dayOf(mins1(700, () => 250, flat), DAY); bb["B" + i] = base; }             // everyone at 2.5x (an expiry, a rebalance)
+      bz.REAL = W.dayOf(mins1(700, () => 600, flat), DAY); bb.REAL = base;
+      const pb = W.promotions(bz, bb, 700);
+      H.ok(pb.length === 1 && pb[0].sym === "REAL" && pb[0].rel_volume === 6 && pb[0].vs_list === 2.4, "a day the whole market trades 2.5x its usual: nobody is promoted for that alone, only the name at twice the crowd", JSON.stringify(pb.map(x => [x.sym, x.rel_volume, x.vs_list]))); }
 
     // ── the files ──
     const whole = { AAA: W.dayOf(mins1(960, () => 300, up), DAY), BBB: W.dayOf(mins1(960, () => 100, flat), DAY), DWN: W.dayOf(mins1(960, () => 300, (m) => 100 * (1 - 0.0004 * (m - 569))), DAY) };
-    const wb = { AAA: base, BBB: base, DWN: base }, wp = W.promotions(whole, wb, 960);
+    const wb = { AAA: base, BBB: base, DWN: base }; crowd(whole, wb, 960); const wp = W.promotions(whole, wb, 960);
     const tab = W.tableCSV(DAY, whole, wb, wp, 960).trim().split("\n").map(l => l.split(",")), pc = W.promoCSV(DAY, whole, wp, 960).trim().split("\n").map(l => l.split(","));
     const col = (t, n) => t[0].indexOf(n), rowOf = (t, time, sym) => t.find(r => r[1] === time && r[2] === sym);
-    H.ok(tab[0].join(",") === W.TABLE_COLS.join(",") && tab.length === 1 + 12 * 3 && rowOf(tab, "10:00", "AAA")[col(tab, "rel_volume")] === "3" && rowOf(tab, "10:00", "AAA")[col(tab, "promoted_at")] === "9:46" && rowOf(tab, "10:00", "BBB")[col(tab, "promoted_at")] === "",
-      "the table has one row a symbol at each half-hour check from 10:00 to 15:30, with both readings and when it was promoted");
+    H.ok(tab[0].join(",") === W.TABLE_COLS.join(",") && tab.length === 1 + 12 * 8 && rowOf(tab, "10:00", "AAA")[col(tab, "rel_volume")] === "3" && rowOf(tab, "10:00", "AAA")[col(tab, "vs_list")] === "3" && rowOf(tab, "10:00", "BBB")[col(tab, "vs_list")] === "1" && rowOf(tab, "10:00", "AAA")[col(tab, "promoted_at")] === "9:46" && rowOf(tab, "10:00", "BBB")[col(tab, "promoted_at")] === "",
+      "the table has one row a symbol at each half-hour check from 10:00 to 15:30, with the readings and when it was promoted");
     { const r = rowOf(tab, "10:00", "AAA"), p0 = up(599), want = (m) => String(Math.round((up(m - 1) / p0 - 1) * 10000) / 100);
       H.ok(r[col(tab, "next_30min_pct")] === want(630) && r[col(tab, "next_60min_pct")] === want(660) && r[col(tab, "to_close_pct")] === want(960) && rowOf(tab, "15:30", "AAA")[col(tab, "next_60min_pct")] === "" && rowOf(tab, "15:30", "AAA")[col(tab, "next_30min_pct")] === want2(930, 960),
         "each row carries what the price did over the next 30 and 60 minutes and to the close; a window that runs past the close is blank");
@@ -82,10 +95,11 @@ const mins1 = (to, volFn, priceFn, open = 100) => { const b = []; for (let m = 5
       H.ok(pc[0].join(",") === W.PROMO_COLS.join(",") && pc.length === 3 && +a[c("next_30min_pct")] > 0 && a[c("with_move_30min_pct")] === a[c("next_30min_pct")] && +d[c("next_30min_pct")] < 0 && +d[c("with_move_30min_pct")] === -(+d[c("next_30min_pct")]) && +d[c("with_move_to_close_pct")] > 0,
         "the promoted file scores each name in the direction it was already moving: a faller that kept falling counts as with the move"); }
     { const part = W.tableCSV(DAY, whole, wb, wp, 640).trim().split("\n").map(l => l.split(","));
-      H.ok(part.length === 1 + 2 * 3 && rowOf(part, "10:00", "AAA")[col(part, "next_30min_pct")] !== "" && rowOf(part, "10:30", "AAA")[col(part, "next_30min_pct")] === "" && rowOf(part, "10:00", "AAA")[col(part, "to_close_pct")] === "",
+      H.ok(part.length === 1 + 2 * 8 && rowOf(part, "10:00", "AAA")[col(part, "next_30min_pct")] !== "" && rowOf(part, "10:30", "AAA")[col(part, "next_30min_pct")] === "" && rowOf(part, "10:00", "AAA")[col(part, "to_close_pct")] === "",
         "written before the close, the files hold only what has happened: no forward figure is made from bars that do not exist yet"); }
 
     // ── the loop ──
+    W.CFG.MED_MIN = 20;
     let NOW = ms(DAY, 600) + 10000;                                                                         // 10:00:10 ET
     global.Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(NOW); } static now() { return NOW; } };
     const calls = []; let fail = false, lateHeld = true;
@@ -106,7 +120,7 @@ const mins1 = (to, volFn, priceFn, open = 100) => { const b = []; for (let m = 5
     H.ok(state._wideBase && state._wideBase.day === DAY && Object.keys(state._wideBase.bases).length === W.SYMS.length - 0 && Number.isInteger(state._wideBase.bases.GS.cum[585]), "the baseline is kept in the saved state");
     H.ok(state._wideScreen && state._wideScreen.day === DAY && state._wideScreen.at === "10:00" && state._wideScreen.symbols === W.SYMS.length && state._wideScreen.promoted.length === 1 && state._wideScreen.promoted[0].sym === "GS" && state._wideScreen.promoted[0].at === "9:46" && dirty.length === 2,
       "the state holds the day's promotions so far (GS, at 9:46)");
-    H.ok(logs.some(l => /\[WIDE-SCREEN\] baseline: \d+ of \d+ symbols .* SHADOW: no order, nothing shown to the agent/.test(l)) && logs.some(l => /\[WIDE-SCREEN\] 10:00 top by volume: GS 3x \+1\.2%/.test(l)) && !logs.some(l => /would promote GS/.test(l)),
+    H.ok(logs.some(l => /\[WIDE-SCREEN\] baseline: \d+ of \d+ symbols .* reads bars only: no order, no model call/.test(l)) && logs.some(l => /\[WIDE-SCREEN\] 10:00 top by volume: GS 3x \+1\.2%.* \| list median 1x \| \d+ symbols read, 1 promoted so far/.test(l)) && !logs.some(l => /promoted GS/.test(l)),
       "the half-hour line names the top by volume; a promotion from before this process started is not announced again (the process before it logged it)");
     await W.tick(dep()); NOW += 20000; await W.tick(dep());
     const n1 = calls.length; H.ok(calls.length === B + D, "nothing more is read in the same minute");
@@ -116,14 +130,14 @@ const mins1 = (to, volFn, priceFn, open = 100) => { const b = []; for (let m = 5
     H.ok(calls.length === n1 + 1 && calls[n1].a === iso(DAY, 599 - 4) && calls[n1].tf === "1Min" && calls[n1].n === W.SYMS.length, "each later minute is one request for the whole list: the new minute and the last four again");
     // WMT turns heavy at 10:15; its 10:16 bar is published late
     for (let m = 602; m <= 622; m++) { NOW = ms(DAY, m) + 8000; if (m === 621) lateHeld = false; await W.tick(dep()); }
-    const wl = logs.filter(l => /would promote WMT/.test(l));
-    H.ok(wl.length === 1 && /would promote WMT \(staples\) at 10:\d\d: [\d.]+x its usual volume, \+0% from the open.* at 100 \| SHADOW \(2 of at most 12 today\)/.test(wl[0]), "a new promotion is logged once, the minute it happens, with its volume, its move and its place in the day's count");
+    const wl = logs.filter(l => /\] promoted WMT/.test(l));
+    H.ok(wl.length === 1 && /promoted WMT \(staples\) at 10:\d\d: [\d.]+x its usual volume, [\d.]+x the list's median \(1x\), \+0% from the open.* at 100 \| 2 of at most 12 today/.test(wl[0]), "a new promotion is logged once, the minute it happens, with its volume, its move and its place in the day's count");
     { const d = W.dayOf(Object.values({}), DAY); H.ok(d === null, "no bars, no day"); }
     H.ok(state._wideScreen.promoted.length === 2 && state._wideScreen.symbols === W.SYMS.length, "a bar that arrived late is in the day (the re-read picked it up)");
     // a restart: everything is read again and nothing old is announced
-    { const n0 = logs.filter(l => /would promote/.test(l)).length; W._reset(); NOW = ms(DAY, 640) + 8000; await W.tick(dep());
+    { const n0 = logs.filter(l => /\] promoted /.test(l)).length; W._reset(); NOW = ms(DAY, 640) + 8000; await W.tick(dep());
       const c0 = calls.length - 0;
-      H.ok(logs.filter(l => /would promote/.test(l)).length === n0 && state._wideScreen.promoted.length === 2 && calls[calls.length - 1].a === iso(DAY, 570) && !calls.slice(-D).some(c => c.tf === "15Min") && calls.slice(-D).every(c => c.tf === "1Min") && calls[calls.length - D - 1].tf === "1Min" && c0 > 0,
+      H.ok(logs.filter(l => /\] promoted /.test(l)).length === n0 && state._wideScreen.promoted.length === 2 && calls[calls.length - 1].a === iso(DAY, 570) && !calls.slice(-D).some(c => c.tf === "15Min") && calls.slice(-D).every(c => c.tf === "1Min") && calls[calls.length - D - 1].tf === "1Min" && c0 > 0,
         "after a restart the day is read again from the open, the baseline comes from the saved state (not read again), the promotions are the same and none is logged twice"); }
     // one chunk of a long read fails: the rest stands; too few symbols and the baseline is read again
     { const real = W.fetchChunked; let k = 0; W._setFetch(async (syms) => { k++; if (k === 2) throw new Error("bars HTTP 429"); const o = {}; for (const x of syms) o[x] = [1]; return o; });
@@ -146,12 +160,12 @@ const mins1 = (to, volFn, priceFn, open = 100) => { const b = []; for (let m = 5
     // closed days, the hours outside the session
     { const n = calls.length; W._reset(); NOW = ms("2026-12-12", 700) + 8000; await W.tick(dep()); NOW = ms("2026-12-25", 700) + 8000; await W.tick(dep()); NOW = ms("2026-12-14", 560) + 8000; await W.tick(dep()); NOW = ms("2026-12-14", 1000) + 8000; await W.tick(dep());
       H.ok(calls.length === n && (await W.eodFiles("2026-12-25", NOW)).length === 0, "nothing is read on a weekend, a holiday, before the open or after the close"); }
-    H.ok(W.status(state).shadow === true && W.status(state).promoted === 2 && W.status({}).day === null, "the health line says it is a shadow and how many it has promoted");
+    H.ok(W.status(state).offered_to_agent === true && W.status(state).promoted === 2 && W.status({}).day === null, "the health line says how many it has promoted and whether the agent is offered them");
 
     // ── nothing reaches the agent, nothing reaches the broker ──
     const src = fs.readFileSync(path.join(__dirname, "..", "wideScreen.js"), "utf8"), ag = fs.readFileSync(path.join(__dirname, "..", "agentSleeve.js"), "utf8"), sv = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8"), rp = fs.readFileSync(path.join(__dirname, "..", "reporting.js"), "utf8");
     H.ok(!/\/orders|\.post\(|\.del\(|api\.anthropic|executeTrade|closePosition/.test(src), "the screen has no way to place an order or call a model: it reads bars");
-    H.ok(!/wideScreen|_wideScreen/.test(ag), "the agent's code does not read it (step 1 is a shadow)");
+    H.ok((ag.match(/state\._wideScreen/g) || []).length === 1 && /function wideOffer\(state, s, min\) \{\n  const w = state && state\._wideScreen;/.test(ag) && !/require\("\.\/wideScreen"\)\.(tick|eodFiles|promotions)/.test(ag), "the agent's code reads the screen in one place only: the day's promotions, through wideOffer (step 2, tests/agentwide.test.js)");
     H.ok(/if \(isShuttingDown \|\| HANDOFF\.isHeld\(\)\) return; WS\.tick\(/.test(sv) && /wideScreen: \(\(\) => \{ try \{ return require\("\.\/wideScreen"\)\.status\(state\)/.test(sv), "the server runs it behind the hand-off guard and shows its status on the health route");
     H.ok(/Promise\.race\(\[require\('\.\/wideScreen'\)\.eodFiles\(_wsDay, Date\.now\(\), state\), new Promise\(r => setTimeout\(\(\) => r\(\[\]\), 45000\)\)\]\)/.test(rp), "the EOD mail waits at most 45 seconds for its files");
   } catch (e) { H.ok(false, "widescreen.test crashed: " + (e && e.stack || e)); }

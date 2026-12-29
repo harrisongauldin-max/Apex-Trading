@@ -349,6 +349,16 @@ const CFG = {
                       C.AGENT_SLEEVE_KNOW === false ? { book: false, costs: false, cards: false, tod: false, levels: false, history: false, story: false, week: false } : (C.AGENT_SLEEVE_KNOW || {})),
   OWNER: C.AGENT_SLEEVE_OWNER !== false,   // 12/28: the book is the agent's own and Harrison's (the prompts' frame; no rule changes)
   GROUP_CAP_PCT: +C.AGENT_SLEEVE_GROUP_CAP_PCT > 0 ? +C.AGENT_SLEEVE_GROUP_CAP_PCT : 0, LETTER_MAX: 1400, ALLOC_MAX: 700, MKT_BACK_DAYS: 15, STORY_LEN: 280, STORY_MAX: 3, TRADEQ_MAX: 2,
+  // 12/29 (Harrison: "why dont we diversify?" ... "is there a way to show the stocks without using tokens?" ... "lets go ahead
+  // and get a prototype for today"): THE WIDE SCREEN'S NAMES. Nine of the twelve stocks are big tech, and a longer fixed list
+  // costs tokens at every decision. wideScreen.js (code, no model) watches 79 large caps in every sector once a minute and
+  // promotes the few trading at twice their usual volume. The first WIDE_MAX it promotes each day are offered here: one
+  // row each in `wide_screen`, tradable for today like a stock in play (same orders, budget, sizing and score), with a
+  // wake when a new one appears (at most WIDE_WAKE_MAX, inside MAX_WAKES). A promotion older than WIDE_FRESH_MIN when it is
+  // first seen is not offered (after a restart, or a day the agent started late: it is no longer news). A name another
+  // sleeve trades today is not offered. The screen's line (2x) is a first guess and nothing here is proven: the
+  // instructions say so. AGENT_SLEEVE_WIDE = false switches it off; the screen itself goes on in shadow.
+  WIDE_ENABLED: C.AGENT_SLEEVE_WIDE !== false, WIDE_MAX: 6, WIDE_WAKE_MAX: 4, WIDE_FRESH_MIN: 10,
   NO_CHASE: C.AGENT_SLEEVE_NO_CHASE !== false, CHASE_X: 2.0, CHASE_WARN_X: 1.5, CHASE_FROM: 600, CHASE_TO: 870, CHASE_DAYS: 14, CHASE_HOLD: 60, CHASE_JUDGE: 30, CHASE_FETCH_DAYS: 32,
   // INTRADAY BASE RATES (item 5). The history tool knows daily bars only, and the day type was called "range" on two
   // trend-down days running. In the same extra round as the closer look the model may put up to INTRA_MAX_Q questions to
@@ -464,7 +474,30 @@ function playList(state, day) {
   return (Array.isArray(sip.also) ? sip.also : []).filter(r => r && /^[A-Z]{1,5}$/.test(r.sym || "") && !theirs.has(r.sym) && !fixed.has(r.sym) && r.o >= CFG.PLAY_MIN_PRICE && r.avgVol >= CFG.PLAY_MIN_AVG_VOL)
     .slice(0, CFG.PLAY_MAX).map(r => ({ sym: r.sym, rvol: r.rvol, gap: r.gapPct, atr: r.atrPct, etb: !!(r.etb && r.shortable), first: r.c > r.o ? "up" : r.c < r.o ? "down" : "flat" }));
 }
-const setPlay = (s) => { _play = s ? [...new Set([...(Array.isArray(s.play) ? s.play.map(x => x.sym) : []), ...(Array.isArray(s.playLeft) ? s.playLeft : [])])] : []; };   // playLeft: yesterday's names still held (close only)
+let _wideSyms = [];                                                 // today's names from the wide screen (s.wide): tradable for the day like a stock in play
+// The no-chase gate covers them too (Harrison, 12/29, on the gate: "lets keep it on"). The screen's baseline holds the same
+// figure the gate uses (the average absolute move from the open at each 15-minute close over 14 full sessions), so it is
+// read from there: _wideMv = { SYM: { minute: usual move } } for today's names.
+let _wideMv = {};
+const setWideMv = (state, day) => { const b = state && state._wideBase, o = {}; if (b && b.day === day && b.bases) for (const k of _wideSyms) if (b.bases[k] && b.bases[k].mv) o[k] = b.bases[k].mv; _wideMv = o; };
+const setPlay = (s) => { _wideSyms = s && Array.isArray(s.wide) ? s.wide.map(x => x.sym) : [];
+  _play = s ? [...new Set([...(Array.isArray(s.play) ? s.play.map(x => x.sym) : []), ..._wideSyms, ...(Array.isArray(s.playLeft) ? s.playLeft : [])])] : []; };   // playLeft: yesterday's names still held (close only)
+// Which of the wide screen's promotions to offer now -> [{ sym, group, at, rvol, mx, fo }] (new ones only). Pure.
+function wideOffer(state, s, min) {
+  const w = state && state._wideScreen;
+  if (!CFG.WIDE_ENABLED || !CFG.STOCKS_ENABLED || !s || !w || w.day !== s.day || !Array.isArray(w.promoted)) return [];
+  const have = new Set((s.wide || []).map(x => x.sym)), sip = (state && state._sip) || {};
+  if (C.SIP_ENABLED !== false && (sip.day !== s.day || !sip.scanned)) return [];   // the other sleeve has not picked today's names yet: one of these could be its own
+  const theirs = new Set([...(sip.cands || []), ...(sip.carry || [])].map(c => c && c.sym)), fixed = new Set([...CFG.UNIVERSE, ...CFG.STOCKS, ...CFG.WATCH, CFG.CONTEXT, ...CFG.OPT_ON, ...((s.play || []).map(x => x.sym)), ...(s.playLeft || [])]);
+  const out = []; let room = CFG.WIDE_MAX - have.size;
+  for (const q of w.promoted) {
+    if (room <= 0) break;
+    const at = q && /^(\d{1,2}):(\d{2})$/.exec(q.at || ""), am = at ? +at[1] * 60 + +at[2] : null;
+    if (!q || !/^[A-Z]{1,5}$/.test(q.sym || "") || have.has(q.sym) || fixed.has(q.sym) || theirs.has(q.sym) || am == null || min - am > CFG.WIDE_FRESH_MIN || min < am) continue;
+    out.push({ sym: q.sym, group: q.group || "", at: am, rvol: q.rel_volume, vl: q.vs_list, mx: q.move_x, fo: q.from_open_pct }); have.add(q.sym); room--;
+  }
+  return out;
+}
 const NAMES = () => [...STOCKS(), ..._play];                         // every single stock it may hold: the twelve, then today's stocks in play
 const TRADABLE = () => [...CFG.UNIVERSE, ...STOCKS(), ..._play];   // everything it may hold shares of: the funds, the stocks, today's stocks in play
 const ALLSYMS = () => [...TRADABLE(), CFG.CONTEXT];
@@ -609,7 +642,7 @@ async function quotesNow(syms, now) {
 const quoteBlock = (k, q) => (!q ? null : q.bid == null || q.ask == null ? `there is no two-sided quote for ${k} right now` : q.bp != null && q.bp > CFG.SPREAD_MAX_BP ? `the quote for ${k} is ${q.bp} bp wide (${q.bid} / ${q.ask}): over the ${CFG.SPREAD_MAX_BP} bp limit for a market order` : null);
 // what the models are shown: the quotes of what it holds, of the stocks in play, and of anything wider than QUOTE_SHOW_BP
 function quotesView(s, q) {
-  const heldNow = Object.keys(peekBook(s)), play = (s.play || []).map(x => x.sym), rows = [];
+  const heldNow = Object.keys(peekBook(s)), play = (s.play || []).map(x => x.sym).concat((s.wide || []).map(x => x.sym)), rows = [];
   for (const [k, v] of Object.entries(q || {})) if (v && (heldNow.includes(k) || play.includes(k) || v.bp == null || v.bp >= CFG.QUOTE_SHOW_BP)) rows.push([k, v.bid, v.ask, v.bp]);
   return rows.length ? { columns: ["symbol", "bid", "ask", "spread_bp"], rows, not_listed: `under ${CFG.QUOTE_SHOW_BP} bp wide`, entries_refused_over_bp: CFG.SPREAD_MAX_BP } : undefined;
 }
@@ -1091,7 +1124,7 @@ function buildPacket(x) {
   });
   return {
     time_et: hhmm(m), day, minutes_to_close: Math.round(960 - m), woken_by: wokenBy || null, events: eventClock(s, m), follow_or_wait_base_rates: chaseView(), knowledge: knowView(s, mem, ctx),
-    funds_you_can_hold: CFG.UNIVERSE, stocks_you_can_hold: stocksView(days, ctx, px, m), stocks_in_play: playView(s, days, ctx, px, m) || undefined,
+    funds_you_can_hold: CFG.UNIVERSE, stocks_you_can_hold: stocksView(days, ctx, px, m), stocks_in_play: playView(s, days, ctx, px, m) || undefined, wide_screen: wideView(s, days, ctx, px, m) || undefined,
     [CFG.TICKER]: { tracks: CFG.FUND_NOTE[CFG.TICKER], last: r2(P), prior_close: r2(c1 && c1.prevClose), open: r2(d && d.open), day_pct: pct(P, c1 && c1.prevClose), from_open_pct: pct(P, d && d.open),
                     vwap: r2(last && last.vwap), day_high: r2(last && Math.max(last.hi, P)), day_low: r2(last && Math.min(last.lo, P)), rel_volume: relVol(days, CFG.TICKER, m), avg_day_range_pct: (fundStats(c1) || {}).avg_daily_range_pct, ...(CFG.NO_CHASE ? { [MOVE_COL]: moveX(d && d.date, CFG.TICKER, d && d.open, P, m) } : {}), ...(CFG.RUN_ENABLED ? Object.fromEntries(runCols(tapeOf(d, m, c1), P, m).map((v, i) => [RUN_COLS[i], v])) : {}),
                     opening_range_first_15min: or.length ? { high: r2(Math.max(...or.map(z => z.h))), low: r2(Math.min(...or.map(z => z.l))) } : null,
@@ -1217,7 +1250,7 @@ function runAtTape(t, dir, price, m) {
   return { bp: Math.round(dir * (price / t.open - 1) * 1e4), r: t.adr ? r2(dir * (price / t.open - 1) * 100 / t.adr) : null, ext: r2(dir > 0 ? pos : 1 - pos), ago: Math.max(0, Math.round(m - made)) };
 }
 const runAt = (s, sym, dir, price, m) => (CFG.RUN_ENABLED && s && s.tape && s.tape[sym] ? runAtTape(s.tape[sym], dir, price, m) : null);
-const setTape = (s, days, m) => { if (CFG.NO_CHASE && s && days) { const op = {}; for (const k of CHASE_SYMS()) if (days[k] && days[k].open > 0) op[k] = days[k].open; s.opens = op; }   // 12/27: the day's opens, for the no-chase gate (kept apart from the tape, which RUN_ENABLED owns)
+const setTape = (s, days, m) => { if (CFG.NO_CHASE && s && days) { const op = {}; for (const k of [...CHASE_SYMS(), ..._wideSyms]) if (days[k] && days[k].open > 0) op[k] = days[k].open; s.opens = op; }   // 12/27: the day's opens, for the no-chase gate (kept apart from the tape, which RUN_ENABLED owns)
   if (!CFG.RUN_ENABLED || !days) return; const o = {}; for (const k of TRADABLE()) { const t = tapeOf(days[k], m, s.ctx && s.ctx[k]); if (t) o[k] = t; } s.tape = o; };
 const K = require("./agentKnow");
 const CARDS = require("./agentCards");
@@ -1264,7 +1297,7 @@ async function chasePrep(s, log, waitMs) {
 }
 // the usual move by minute m: between two bar closes, a straight line (before the first close of the day: nothing)
 function usualAt(k, m) {
-  const b = _runBase.tab[k]; if (!b || m < 570 + CFG.INTRA_TF) return null;
+  const b = _runBase.tab[k] || _wideMv[k]; if (!b || m < 570 + CFG.INTRA_TF) return null;
   const T0 = Math.min(960, 570 + CFG.INTRA_TF * Math.floor((m - 570) / CFG.INTRA_TF)), a0 = b[T0], a1 = b[Math.min(960, T0 + CFG.INTRA_TF)];
   if (!(a0 > 0)) return null;
   return a1 > 0 ? a0 + (a1 - a0) * Math.min(1, (m - T0) / CFG.INTRA_TF) : a0;
@@ -1292,7 +1325,7 @@ const chaseAside = (mem) => { const r = chaseRecord(mem); return !!r && r.gate !
 // atLevel: p is an entry order's level, not a price that traded: judged the same way, but not noted (there is nothing to
 // score until the level trades, and then the order is judged again).
 function chaseBlock(s, mem, k, dir, p, m, how, atLevel) {
-  if (!CFG.NO_CHASE || !s || !dir || m < CFG.CHASE_FROM || m > CFG.CHASE_TO || !CHASE_SYMS().includes(k) || _runBase.day !== s.day) return null;
+  if (!CFG.NO_CHASE || !s || !dir || m < CFG.CHASE_FROM || m > CFG.CHASE_TO || !(CHASE_SYMS().includes(k) || _wideSyms.includes(k)) || _runBase.day !== s.day) return null;
   const open = s.opens && s.opens[k], u = open > 0 && p > 0 ? usualAt(k, m) : null, raw = u > 0 ? (p / open - 1) / u : null;
   if (raw == null || dir * raw < CFG.CHASE_X) return null;                 // judged on the unrounded figure: 1.996x is not 2x
   const x = +raw.toFixed(2), aside = chaseAside(mem);
@@ -1367,7 +1400,7 @@ async function backfillMkt(mem, ctx) {
   }
   return failed ? -1 : n;
 }
-const kindOfSym = (k) => (CFG.UNIVERSE.includes(k) ? "fund" : STOCKS().includes(k) ? "stock" : "stock in play");
+const kindOfSym = (k) => (CFG.UNIVERSE.includes(k) ? "fund" : STOCKS().includes(k) ? "stock" : _wideSyms.includes(k) ? "wide screen" : "stock in play");
 // what the agent is told that does not change during the day (it sits in the cached part of the packet)
 function knowView(s, mem, ctx) {
   const o = {};
@@ -1531,6 +1564,22 @@ function stocksView(days, ctx, px, m, mins) {
   return { columns: mins ? ["symbol", "last", "from_open_pct", "vs_vwap_pct", "last_5min_pct"] : ["symbol", "last", "day_pct", "from_open_pct", "vs_vwap_pct", "last_30min_pct", "place_in_day_range_0_to_1", "rel_volume", "avg_day_range_pct"].concat(CFG.NO_CHASE ? [MOVE_COL] : []).concat(CFG.RUN_ENABLED ? RUN_COLS : []).concat(CFG.PEERS ? [PEER_COL] : []), rows, not_today: byReason(not_today) };
 }
 // today's stocks in play, one row each: the tape now, and what the morning scan measured
+// today's names from the wide screen: one short row each. The two readings are the screen's own, at the minute it promoted
+// the name; the prices are now.
+const WIDE_COLS = () => ["symbol", "sector", "last", "day_pct", "from_open_pct", "vs_vwap_pct", "last_30min_pct", "promoted_at", "rel_volume_then", "vs_list_then", "move_x_then", "avg_day_range_pct"].concat(CFG.NO_CHASE ? [MOVE_COL] : []);
+function wideView(s, days, ctx, px, m) {
+  const list = (CFG.WIDE_ENABLED && s && s.wide) || [];
+  if (!list.length) return null;
+  const rows = [], not_now = {};
+  for (const r of list) {
+    const k = r.sym, d = days && days[k], b = d ? d.bars.filter(z => z.m <= m) : [], l = b[b.length - 1], c = ctx && ctx[k], p = (px && px[k]) || (l && l.c);
+    if (_blk[k]) { not_now[k] = _blk[k]; continue; }
+    if (!(p > 0) || !l) { not_now[k] = "no price yet"; continue; }
+    const ago = b.filter(z => z.m <= m - 30).pop(), fs = fundStats(c);
+    rows.push([k, r.group || null, r2(p), pct(p, c && c.prevClose), pct(p, d.open), pct(p, l.vwap), ago ? pct(p, ago.c) : null, hhmm(r.at), r.rvol != null ? r.rvol : null, r.vl != null ? r.vl : null, r.mx != null ? r.mx : null, fs && fs.avg_daily_range_pct != null ? fs.avg_daily_range_pct : null].concat(CFG.NO_CHASE ? [moveX(d.date, k, d.open, p, m)] : []));
+  }
+  return { for_today_only: true, unproven: true, columns: WIDE_COLS(), rows, not_now: Object.keys(not_now).length ? byReason(not_now) : undefined };
+}
 function playView(s, days, ctx, px, m) {
   const list = (s && s.play) || [];
   if (!list.length) return null;
@@ -1708,6 +1757,16 @@ const SHARES_HELP = (CFG.RISK_SIZING ? [
   "wider spreads, faster moves, news you have not read. Size takes care of itself if the stop is honest: judge it against",
   "`avg_day_range_pct`. Ask for a closer look before the first trade in one.",
 ] : []).join("\n");
+// 12/29: only the strong model is shown `wide_screen`, so only its instructions carry this (the fast model's stay as they were)
+const WIDE_HELP = CFG.WIDE_ENABLED ? [
+  "THE WIDE SCREEN. Code watches " + require("./wideScreen").SYMS.length + " large companies outside your twelve, in every sector. `wide_screen`, when present,",
+  "lists up to " + CFG.WIDE_MAX + " it named today: each was trading at its own usual volume or more AND at twice the typical name on that list. At",
+  "`promoted_at`: `rel_volume_then` (against its own usual), `vs_list_then` (that over the list's median: a quiet or busy market cancels",
+  "out), `move_x_then` (move from the open in units of its usual move, signed). The prices are now. You may trade them today exactly like",
+  "your twelve, so the book need not be nine tech stocks and an index. Heavy volume says something is happening, not which way",
+  "it goes next, and this screen is new and unproven: treat a row as a place to look, not a signal. Ask for a closer look before the first",
+  "trade in one. The no-chase rule applies to them as to your own stocks.",
+].join("\n") : "";
 const OPTION_HELP = [
   "OPTIONS. Separately you may hold several option positions on SPY or QQQ (the limit is in the packet), one contract or one spread each.",
   "`options_open` lists positions to open. `structure` is one of:",
@@ -1806,6 +1865,7 @@ const SYSTEM = {
     "moment it trades. Give every position its stop and target when you open it" + (CFG.FAST_ENABLED ? ", and write guidance" : "") + ". `portfolio.same_bet` tells you when two",
     "of your positions are really one bet (or cancel each other); `portfolio.other_apex_sleeves_hold` is what the rest of the system holds.",
     SHARES_HELP,
+    ...(WIDE_HELP ? [WIDE_HELP] : []),
     "FEEDBACK. `positions` shows each position's best and worst point so far. After the close every trade is measured on one-minute bars: the",
     "best and worst point it reached and where the price went after you left. `record.exits` sums that up: `share_of_best_point_kept` is how much",
     "of the best point you banked, `after_exit_30min_mean_bp` above 0 means moves went on after your exits (you leave early), below 0 that they",
@@ -4281,6 +4341,7 @@ let _days5 = null;                                                    // the 5-m
 async function runDecision(s, m, px, days, now, state, log, wokenBy, deps) {
   const mem = memOf(state);
   s.lastPx = Object.assign({}, s.lastPx, px); s.lastStrongAt = now; stampPx(s, px, now);
+  for (const x of s.wide || []) x.shown = true;                       // this decision's packet carries every name offered so far
   trackBook(s, px, m, log);
   _days5 = { day: s.day, days };
   await restCheck(s, m, log);                                         // resting orders that filled since the last look are positions before anything is decided
@@ -4467,7 +4528,8 @@ async function watch(s, p, now, state, log, deps) {
   const held = Object.keys(peekBook(s));                              // what it holds is read too: fresher prices on the tab, and best/worst points measured every 15 s
   const otrig = CFG.OPT_ENABLED ? s.otrig || [] : [];
   const oex = CFG.OPT_ENABLED ? (s.obook || []).filter(o => !o.test && !o.stale && (o.xa || o.xb || o.until != null) && (o.tries || 0) < 6) : [];   // option positions with an exit attached
-  if (s.halt || (!trig.length && !otrig.length && !oex.length && !wakeOn && !newsOn && !held.length && !(s.restDying || []).length) || p.min < watchFrom() || p.min >= CFG.FLAT_MIN) return false;
+  const wideOn = CFG.WIDE_ENABLED && canWake && (s.wideWakes || 0) < CFG.WIDE_WAKE_MAX && p.min >= CFG.FIRST && p.min < CFG.NO_ENTRY_FROM && (s.wide || []).some(x => !x.shown);   // 12/29: a wide-screen name no decision has shown yet
+  if (s.halt || (!trig.length && !otrig.length && !oex.length && !wakeOn && !newsOn && !wideOn && !held.length && !(s.restDying || []).length) || p.min < watchFrom() || p.min >= CFG.FLAT_MIN) return false;
   if (now - _lastPoll < CFG.WAKE_POLL_S * 1000) return false;
   _lastPoll = now;
   const wks = wakeOn ? alarms.map(a => a.sym || CFG.TICKER) : [];
@@ -4620,6 +4682,22 @@ async function watch(s, p, now, state, log, deps) {
       return true;
     }
   }
+  // 12/29: a name the wide screen has just promoted, not yet in any decision's packet. One early call for all that are waiting.
+  if (wideOn) {
+    const fresh = (s.wide || []).filter(x => !x.shown);
+    if (fresh.length) {
+      s.wakes = (s.wakes || 0) + 1; s.wideWakes = (s.wideWakes || 0) + 1;
+      let days = null;
+      try { days = await daysNow(s.day, now); } catch (_) {}
+      if (!days || !days[CFG.TICKER]) { for (const x of fresh) x.shown = true; return true; }
+      const px = Object.assign(pricesAt(days, mm), await lastTrades(ALLSYMS()));
+      const why = `the wide screen has just named ${fresh.map(x => x.sym).join(", ")} (see wide_screen): heavy volume, direction not judged`;
+      log("scan", `[AGENT-SLEEVE] woken early at ${hhmm(p.min)}: wide screen named ${fresh.map(x => x.sym).join(", ")}`);
+      await runDecision(s, mm, px, days, now, state, log, why, deps);
+      for (const x of fresh) x.shown = true;
+      return true;
+    }
+  }
   return did;
 }
 
@@ -4727,7 +4805,7 @@ async function tick(deps) {
   try {
     _blk = stockBlocks(state, p.day);
     let s = state._agentSleeve;
-    setPlay(s && s.day === p.day ? s : null);
+    setPlay(s && s.day === p.day ? s : null); setWideMv(state, p.day);
     if (s && s.final && !s.exBack) { s.exBack = true; if (backfillExitFields(state, s)) markDirty(); }
     if (!s || s.day !== p.day) {
       if (p.min < 9 * 60) return;                                     // roll at 9:00 ET
@@ -4790,6 +4868,17 @@ async function tick(deps) {
       }
     }
     setPlay(s);
+    // 12/29: the wide screen's new names (see CFG.WIDE_ENABLED). Offered once the day's own decisions have begun and while entries are open.
+    if (CFG.WIDE_ENABLED && !s.final && !s.halt && p.min >= CFG.FIRST && p.min < CFG.NO_ENTRY_FROM) {
+      const add = wideOffer(state, s, p.min);
+      if (add.length) {
+        s.wide = [...(s.wide || []), ...add]; setPlay(s); setWideMv(state, s.day);
+        try { if (s.ctx) Object.assign(s.ctx, await dailyContext(s.day, add.map(x => x.sym))); } catch (_) {}
+        await readEarnings(s, log);
+        log("scan", `[AGENT-SLEEVE] wide screen: ${add.map(x => `${x.sym} (${x.group}, ${x.rvol}x usual volume${x.vl != null ? `, ${x.vl}x the list` : ""} at ${hhmm(x.at)}${x.fo != null ? `, ${x.fo >= 0 ? "+" : ""}${x.fo}% from the open` : ""})`).join(", ")} offered for today (${s.wide.length} of at most ${CFG.WIDE_MAX})`);
+        await save();
+      }
+    }
     if (s.final) {                                                    // after the close: the review
       if (!s.reviewDone && !s.halt && p.min >= CFG.REVIEW_FROM && p.min < CFG.REVIEW_UNTIL && s.reviewTries < CFG.REVIEW_TRIES && (s.log.length || s.trades.length || (s.optTrades || []).length)) {
         try { await runReview(s, now, state, log); } catch (e) { log("warn", `[AGENT-SLEEVE] review: ${e.message}`); }
@@ -5029,7 +5118,7 @@ function eodDay(s, mem) {
   return {
     day: s.day, mode: s.mode, build: s.rev, written: "by APEX at the end-of-day email; times are ET; share results in bp are at decision prices unless they say fill",
     status: { loss_limit_reached: s.lossStop ? { at: hhmm(s.lossStop.m), result_usd: s.lossStop.usd, limit_usd: -s.lossStop.limit } : null, not_run: s.skip || null, stopped: s.halt || null, cheaper_model_part_of_day: !!s.thrift, decision_model_refused: !!s.decideAlt, fast_model_off: s.fastOff || null, positions_closed: !!s.closed, record_filed: !!s.final },
-    setup: { funds: CFG.UNIVERSE, stocks: STOCKS(), stocks_in_play_today: (s.play || []).map(x => ({ symbol: x.sym, opening_rel_volume: x.rvol, gap_pct: x.gap, can_be_shorted: !!x.etb })), share_budget_pct_of_equity: CFG.NOTIONAL_PCT * 100, equity_used_for_sizing: s.eq || null,
+    setup: { funds: CFG.UNIVERSE, stocks: STOCKS(), stocks_in_play_today: (s.play || []).map(x => ({ symbol: x.sym, opening_rel_volume: x.rvol, gap_pct: x.gap, can_be_shorted: !!x.etb })), wide_screen_today: (s.wide || []).map(x => ({ symbol: x.sym, sector: x.group, promoted_at: hhmm(x.at), rel_volume_then: x.rvol, vs_list_then: x.vl, move_x_then: x.mx, from_open_pct_then: x.fo })), wide_screen_wakes: s.wideWakes || 0, share_budget_pct_of_equity: CFG.NOTIONAL_PCT * 100, equity_used_for_sizing: s.eq || null,
              risk_per_share_trade_usd: riskUnit(s), day_loss_limit_usd: dayLossLimit(s) ? -dayLossLimit(s) : null, one_position_at_most_pct_of_budget: CFG.RISK_SIZING ? CFG.POS_MAX_PCT : null, alarms_at_once: CFG.MAX_ALARMS, exit_ladder: CFG.LADDER ? `on: with D the distance from entry to the stop it set, best point ${CFG.LAD_ARM} D puts the stop at the entry, ${CFG.LAD_MID} D locks ${CFG.LAD_MID_FLOOR} D, from ${CFG.LAD_TIGHT} D it follows ${CFG.LAD_STEP} D behind in steps of ${CFG.LAD_STEP} D; the stated target and time limit are replayed each night, not armed` : "off",
              entry_orders_rest_at_the_broker: !!(CFG.REST_ORDERS && CFG.RISK_SIZING), unfilled_entry_order_holds_budget_min: CFG.REST_ORDERS && CFG.RISK_SIZING && CFG.REST_HOLD_MIN > 0 ? CFG.REST_HOLD_MIN : undefined,
              options_on: CFG.OPT_ENABLED ? CFG.OPT_ON : [], option_positions_at_once: CFG.OPT_MAX_POS, option_max_loss_usd: optMaxLoss(s),
@@ -5117,6 +5206,6 @@ function eodSection(s, mem) {
   return h;
 }
 
-module.exports = { cardUniverse, cardTables, cardsEvaluate, cardsKick, reqRow, reqRows, eodRequestsCSV, REQ_COLS, vsSector, PEER_COL, earningsFromCalendar, tapeOf, runCols, runAtTape, RUN_COLS, MOVE_COL, knowView, backfillMkt, kindOfSym, cleanTradeQ, storiesFor, fetchBarsMulti, barsCutNotes, BARS_MAX_PAGES, intraTables, chaseBaseOf, chaseBase, chasePrep, usualAt, moveX, chaseBlock, chaseRecord, noChaseView, _setRunBase: (b) => { _runBase = b || { day: "", tab: {}, n: 0 }; }, _runBase: () => _runBase, entryRecord, backfillRuns, chaseLoad, chaseView, _setChase: (t) => { _chase = { at: Date.now(), tab: t || null }; }, positionsView, sendExt, overnightCheck, carryOver, EXPIRIES, quotesNow, quoteBlock, quotesView, assetsNow, assetBlock, eventsOn, eventClock, earningsFrom, earningsNow, readEarnings, preOf, PRE_OPEN, watchFrom, cleanIntra, intraTable, intraAnswer, intraLabel, INTRA_WHEN, INTRA_THEN, unknownSyms, playList, playView, chartOf, cleanLook, callDecide, sizeFromStop, riskUnit, dayLossLimit, optMaxLoss, dayResultUsd, lossCheck, riskTable, restKind, placeRest, dropRests, restCheck, restOf, isRestOrder, cleanAlarms, alarmsOf, setAlarms, NAMES, replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
+module.exports = { wideOffer, wideView, WIDE_COLS, setPlay, setWideMv, cardUniverse, cardTables, cardsEvaluate, cardsKick, reqRow, reqRows, eodRequestsCSV, REQ_COLS, vsSector, PEER_COL, earningsFromCalendar, tapeOf, runCols, runAtTape, RUN_COLS, MOVE_COL, knowView, backfillMkt, kindOfSym, cleanTradeQ, storiesFor, fetchBarsMulti, barsCutNotes, BARS_MAX_PAGES, intraTables, chaseBaseOf, chaseBase, chasePrep, usualAt, moveX, chaseBlock, chaseRecord, noChaseView, _setRunBase: (b) => { _runBase = b || { day: "", tab: {}, n: 0 }; }, _runBase: () => _runBase, entryRecord, backfillRuns, chaseLoad, chaseView, _setChase: (t) => { _chase = { at: Date.now(), tab: t || null }; }, positionsView, sendExt, overnightCheck, carryOver, EXPIRIES, quotesNow, quoteBlock, quotesView, assetsNow, assetBlock, eventsOn, eventClock, earningsFrom, earningsNow, readEarnings, preOf, PRE_OPEN, watchFrom, cleanIntra, intraTable, intraAnswer, intraLabel, INTRA_WHEN, INTRA_THEN, unknownSyms, playList, playView, chartOf, cleanLook, callDecide, sizeFromStop, riskUnit, dayLossLimit, optMaxLoss, dayResultUsd, lossCheck, riskTable, restKind, placeRest, dropRests, restCheck, restOf, isRestOrder, cleanAlarms, alarmsOf, setAlarms, NAMES, replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
   buildDay, barAt, buildPacket, modelRequest, parseDecision, hardError, plan, etParts, freshDay, memOf, summarize, markedLines, freeRests, restStale, dayWas, readNow, captureReads, scoreReads, readRecord, readView, READ_SEED, ladFloor, ladNext, ladderMove, ladderView, backfillLadder, ladderPrep, recOf, pricingHeld, opxText, closeRefs, handCloses, REPLAY_KEYS, dayTestsLoad, sizeBase, sizePrep, sizeNow, captureSize, sizeView, kindView, sizeThen, sizeDay, _setDayTests: (k, z) => { _dayTests = { at: Date.now(), kind: k || null, size: z || null }; }, _setSizeBase: (b) => { _sizeBase = b || { day: "", med: null, n: 0 }; },
   _setIO: (x) => { _io = x; }, _setBlocks: (x) => { _blk = x || {}; }, _setOptIO: (x) => { _optIO = x; }, _strict: () => Object.assign({}, _strictLvl), _toolsKey, _reset: () => { _cardsBusy = false; _reqLog = { day: null, rows: [] }; _strictLvl = {}; _strictInit = false; _busy = false; _blk = {}; _play = []; _swept = false; _qt = {}; _intra = { day: "", tab: {} }; _chase = { at: 0, tab: null }; _runBase = { day: "", tab: {}, n: 0 }; _runBaseP = null; _barsCut = []; _dayTests = { at: 0, kind: null, size: null }; _sizeBase = { day: "", med: null, n: 0 }; _news = { day: "", at: 0, seeded: false, map: new Map() }; _vol = { day: "", at: 0, prof: null }; _cacheOff = false; _cacheTried = false; _oview = {}; _hist = { day: "", bars: {} }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };

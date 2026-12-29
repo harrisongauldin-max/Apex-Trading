@@ -25,7 +25,9 @@ const hhmm = (m) => `${Math.floor(m / 60)}:${String(Math.round(m % 60)).padStart
 // fund, are large technology and internet companies that rise and fall together.
 const GROUP = { AAPL: "big tech", MSFT: "big tech", NVDA: "big tech", AMZN: "big tech", GOOGL: "big tech", META: "big tech", TSLA: "big tech", AVGO: "big tech", AMD: "big tech", QQQM: "big tech", QQQ: "big tech",
                 JPM: "financials", XOM: "energy", LLY: "health care", SPY: "broad market", DIA: "broad market", IWM: "small caps", TLT: "treasuries", GLD: "gold" };
-const groupOf = (sym) => GROUP[sym] || "stocks in play";
+// 12/29: a wide-screen name counts in its own sector (the screen's "tech" with big tech: the same bet on the Nasdaq)
+const WIDE_GROUP = (() => { try { const g = require("./wideScreen").GROUP_OF, o = {}; for (const k of Object.keys(g)) o[k] = g[k] === "tech" ? "big tech" : g[k]; return o; } catch (_) { return {}; } })();
+const groupOf = (sym) => GROUP[sym] || WIDE_GROUP[sym] || "stocks in play";
 // rows: [{ sym, usd }] (usd signed: + long, - short). budget in dollars. capPct: Harrison's number, or null (not set).
 function groupView(rows, budget, capPct) {
   const g = {};
