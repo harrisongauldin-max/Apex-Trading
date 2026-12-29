@@ -30,7 +30,11 @@ const TT = require("./tradingTime");
 
 const CFG = {
   ENABLED: C.WIDE_SCREEN_ENABLED !== false,
-  BASE_DAYS: 14, BASE_MIN_DAYS: 8, BASE_BACK_DAYS: 34,   // full sessions in the baseline; fewest to use a symbol; calendar days read
+  BASE_DAYS: 14, BASE_MIN_DAYS: 8, BASE_BACK_DAYS: 27,   // full sessions in the baseline; fewest to use a symbol; calendar days read
+  // 12/29, first live minute: 39 of 85 symbols had a baseline. Alpaca's pages are small (about 1,000 bars whatever is asked,
+  // see fetchBarsMulti's note of 12/27) and the reader stops at 40 pages, symbol by symbol: one request for 85 symbols'
+  // history ended in the middle of the alphabet. So long reads go a few symbols at a time, each well under the cap.
+  BASE_CHUNK: 8, DAY_CHUNK: 20, BASE_OK_SHARE: 0.5,
   FROM: 585, TO: 930,                                      // promotions between 9:45 and 15:30 ET
   RVOL_MIN: 2.0, HOLD: 2, MAX_DAY: 12,
   CHECKS: [600, 630, 660, 690, 720, 750, 780, 810, 840, 870, 900, 930],   // the half-hour table
@@ -154,18 +158,34 @@ function promoCSV(day, days, promos, upTo) {
 // ───────────────────────── the loop ─────────────────────────
 let _fetch = null;                                       // tests put a reader here
 const fetchBars = (syms, a, b, tf) => (_fetch || require("./agentSleeve").fetchBarsMulti)(syms, a, b, tf, "raw", { maxPages: 40 });
+// the same read a few symbols at a time -> { bars: { SYM: [...] }, failed: symbols whose request failed }
+async function fetchChunked(syms, a, b, tf, size) {
+  const bars = {}, failed = []; let lastErr = null;
+  for (let i = 0; i < syms.length; i += size) {
+    const part = syms.slice(i, i + size);
+    try { Object.assign(bars, await fetchBars(part, a, b, tf)); } catch (e) { failed.push(...part); lastErr = e; }
+  }
+  if (failed.length === syms.length && lastErr) throw lastErr;
+  return { bars, failed };
+}
 let _m = { day: null, bases: null, baseTry: 0, raw: {}, lastT: null, upTo: 0, logged: new Set(), topAt: 0, minKey: -1, err: 0 };
 let _busy = false;
 const fresh = (day) => ({ day, bases: null, baseTry: 0, raw: {}, lastT: null, upTo: 0, logged: new Set(), topAt: 0, minKey: -1, err: 0 });
 const openISO = (day) => { for (const off of ["-05:00", "-04:00"]) { const t = new Date(`${day}T09:30:00${off}`); if (etParts(t.getTime()).min === 570) return t.toISOString(); } return new Date(`${day}T14:30:00Z`).toISOString(); };
 
-async function loadBase(day, log) {
+// The baseline is the same all day, so it is kept in the saved state: a restart (every deploy is one) does not read it again.
+const slim = (b) => { const cum = {}, mv = {}; for (const e of Object.keys(b.cum)) { cum[e] = Math.round(b.cum[e]); mv[e] = +b.mv[e].toFixed(6); } return { n: b.n, cum, mv }; };
+async function loadBase(day, log, state) {
+  const kept = state && state._wideBase;
+  if (kept && kept.day === day && kept.bases && Object.keys(kept.bases).length >= SYMS.length * CFG.BASE_OK_SHARE) return kept.bases;
   const start = new Date(Date.parse(day + "T12:00:00Z") - CFG.BASE_BACK_DAYS * 86400000).toISOString(), end = openISO(day);
-  const bars = await fetchBars(SYMS, start, end, "15Min"), out = {};
-  for (const k of SYMS) { const b = baselineOf(bars[k], day); if (b) out[k] = b; }
-  const n = Object.keys(out).length;
-  if (log) log(n ? "scan" : "warn", `[WIDE-SCREEN] baseline: ${n} of ${SYMS.length} symbols have ${CFG.BASE_MIN_DAYS}+ full sessions of 15-minute history${n ? ` (most: ${Math.max(...Object.values(out).map(b => b.n))} sessions)` : ""} | SHADOW: no order, nothing shown to the agent`);
-  return n ? out : null;
+  const { bars, failed } = await fetchChunked(SYMS, start, end, "15Min", CFG.BASE_CHUNK), out = {};
+  for (const k of SYMS) { const b = baselineOf(bars[k], day); if (b) out[k] = slim(b); }
+  const n = Object.keys(out).length, ok = n >= SYMS.length * CFG.BASE_OK_SHARE;
+  if (log) log(ok ? "scan" : "warn", `[WIDE-SCREEN] baseline: ${n} of ${SYMS.length} symbols have ${CFG.BASE_MIN_DAYS}+ full sessions of 15-minute history${n ? ` (most: ${Math.max(...Object.values(out).map(b => b.n))} sessions)` : ""}${failed.length ? `; ${failed.length} could not be read` : ""}${ok ? "" : ": too few, it is read again next minute"} | SHADOW: no order, nothing shown to the agent`);
+  if (!ok) return null;
+  if (state) state._wideBase = { day, bases: out };
+  return out;
 }
 // Bring today's 1-minute bars up to now: the whole day the first time, then the last REREAD_MIN minutes again each time.
 // Bars are not published for every symbol at the same instant, and a late trade can change a bar already read, so a read
@@ -173,7 +193,8 @@ async function loadBase(day, log) {
 const REREAD_MIN = 4;
 async function refresh(day, nowMs, whole) {
   const start = _m.lastT && !whole ? new Date(Date.parse(_m.lastT) - REREAD_MIN * 60000).toISOString() : openISO(day);
-  const bars = await fetchBars(SYMS, start, new Date(nowMs).toISOString(), "1Min");
+  const long = whole || !_m.lastT;                                    // from the open: thousands of bars, so a few symbols at a time
+  const { bars } = await fetchChunked(SYMS, start, new Date(nowMs).toISOString(), "1Min", long ? CFG.DAY_CHUNK : SYMS.length);
   if (whole) { _m.raw = {}; _m.lastT = null; }
   for (const [k, v] of Object.entries(bars || {})) for (const b of v || []) { if (!b || !b.t) continue; (_m.raw[k] || (_m.raw[k] = {}))[b.t] = b; if (!_m.lastT || b.t > _m.lastT) _m.lastT = b.t; }
 }
@@ -189,7 +210,7 @@ async function tick({ state, logEvent, markDirty, now = Date.now() } = {}) {
     if (_m.day !== p.day) _m = fresh(p.day);
     _m.minKey = p.min;
     const log = (t, l) => { if (logEvent) logEvent(t, l); };
-    if (!_m.bases) { if (_m.baseTry >= 5) return; _m.baseTry++; _m.bases = await loadBase(p.day, log); if (!_m.bases) return; }
+    if (!_m.bases) { if (_m.baseTry >= 5) return; _m.baseTry++; _m.bases = await loadBase(p.day, log, state); if (!_m.bases) return; if (markDirty) markDirty(); }
     await refresh(p.day, now);
     const upTo = Math.min(p.min, closeAt), days = daysNow(p.day), promos = promotions(days, _m.bases, upTo);
     _m.upTo = upTo;
@@ -211,11 +232,11 @@ async function tick({ state, logEvent, markDirty, now = Date.now() } = {}) {
   } finally { _busy = false; }
 }
 // the day's two files for the EOD mail. Reads whatever bars are still missing first; [] when there is nothing to say.
-async function eodFiles(day, now = Date.now()) {
+async function eodFiles(day, now = Date.now(), state = null) {
   if (!CFG.ENABLED) return [];
   const sm = TT.sessionMinutes(day); if (!sm) return [];
   if (_m.day !== day) _m = fresh(day);
-  if (!_m.bases) _m.bases = await loadBase(day, null);
+  if (!_m.bases) _m.bases = await loadBase(day, null, state);
   if (!_m.bases) return [];
   try { await refresh(day, now, true); } catch (_) { /* the whole-day re-read failed: what was read during the day still stands */ }
   const p = etParts(now), closeAt = 570 + sm, upTo = p.day > day ? closeAt : Math.min(p.min, closeAt), days = daysNow(day);
@@ -225,5 +246,5 @@ async function eodFiles(day, now = Date.now()) {
 }
 const status = (state) => { const w = state && state._wideScreen; return w ? { day: w.day, at: w.at, symbols: w.symbols, baseline: w.baseline, promoted: (w.promoted || []).length, shadow: true } : { day: null, shadow: true, enabled: CFG.ENABLED }; };
 
-module.exports = { CFG, GROUPS, GROUP_OF, SYMS, baselineOf, usualAt, dayOf, at, reading, promotions, fwd, tableCSV, promoCSV, TABLE_COLS, PROMO_COLS, tick, eodFiles, status, openISO,
+module.exports = { CFG, GROUPS, GROUP_OF, SYMS, baselineOf, usualAt, dayOf, at, reading, promotions, fwd, tableCSV, promoCSV, fetchChunked, TABLE_COLS, PROMO_COLS, tick, eodFiles, status, openISO,
   _setFetch: (f) => { _fetch = f || null; }, _reset: () => { _m = fresh(null); _busy = false; } };

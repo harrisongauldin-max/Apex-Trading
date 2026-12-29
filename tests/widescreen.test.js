@@ -100,17 +100,20 @@ const mins1 = (to, volFn, priceFn, open = 100) => { const b = []; for (let m = 5
     W._reset();
     const state = {}, logs = [], dirty = []; const dep = () => ({ state, logEvent: (t, l) => logs.push(t + " " + l), markDirty: () => dirty.push(1), now: NOW });
     await W.tick(dep());
-    H.ok(calls.length === 2 && calls[0].tf === "15Min" && calls[0].n === W.SYMS.length && calls[1].tf === "1Min" && calls[1].a === iso(DAY, 570), "the first minute reads the baseline once and today from the open, each in one request for the whole list");
-    H.ok(state._wideScreen && state._wideScreen.day === DAY && state._wideScreen.at === "10:00" && state._wideScreen.symbols === W.SYMS.length && state._wideScreen.promoted.length === 1 && state._wideScreen.promoted[0].sym === "GS" && state._wideScreen.promoted[0].at === "9:46" && dirty.length === 1,
+    const nOf = (tf) => calls.filter(c => c.tf === tf).length, B = Math.ceil(W.SYMS.length / W.CFG.BASE_CHUNK), D = Math.ceil(W.SYMS.length / W.CFG.DAY_CHUNK);
+    H.ok(nOf("15Min") === B && nOf("1Min") === D && calls.every(c => c.n <= (c.tf === "15Min" ? W.CFG.BASE_CHUNK : W.CFG.DAY_CHUNK)) && calls.filter(c => c.tf === "1Min").every(c => c.a === iso(DAY, 570)) && calls.reduce((a, c) => a + (c.tf === "15Min" ? c.n : 0), 0) === W.SYMS.length,
+      "the first minute reads the baseline and today from the open a few symbols at a time (12/29: one request for all 85 stopped at the reader's page cap with 39 read)");
+    H.ok(state._wideBase && state._wideBase.day === DAY && Object.keys(state._wideBase.bases).length === W.SYMS.length - 0 && Number.isInteger(state._wideBase.bases.GS.cum[585]), "the baseline is kept in the saved state");
+    H.ok(state._wideScreen && state._wideScreen.day === DAY && state._wideScreen.at === "10:00" && state._wideScreen.symbols === W.SYMS.length && state._wideScreen.promoted.length === 1 && state._wideScreen.promoted[0].sym === "GS" && state._wideScreen.promoted[0].at === "9:46" && dirty.length === 2,
       "the state holds the day's promotions so far (GS, at 9:46)");
     H.ok(logs.some(l => /\[WIDE-SCREEN\] baseline: \d+ of \d+ symbols .* SHADOW: no order, nothing shown to the agent/.test(l)) && logs.some(l => /\[WIDE-SCREEN\] 10:00 top by volume: GS 3x \+1\.2%/.test(l)) && !logs.some(l => /would promote GS/.test(l)),
       "the half-hour line names the top by volume; a promotion from before this process started is not announced again (the process before it logged it)");
     await W.tick(dep()); NOW += 20000; await W.tick(dep());
-    H.ok(calls.length === 2, "nothing more is read in the same minute");
+    const n1 = calls.length; H.ok(calls.length === B + D, "nothing more is read in the same minute");
     NOW = ms(DAY, 601) + 3000; await W.tick(dep());
-    H.ok(calls.length === 2, "nor in the first seconds of a minute, before its bar is out");
+    H.ok(calls.length === n1, "nor in the first seconds of a minute, before its bar is out");
     NOW = ms(DAY, 601) + 8000; await W.tick(dep());
-    H.ok(calls.length === 3 && calls[2].a === iso(DAY, 599 - 4) && calls[2].tf === "1Min", "each later minute re-reads the last four minutes as well as the new one");
+    H.ok(calls.length === n1 + 1 && calls[n1].a === iso(DAY, 599 - 4) && calls[n1].tf === "1Min" && calls[n1].n === W.SYMS.length, "each later minute is one request for the whole list: the new minute and the last four again");
     // WMT turns heavy at 10:15; its 10:16 bar is published late
     for (let m = 602; m <= 622; m++) { NOW = ms(DAY, m) + 8000; if (m === 621) lateHeld = false; await W.tick(dep()); }
     const wl = logs.filter(l => /would promote WMT/.test(l));
@@ -119,14 +122,26 @@ const mins1 = (to, volFn, priceFn, open = 100) => { const b = []; for (let m = 5
     H.ok(state._wideScreen.promoted.length === 2 && state._wideScreen.symbols === W.SYMS.length, "a bar that arrived late is in the day (the re-read picked it up)");
     // a restart: everything is read again and nothing old is announced
     { const n0 = logs.filter(l => /would promote/.test(l)).length; W._reset(); NOW = ms(DAY, 640) + 8000; await W.tick(dep());
-      H.ok(logs.filter(l => /would promote/.test(l)).length === n0 && state._wideScreen.promoted.length === 2 && calls[calls.length - 1].a === iso(DAY, 570), "after a restart the day is read again from the open; the promotions are the same and none is logged twice"); }
+      const c0 = calls.length - 0;
+      H.ok(logs.filter(l => /would promote/.test(l)).length === n0 && state._wideScreen.promoted.length === 2 && calls[calls.length - 1].a === iso(DAY, 570) && !calls.slice(-D).some(c => c.tf === "15Min") && calls.slice(-D).every(c => c.tf === "1Min") && calls[calls.length - D - 1].tf === "1Min" && c0 > 0,
+        "after a restart the day is read again from the open, the baseline comes from the saved state (not read again), the promotions are the same and none is logged twice"); }
+    // one chunk of a long read fails: the rest stands; too few symbols and the baseline is read again
+    { const real = W.fetchChunked; let k = 0; W._setFetch(async (syms) => { k++; if (k === 2) throw new Error("bars HTTP 429"); const o = {}; for (const x of syms) o[x] = [1]; return o; });
+      const r = await real(W.SYMS, "a", "b", "15Min", 8); H.ok(r.failed.length === 8 && Object.keys(r.bars).length === W.SYMS.length - 8, "a failed request loses its own few symbols, not the read");
+      W._setFetch(async () => { throw new Error("bars HTTP 500"); }); let threw = null; try { await real(W.SYMS, "a", "b", "15Min", 8); } catch (e) { threw = e; } H.ok(threw && /500/.test(threw.message), "every request failing is a failed read"); }
+    W._setFetch(async (syms, a, b, tf) => {
+      calls.push({ n: syms.length, a, b, tf }); if (fail) throw new Error("bars HTTP 500");
+      const out = {}, upTo = Math.floor((RealDate.parse(b) - ms(DAY, 0)) / 60000);
+      for (const k of syms) out[k] = tf === "15Min" ? histAll[k].filter(x => x.t < b && x.t >= a) : todayOf(k, upTo).filter(x => x.t >= a && x.t <= b);
+      return out;
+    });
     // a failed read
     { fail = true; const w0 = logs.filter(l => /^warn/.test(l)).length; NOW = ms(DAY, 641) + 8000; await W.tick(dep()); NOW = ms(DAY, 642) + 8000; await W.tick(dep());
       H.ok(logs.filter(l => /^warn .*\[WIDE-SCREEN\] this minute's read failed \(bars HTTP 500\); it reads again next minute/.test(l)).length === 1 && logs.filter(l => /^warn/.test(l)).length === w0 + 1, "a failed read is said once, not every minute");
       fail = false; NOW = ms(DAY, 643) + 8000; await W.tick(dep()); H.ok(state._wideScreen.at === "10:43", "and the next good minute carries on"); }
     // the files at the end of the day
     { NOW = ms(DAY, 961) + 30000; const n = calls.length, fl = await W.eodFiles(DAY, NOW);
-      H.ok(fl.length === 2 && fl[0].filename === `argo-widescreen-${DAY}.csv` && fl[1].filename === `argo-widescreen-promoted-${DAY}.csv` && calls.length === n + 1 && calls[n].a === iso(DAY, 570) && fl[0].text.split("\n").length > 12 * 70 && /,GS,financials,/.test(fl[1].text) && /,WMT,staples,/.test(fl[1].text),
+      H.ok(fl.length === 2 && fl[0].filename === `argo-widescreen-${DAY}.csv` && fl[1].filename === `argo-widescreen-promoted-${DAY}.csv` && calls.length === n + D && calls[n].a === iso(DAY, 570) && fl[0].text.split("\n").length > 12 * 70 && /,GS,financials,/.test(fl[1].text) && /,WMT,staples,/.test(fl[1].text),
         "the EOD files are made from one whole re-read of the day: the half-hour table and the promoted list"); }
     // closed days, the hours outside the session
     { const n = calls.length; W._reset(); NOW = ms("2026-12-12", 700) + 8000; await W.tick(dep()); NOW = ms("2026-12-25", 700) + 8000; await W.tick(dep()); NOW = ms("2026-12-14", 560) + 8000; await W.tick(dep()); NOW = ms("2026-12-14", 1000) + 8000; await W.tick(dep());
@@ -138,7 +153,7 @@ const mins1 = (to, volFn, priceFn, open = 100) => { const b = []; for (let m = 5
     H.ok(!/\/orders|\.post\(|\.del\(|api\.anthropic|executeTrade|closePosition/.test(src), "the screen has no way to place an order or call a model: it reads bars");
     H.ok(!/wideScreen|_wideScreen/.test(ag), "the agent's code does not read it (step 1 is a shadow)");
     H.ok(/if \(isShuttingDown \|\| HANDOFF\.isHeld\(\)\) return; WS\.tick\(/.test(sv) && /wideScreen: \(\(\) => \{ try \{ return require\("\.\/wideScreen"\)\.status\(state\)/.test(sv), "the server runs it behind the hand-off guard and shows its status on the health route");
-    H.ok(/Promise\.race\(\[require\('\.\/wideScreen'\)\.eodFiles\(_wsDay\), new Promise\(r => setTimeout\(\(\) => r\(\[\]\), 45000\)\)\]\)/.test(rp), "the EOD mail waits at most 45 seconds for its files");
+    H.ok(/Promise\.race\(\[require\('\.\/wideScreen'\)\.eodFiles\(_wsDay, Date\.now\(\), state\), new Promise\(r => setTimeout\(\(\) => r\(\[\]\), 45000\)\)\]\)/.test(rp), "the EOD mail waits at most 45 seconds for its files");
   } catch (e) { H.ok(false, "widescreen.test crashed: " + (e && e.stack || e)); }
   global.Date = RealDate;
   H.done();

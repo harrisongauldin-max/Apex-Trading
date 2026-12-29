@@ -431,7 +431,7 @@ async function sendEmail(type) {
       // Best-effort and time-boxed: it re-reads the day's bars, and a slow read must not hold the mail.
       try {
         const _wsDay = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-        const _wsFiles = await Promise.race([require('./wideScreen').eodFiles(_wsDay), new Promise(r => setTimeout(() => r([]), 45000))]);
+        const _wsFiles = await Promise.race([require('./wideScreen').eodFiles(_wsDay, Date.now(), state), new Promise(r => setTimeout(() => r([]), 45000))]);
         for (const _f of _wsFiles || []) attachments.push({ filename: _f.filename, content: Buffer.from(_f.text, "utf8").toString("base64") });
       } catch (_wsErr) { logEvent("warn", `[WIDE-SCREEN] EOD files skipped: ${_wsErr.message}`); }
 
