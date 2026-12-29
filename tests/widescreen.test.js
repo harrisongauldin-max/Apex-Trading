@@ -7,6 +7,7 @@
 const H = require("./helpers"); H.quiet();
 const fs = require("fs"), path = require("path");
 const W = require("../wideScreen");
+const PACE0 = W.CFG.CHUNK_PACE_MS; W.CFG.CHUNK_PACE_MS = 0;                 // no pause between requests in a test (one check below turns it on)
 const DAY = "2026-12-11";                                                   // a Friday; winter time (ET = UTC - 5)
 const ms = (day, min) => Date.parse(`${day}T00:00:00-05:00`) + min * 60000, iso = (day, min) => new Date(ms(day, min)).toISOString();
 // weekdays before DAY, newest last
@@ -157,9 +158,29 @@ const mins1 = (to, volFn, priceFn, open = 100) => { const b = []; for (let m = 5
     { NOW = ms(DAY, 961) + 30000; const n = calls.length, fl = await W.eodFiles(DAY, NOW);
       H.ok(fl.length === 2 && fl[0].filename === `argo-widescreen-${DAY}.csv` && fl[1].filename === `argo-widescreen-promoted-${DAY}.csv` && calls.length === n + D && calls[n].a === iso(DAY, 570) && fl[0].text.split("\n").length > 12 * 70 && /,GS,financials,/.test(fl[1].text) && /,WMT,staples,/.test(fl[1].text),
         "the EOD files are made from one whole re-read of the day: the half-hour table and the promoted list"); }
+    // 12/29 evening: the baseline is read before the open, and long reads pause between requests
+    { W._reset(); const st2 = {}, n = calls.length; NOW = ms("2026-12-14", 545) + 8000;
+      const hist14 = {}; for (const k of W.SYMS) hist14[k] = hist; const keep = W._setFetch;
+      await W.tick({ state: st2, logEvent: (t, l) => logs.push(t + " " + l), markDirty: () => {}, now: NOW });
+      const pre = calls.slice(n);
+      H.ok(PACE0 === 250 && W.CFG.BASE_FROM === 540 && pre.length === Math.ceil(W.SYMS.length / W.CFG.BASE_CHUNK) && pre.every(c => c.tf === "15Min") && st2._wideBase && st2._wideBase.day === "2026-12-14" && !st2._wideScreen,
+        "at 9:05 ET the baseline is read and saved, and nothing else: no minute bars before the open", `${pre.length} ${pre.map(c => c.tf).join().slice(0, 40)}`);
+      NOW = ms("2026-12-14", 520) + 8000; const n1 = calls.length; W._reset(); await W.tick({ state: {}, logEvent: () => {}, now: NOW }); H.ok(calls.length === n1, "before 9:00 nothing is read");
+      W._reset(); NOW = ms("2026-12-14", 572) + 8000; const n2 = calls.length; await W.tick({ state: st2, logEvent: () => {}, markDirty: () => {}, now: NOW });
+      H.ok(calls.slice(n2).length === Math.ceil(W.SYMS.length / W.CFG.DAY_CHUNK) && calls.slice(n2).every(c => c.tf === "1Min"), "after the open the saved baseline is used: the first minute reads only today's bars");
+      void keep; }
+    { W.CFG.CHUNK_PACE_MS = 15; const t0 = RealDate.now(); let k = 0; W._setFetch(async (syms) => { k++; const o = {}; for (const x of syms) o[x] = []; return o; });
+      await W.fetchChunked(W.SYMS.slice(0, 24), "a", "b", "15Min", 8); const dt = RealDate.now() - t0; W.CFG.CHUNK_PACE_MS = 0;
+      H.ok(k === 3 && dt >= 25 && dt < 2000, "a long read pauses between its requests (not before the first)", `${k} ${dt}`); }
+    W._setFetch(async (syms, a, b, tf) => {
+      calls.push({ n: syms.length, a, b, tf }); if (fail) throw new Error("bars HTTP 500");
+      const out = {}, upTo = Math.floor((RealDate.parse(b) - ms(DAY, 0)) / 60000);
+      for (const k of syms) out[k] = tf === "15Min" ? histAll[k].filter(x => x.t < b && x.t >= a) : todayOf(k, upTo).filter(x => x.t >= a && x.t <= b);
+      return out;
+    });
     // closed days, the hours outside the session
-    { const n = calls.length; W._reset(); NOW = ms("2026-12-12", 700) + 8000; await W.tick(dep()); NOW = ms("2026-12-25", 700) + 8000; await W.tick(dep()); NOW = ms("2026-12-14", 560) + 8000; await W.tick(dep()); NOW = ms("2026-12-14", 1000) + 8000; await W.tick(dep());
-      H.ok(calls.length === n && (await W.eodFiles("2026-12-25", NOW)).length === 0, "nothing is read on a weekend, a holiday, before the open or after the close"); }
+    { const n = calls.length; W._reset(); NOW = ms("2026-12-12", 700) + 8000; await W.tick(dep()); NOW = ms("2026-12-25", 700) + 8000; await W.tick(dep()); NOW = ms("2026-12-14", 530) + 8000; await W.tick(dep()); NOW = ms("2026-12-14", 1000) + 8000; await W.tick(dep());
+      H.ok(calls.length === n && (await W.eodFiles("2026-12-25", NOW)).length === 0, "nothing is read on a weekend, a holiday, before 9:00 or after the close"); }
     H.ok(W.status(state).offered_to_agent === true && W.status(state).promoted === 2 && W.status({}).day === null, "the health line says how many it has promoted and whether the agent is offered them");
 
     // ── nothing reaches the agent, nothing reaches the broker ──

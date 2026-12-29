@@ -41,6 +41,11 @@ const CFG = {
   // see fetchBarsMulti's note of 12/27) and the reader stops at 40 pages, symbol by symbol: one request for 85 symbols'
   // history ended in the middle of the alphabet. So long reads go a few symbols at a time, each well under the cap.
   BASE_CHUNK: 8, DAY_CHUNK: 20, BASE_OK_SHARE: 0.5,
+  // 12/29 evening: the baseline is some 90 requests. On its first day it was read at 9:46 ET, in the session, and an
+  // account read timed out twenty seconds later (cause not established). It is the same all day and depends only on
+  // earlier sessions, so it is now read from BASE_FROM (9:00 ET), before the open, and the long reads pause CHUNK_PACE_MS
+  // between requests. If the pre-open read fails it is still read after the open, as before.
+  BASE_FROM: 540, CHUNK_PACE_MS: 250, BASE_TRIES: 8,
   FROM: 585, TO: 930,                                      // promotions between 9:45 and 15:30 ET
   RVOL_MIN: 2.0, RVOL_FLOOR: 1.0, HOLD: 2, MAX_DAY: 12, MED_MIN: 20,   // MED_MIN: fewest symbols with a reading for a median to mean anything
   CHECKS: [600, 630, 660, 690, 720, 750, 780, 810, 840, 870, 900, 930],   // the half-hour table
@@ -178,6 +183,7 @@ async function fetchChunked(syms, a, b, tf, size) {
   const bars = {}, failed = []; let lastErr = null;
   for (let i = 0; i < syms.length; i += size) {
     const part = syms.slice(i, i + size);
+    if (i > 0 && CFG.CHUNK_PACE_MS > 0) await new Promise(r => setTimeout(r, CFG.CHUNK_PACE_MS));
     try { Object.assign(bars, await fetchBars(part, a, b, tf)); } catch (e) { failed.push(...part); lastErr = e; }
   }
   if (failed.length === syms.length && lastErr) throw lastErr;
@@ -218,14 +224,16 @@ const daysNow = (day) => { const o = {}; for (const k of SYMS) { const d = _m.ra
 async function tick({ state, logEvent, markDirty, now = Date.now() } = {}) {
   if (!CFG.ENABLED || _busy) return;
   const p = etParts(now), sm = TT.sessionMinutes(p.day), closeAt = 570 + sm;
-  if (!sm || p.min < 571 || p.min > closeAt + 1) return;
+  const pre = p.min >= CFG.BASE_FROM && p.min < 571;                 // before the open: the baseline only
+  if (!sm || (!pre && (p.min < 571 || p.min > closeAt + 1))) return;
   if (_m.day === p.day && (p.sec < 6 || _m.minKey === p.min)) return;             // once a minute, a few seconds after it closes
   _busy = true;
   try {
     if (_m.day !== p.day) _m = fresh(p.day);
     _m.minKey = p.min;
     const log = (t, l) => { if (logEvent) logEvent(t, l); };
-    if (!_m.bases) { if (_m.baseTry >= 5) return; _m.baseTry++; _m.bases = await loadBase(p.day, log, state); if (!_m.bases) return; if (markDirty) markDirty(); }
+    if (!_m.bases) { if (_m.baseTry >= CFG.BASE_TRIES) return; _m.baseTry++; _m.bases = await loadBase(p.day, log, state); if (!_m.bases) return; if (markDirty) markDirty(); }
+    if (pre) return;
     await refresh(p.day, now);
     const upTo = Math.min(p.min, closeAt), days = daysNow(p.day), promos = promotions(days, _m.bases, upTo);
     _m.upTo = upTo;
