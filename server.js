@@ -2634,7 +2634,7 @@ app.get("/api/qqq", async (req, res) => {
 app.get("/api/health", (req, res) => {
   const lastScan = state.lastScan ? new Date(state.lastScan) : null;
   const msSinceLastScan = lastScan ? Date.now() - lastScan.getTime() : 999999;
-  res.json({ status: "ok", uptime: process.uptime(), marketaux: (() => { try { return require("./market").mxUsage(); } catch (_) { return null; } })(), lastScan: state.lastScan, msSinceLastScan, positions: state.positions.length, cash: state.cash, vix: state.vix, marketContext: getScannerState().marketContext, sharpe: calcSharpeRatio(), var95: calcVaR(), mae: calcMAE() });
+  res.json({ status: "ok", uptime: process.uptime(), marketaux: (() => { try { return require("./market").mxUsage(); } catch (_) { return null; } })(), wideScreen: (() => { try { return require("./wideScreen").status(state); } catch (_) { return null; } })(), lastScan: state.lastScan, msSinceLastScan, positions: state.positions.length, cash: state.cash, vix: state.vix, marketContext: getScannerState().marketContext, sharpe: calcSharpeRatio(), var95: calcVaR(), mae: calcMAE() });
 });
 
 app.post("/api/reset-month", requireSecret, async (req, res) => {
@@ -2865,6 +2865,15 @@ initState().then(async () => {
       logEvent("scan", `[QMOM] QQQ intraday momentum sleeve ON — mode ${QMOM.CFG.MODE.toUpperCase()}, ${Math.round(QMOM.CFG.NOTIONAL_PCT * 100)}% of equity per position`);
     }
   } catch (e) { logEvent("error", `[QMOM] could not start: ${e.message}`); }
+
+  // 12/29 (Harrison): the wide screen (wideScreen.js), a SHADOW prototype. Own 5 s clock; it acts once a minute, reads bars only.
+  try {
+    const WS = require('./wideScreen');
+    if (WS.CFG.ENABLED) {
+      setInterval(() => { if (isShuttingDown || HANDOFF.isHeld()) return; WS.tick({ state, logEvent, markDirty }).catch(e => logEvent("warn", `[WIDE-SCREEN] ${e.message}`)); }, 5000);
+      logEvent("scan", `[WIDE-SCREEN] ON (SHADOW) - ${WS.SYMS.length} large caps in ${Object.keys(WS.GROUPS).length} sectors, once a minute: logs what it would promote, places no order, shows the agent nothing`);
+    }
+  } catch (e) { logEvent("error", `[WIDE-SCREEN] could not start: ${e.message}`); }
 
   // 12/10 (Harrison): the agent sleeve (agentSleeve.js). Own 5 s clock; a model decision on every 5-minute bar 9:40-15:50 ET.
   // 12/11: it is handed closePosition so it can close its own option; its option ENTRIES are made by the scan (scanner.js).

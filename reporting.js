@@ -427,6 +427,14 @@ async function sendEmail(type) {
         }
       } catch (_agErr) { /* best-effort — never block the email */ }
 
+      // ── 12/29: WIDE SCREEN (shadow prototype) — the half-hour table of every watched large cap, and what it would have promoted ──
+      // Best-effort and time-boxed: it re-reads the day's bars, and a slow read must not hold the mail.
+      try {
+        const _wsDay = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+        const _wsFiles = await Promise.race([require('./wideScreen').eodFiles(_wsDay), new Promise(r => setTimeout(() => r([]), 45000))]);
+        for (const _f of _wsFiles || []) attachments.push({ filename: _f.filename, content: Buffer.from(_f.text, "utf8").toString("base64") });
+      } catch (_wsErr) { logEvent("warn", `[WIDE-SCREEN] EOD files skipped: ${_wsErr.message}`); }
+
       // ── 11/02: STOCKS-IN-PLAY CSV — one row per candidate: live fill/exit AND the paper's ideal replay ──
       try {
         const _sipCsv = require('./stocksInPlay').eodCSV(_eodSnap.sip);
