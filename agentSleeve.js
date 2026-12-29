@@ -4675,7 +4675,10 @@ async function closeOut(s, now, state, log, deps) {
 // HYPOTHESES heading, "H1 (1 day): ..." (12/17: six of those, counted as 0 while only the word HYPOTHESIS was looked for).
 function markedLines(text) {
   const ls = String(text || "").split("\n");
-  return { rule: ls.filter(l => /\bRULE\b/.test(l) || /^\s*(?:[-*•]\s*)?R\d+\s*[(:.]/.test(l)).length, hypothesis: ls.filter(l => /\bHYPOTHESIS\b/.test(l) || /^\s*(?:[-*•]\s*)?H\d+\s*[(:.]/.test(l)).length };
+  // 12/29: a line may name several at once ("H2/H7 (3 days): ..."), which the single-id form did not count (12/28 review, fault 6)
+  const ids = (c) => new RegExp("^\\s*(?:[-*•]\\s*)?" + c + "\\d+(?:\\s*[/,&+]\\s*" + c + "?\\d+)*\\s*[(:.]");
+  const R = ids("R"), Hy = ids("H");
+  return { rule: ls.filter(l => /\bRULE\b/.test(l) || R.test(l)).length, hypothesis: ls.filter(l => /\bHYPOTHESIS\b/.test(l) || Hy.test(l)).length };
 }
 function summarize(s) {
   const pnl = s.trades.reduce((a, t) => a + t.pnl, 0), pos = posTrades(s), ref = pos.filter(t => t.refBp != null);

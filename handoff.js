@@ -40,6 +40,27 @@ function overlapSuspected({ lastScan, lastShutdown, lastCrash, now = Date.now(),
   if (lastCrash && lastCrash.at >= alive - 5000) return false;
   return true;
 }
+// 12/29: what the [BOOT] line says about the process before this one. The old line compared the last shutdown with the last
+// SAVED scan, so (a) before the open, with no scan since yesterday's close, any shutdown from last night read as "the previous
+// process shut down cleanly", three boots in a row on 12/28, although each [SHUTDOWN] line followed its boot by 5 seconds; and
+// (b) "last scanned at" gave the saved stamp, up to one save interval (2 minutes) behind the live process. Now a shutdown or a
+// crash counts as the previous process's own only if it is later than that process's boot; otherwise that process was still
+// running when this one read the state (a deploy overlap), and the line says so. Wording only: the hold is overlapSuspected's.
+function bootNote({ prevBoot, lastShutdown, lastCrash, lastScanMs, fmt = (ms) => String(ms) } = {}) {
+  // Time alone is not enough: across an overlap the process BEFORE the previous one shuts down a few seconds after the previous
+  // one starts. So the record must also be the previous process's by name: its boot id when both carry one (from 12/29), else
+  // its deploy id (a restart of the same deploy has no second process, so there the time decides).
+  const pb = prevBoot && prevBoot.at ? prevBoot.at : null, since = pb != null ? pb : (lastScanMs || 0) - 5000;
+  const own = (r) => { if (!r || !(r.at >= since)) return null; if (pb == null) return r;
+    if (r.bootId && prevBoot.bootId) return r.bootId === prevBoot.bootId ? r : null;
+    return !r.deploy || !prevBoot.deploy || String(r.deploy).slice(0, 8) === String(prevBoot.deploy).slice(0, 8) ? r : null; };
+  const sd = own(lastShutdown), cr = own(lastCrash);
+  if (cr && (!sd || cr.at >= sd.at)) return `previous process CRASHED at ${fmt(cr.at)} (${cr.msg})`;
+  if (sd) return `previous process shut down cleanly (${sd.signal} at ${fmt(sd.at)})`;
+  const scan = lastScanMs ? `its last saved scan was ${fmt(lastScanMs)} (the saved state can trail the live process by up to 2 minutes)` : "it has no saved scan";
+  return pb != null ? `previous process (started ${fmt(pb)}) had written no shutdown when this one read the state: still running (a deploy overlap; its [SHUTDOWN] line should follow) or killed without warning; ${scan}`
+                    : `no record of the previous process's start; ${scan}`;
+}
 async function writeMark(redisFetch, url, token, extra = {}) {
   if (!url || !token) return false;
   const body = JSON.stringify([['set', KEY, JSON.stringify({ bootId: BOOT_ID, at: Date.now(), ...extra }), 'EX', '900']]);
@@ -65,4 +86,4 @@ async function waitForMark({ read, bootAt = Date.now(), maxMs = 90000, everyMs =
   }
 }
 
-module.exports = { KEY, BOOT_ID, isHeld, info, hold, release, waitReady, overlapSuspected, writeMark, readMark, waitForMark, STAMP_MAX_AGE_MS };
+module.exports = { KEY, BOOT_ID, isHeld, info, hold, release, waitReady, overlapSuspected, bootNote, writeMark, readMark, waitForMark, STAMP_MAX_AGE_MS };

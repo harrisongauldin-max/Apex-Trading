@@ -6,6 +6,23 @@ const HO = require(H.R("handoff.js"));
 const now = Date.now();
 H.ok(HO.overlapSuspected({ lastScan: now - 8000, now }) === true, "previous process scanned 8 s ago, no shutdown record -> overlap (hold)");
 H.ok(HO.overlapSuspected({ lastScan: now - 8000, lastShutdown: { at: now - 2000 }, now }) === false, "it already shut down cleanly -> no hold");
+{ // 12/29: the [BOOT] line's account of the previous process
+  const f = (ms) => "t" + ms, B = (o) => HO.bootNote(Object.assign({ fmt: f }, o));
+  H.ok(/^previous process shut down cleanly \(SIGTERM at t900\)$/.test(B({ prevBoot: { at: 500 }, lastShutdown: { at: 900, signal: "SIGTERM" }, lastScanMs: 800 })), "a shutdown after the previous process started is its own");
+  const ov = B({ prevBoot: { at: 1000 }, lastShutdown: { at: 400, signal: "SIGTERM" }, lastScanMs: 300 });
+  H.ok(/started t1000\) had written no shutdown/.test(ov) && /deploy overlap/.test(ov) && /last saved scan was t300/.test(ov) && !/shut down cleanly/.test(ov), "a shutdown OLDER than the previous process's start is not its own (12/28: three pre-market boots each claimed last night's shutdown)");
+  H.ok(/CRASHED at t950 \(boom\)/.test(B({ prevBoot: { at: 500 }, lastShutdown: { at: 600, signal: "SIGTERM" }, lastCrash: { at: 950, msg: "boom" }, lastScanMs: 800 })), "the later of a crash and a shutdown is reported");
+  H.ok(/shut down cleanly/.test(B({ prevBoot: { at: 500 }, lastShutdown: { at: 990, signal: "SIGTERM" }, lastCrash: { at: 600, msg: "old" }, lastScanMs: 800 })) && /it has no saved scan/.test(B({ prevBoot: { at: 5 } })) && /no record of the previous process's start; its last saved scan was t70/.test(B({ lastScanMs: 70 })), "an older crash does not outrank a clean shutdown; missing records are said, not guessed");
+  // 12/28 as it happened: P0 starts 20:46:22, the process before it shuts down 20:46:27, P1 starts 2:31 and reads both
+  H.ok(/had written no shutdown/.test(B({ prevBoot: { at: 1000, deploy: "bbbbbbbb", bootId: "p0" }, lastShutdown: { at: 1005, signal: "SIGTERM", deploy: "aaaaaaaa-1111" }, lastScanMs: 900 })) &&
+       /had written no shutdown/.test(B({ prevBoot: { at: 1000, deploy: "bbbbbbbb", bootId: "p0" }, lastShutdown: { at: 1005, signal: "SIGTERM", deploy: "bbbbbbbb-2", bootId: "px" }, lastScanMs: 900 })) &&
+       /shut down cleanly/.test(B({ prevBoot: { at: 1000, deploy: "bbbbbbbb", bootId: "p0" }, lastShutdown: { at: 1500, signal: "SIGTERM", deploy: "bbbbbbbb-2222", bootId: "p0" }, lastScanMs: 900 })) &&
+       /shut down cleanly/.test(B({ prevBoot: { at: 1000, deploy: "bbbbbbbb" }, lastShutdown: { at: 1500, signal: "SIGTERM", deploy: "bbbbbbbb-2222" }, lastScanMs: 900 })),
+       "a shutdown just AFTER the previous process started, by the process before it, is not the previous process's: the record must carry its boot id, or its deploy id on older records");
+  { const src = require("fs").readFileSync(require("path").join(__dirname, "..", "server.js"), "utf8");
+    H.ok(/_lastShutdown = \{ signal, at: Date\.now\(\), deploy: [^}]*bootId: HANDOFF\.BOOT_ID \}/.test(src) && !/_lastCrash = \{ (?!bootId: HANDOFF\.BOOT_ID)/.test(src), "shutdown and crash records carry the boot id of the process that wrote them"); }
+  H.ok(/HANDOFF\.bootNote\(\{ prevBoot: state\._bootInfo,/.test(require("fs").readFileSync(require("path").join(__dirname, "..", "server.js"), "utf8")), "server.js reads the previous boot record before it writes its own");
+}
 H.ok(HO.overlapSuspected({ lastScan: now - 8000, lastCrash: { at: now - 1000 }, now }) === false, "it crashed -> no hold");
 H.ok(HO.overlapSuspected({ lastScan: now - 5 * 60000, now }) === false && HO.overlapSuspected({ now }) === false, "no scan stamp in the last 4 minutes (night, weekend) -> no hold");
 // 11/30: the stamp reaches Redis only with the 2-minute routine save, so a LIVE process's stamp is up to ~2 min old

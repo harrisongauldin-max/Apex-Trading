@@ -382,7 +382,7 @@ async function gracefulShutdown(signal) {
   console.log(`[SHUTDOWN] ${signal} received - saving state before exit`);
   // 10/15: also into the SESSION log (console lines never reach it), so a restart reads as a deploy, not a crash.
   try {
-    state._lastShutdown = { signal, at: Date.now(), deploy: process.env.RAILWAY_DEPLOYMENT_ID || null };
+    state._lastShutdown = { signal, at: Date.now(), deploy: process.env.RAILWAY_DEPLOYMENT_ID || null, bootId: HANDOFF.BOOT_ID };
     logEvent("scan", `[SHUTDOWN] ${signal} — clean shutdown (deploy ${(process.env.RAILWAY_DEPLOYMENT_ID || "local").slice(0, 8)}, up ${(process.uptime() / 60).toFixed(0)} min) — saving state, log and telemetry`);
   } catch (_) {}
   let saved = false;
@@ -2773,7 +2773,7 @@ process.on("uncaughtException", async (err) => {
   console.error("[CRASH] Uncaught exception:", err && err.stack || err);
   if (_crashing) return; _crashing = true;
   try {
-    state._lastCrash = { at: Date.now(), msg: String(err && err.message || err).slice(0, 300) };
+    state._lastCrash = { bootId: HANDOFF.BOOT_ID, deploy: process.env.RAILWAY_DEPLOYMENT_ID || null, at: Date.now(), msg: String(err && err.message || err).slice(0, 300) };
     logEvent("error", `[CRASH] Uncaught exception — ${String(err && err.stack || err).split("\n").slice(0, 3).join(" | ").slice(0, 400)} — saving and exiting`);
     await Promise.race([Promise.all([redisSave(state).catch(() => {}), saveDailyLogToRedis(false).catch(() => {})]), new Promise(r => setTimeout(r, 6000))]);
   } catch (_) {}
@@ -2790,9 +2790,7 @@ initState().then(async () => {
     const _prevDep = state._bootInfo && state._bootInfo.deploy;
     const _fmt = (ms) => ms ? new Date(ms).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour12: false }) + " ET" : "never";
     const _ls = state._lastShutdown, _lc = state._lastCrash, _alive = state.lastScan ? Date.parse(state.lastScan) : 0;
-    const _prev = (_lc && _lc.at >= (_alive || 0) - 5000) ? `previous process CRASHED at ${_fmt(_lc.at)} (${_lc.msg})`
-                : (_ls && _ls.at >= (_alive || 0) - 5000) ? `previous process shut down cleanly (${_ls.signal} at ${_fmt(_ls.at)})`
-                : `previous process last scanned at ${_fmt(_alive)}; its shutdown may still be in progress (deploy overlap) — look for its [SHUTDOWN] line`;
+    const _prev = HANDOFF.bootNote({ prevBoot: state._bootInfo, lastShutdown: _ls, lastCrash: _lc, lastScanMs: _alive, fmt: _fmt });
     logEvent("scan", `[BOOT] APEX started — deploy ${_dep}${_sha ? " commit " + _sha : ""}${_prevDep ? (_prevDep === _dep ? " (SAME deploy as before: a restart, not a deploy)" : " (NEW deploy)") : ""} | pid ${process.pid} | ${_prev}`);
     state._bootInfo = { deploy: _dep, sha: _sha, at: Date.now(), pid: process.pid, bootId: HANDOFF.BOOT_ID };
     // 11/08: the previous process looks alive -> HOLD (no trading, no Redis saves) until it writes the hand-off mark after its
