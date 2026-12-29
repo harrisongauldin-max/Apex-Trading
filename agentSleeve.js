@@ -128,6 +128,23 @@ const CFG = {
   // such card on about a year of 15-minute sessions (the history before it was filed) and on the sessions since (the shadow
   // book). One read of the year per symbol the cards name, paced CARD_PACE_MS apart, outside market hours only.
   CARD_TESTS: C.AGENT_SLEEVE_CARD_TESTS !== false, CARD_PACE_MS: 300, CARD_COST_BP: 2,
+  // 12/29 (L72). Harrison, on a losing afternoon, declining a block: "Lets thing bigger here. what was prompting the agent to
+  // enter there? why was it incorrectly informed". Measured on the record (78 positions, 207 passed namings, 12/11-12/23): the
+  // stock shorts it took went against it over the next 30 minutes (-24 bp, right 38%) and the ones it named and passed went
+  // its way (+22 bp, right 79%); longs and fund shorts showed no difference; and no setup it trades had ever been tested. It
+  // had been shown what each passed idea did that day, never its picks against its passes like for like. Two things it is
+  // now shown, neither a rule:
+  //   PICKS (record.picks_vs_passes): the move over the 30 minutes after the moment, in the trade's direction, for the
+  //     trades it took (from the entry) and the ideas it passed (counted once, at the first naming), by side and kind and by
+  //     setup. Needs PICK_MIN of each overall, and PICK_ROW_MIN of each in a row.
+  //   DESK TESTS (knowledge.setup_tests): its own setups written as fixed rules in the card language (DESK_TESTS) and run
+  //     by code each evening with the cards: about a year of 15-minute bars of its own symbols before 12/29 (a base rate
+  //     for the bare setup, before its judgment) and every session after (the forward count). No model call.
+  //   DESK_WIDE (Harrison, same afternoon, on running them on the wide screen's list as well: "ok no that sounds greate"): the
+  //     stock rules run on the twelve stocks AND the wide screen's names, about five times the sample. Bars only: no tokens.
+  //     The evening run therefore reads about a hundred symbols; it gathers each rule's trades one symbol at a time and
+  //     keeps no symbol's year once it has been used.
+  PICKS: C.AGENT_SLEEVE_PICKS !== false, PICK_MIN: 10, PICK_ROW_MIN: 5, DESK: C.AGENT_SLEEVE_DESK_TESTS !== false, DESK_WIDE: C.AGENT_SLEEVE_DESK_WIDE !== false, DESK_VER: 1, E30_BACK_PAGES: 12,
   // 12/17 (Harrison: "fix the cache issue"). On 12/16 the block changed 12 times and was sent plainly from 14:05. Read from each
   // decision's cost: the block is about 3,000 tokens; a change costs about $0.03 once (a cache write), sending it plainly costs
   // about $0.015 at EVERY decision after. So the old limit of 8 cost more than it saved; it is 24 now, a guard against a block
@@ -542,6 +559,7 @@ async function fetchBarsMulti(syms, startISO, endISO, tf = "5Min", adj = "raw", 
     }
     for (const [k, v] of Object.entries((r.body && r.body.bars) || {})) out[k] = (out[k] || []).concat(v || []);
     tok = (r.body && r.body.next_page_token) || null; pages++;
+    if (opt.alive && !opt.alive()) return out;                        // an evening job that has been told to stop (see _bgGen) reads no further page
   } while (tok && pages < cap);
   if (tok && _barsCut.length < 6) _barsCut.push(`${tf} bars for ${syms.length > 3 ? syms.length + " symbols" : syms.join(",")} from ${String(startISO).slice(0, 10)}: stopped at ${pages} pages with more to come${opt.sort === "desc" ? " (the oldest days are missing)" : " (the newest days, or the last symbols, are missing)"}`);
   return out;
@@ -966,6 +984,28 @@ function passedStats(ps) {
   return { passed_and_measured: m.length, mean_30min_bp: r2(_mean(m.map(x => x.bp30))), would_have_won: r2(m.filter(x => x.bp30 > 0).length / m.length), mean_to_close_bp: r2(_mean(m.filter(x => x.bpC != null).map(x => x.bpC))),
            by_setup: Object.fromEntries(Object.entries(g).map(([k, a]) => [k, { passed: a.length, mean_30min_bp: r2(_mean(a.map(x => x.bp30))) }])) };
 }
+// PICKS AGAINST PASSES (12/29, see CFG.PICKS). trades: record rows (e30); passed: every naming on record (bp30).
+const PICK_COLS = ["kind", "taken", "taken_mean_30min_bp", "taken_went_your_way", "passed", "passed_mean_30min_bp", "passed_went_your_way"];
+function firstNamings(passed) {
+  const seen = new Set(), out = [];
+  for (const x of (passed || []).filter(Boolean).slice().sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : (a.m || 0) - (b.m || 0)))) {
+    const k = `${x.day}|${x.sym}|${x.dir}`; if (seen.has(k)) continue; seen.add(k);
+    if (x.bp30 != null) out.push(x);
+  }
+  return out;
+}
+function pickView(trades, passed) {
+  if (!CFG.PICKS) return null;
+  const tk = (trades || []).filter(t => t && t.e30 != null && t.dir), ps = firstNamings(passed);
+  if (tk.length < CFG.PICK_MIN || ps.length < CFG.PICK_MIN) return null;
+  const st = (a, f) => [a.length, a.length ? r2(_mean(a.map(f))) : null, a.length ? +(a.filter(x => f(x) > 0).length / a.length).toFixed(2) : null];
+  const row = (name, ft, fp) => { const a = tk.filter(ft), b = ps.filter(fp); return a.length >= CFG.PICK_ROW_MIN && b.length >= CFG.PICK_ROW_MIN ? [name, ...st(a, t => t.e30), ...st(b, x => x.bp30)] : null; };
+  const fund = (k) => CFG.UNIVERSE.includes(k || CFG.TICKER), rows = [[`all`, ...st(tk, t => t.e30), ...st(ps, x => x.bp30)]];
+  for (const [nm, dir, isF] of [["long funds", 1, true], ["long stocks", 1, false], ["short funds", -1, true], ["short stocks", -1, false]]) { const r = row(nm, t => t.dir === dir && fund(t.sym) === isF, x => x.dir === dir && fund(x.sym) === isF); if (r) rows.push(r); }
+  for (const k of [...new Set(tk.map(t => t.setup).filter(Boolean))].sort()) { const r = row(`setup ${k}`, t => t.setup === k, x => x.setup === k); if (r) rows.push(r); }
+  return { read_it_as: "The move over the 30 minutes after the moment, in the trade's direction, with no stop, exit or cost: for the trades you took (from your entry) and for the ideas you named and passed (each counted once, at its first naming). A row where the passed ideas did clearly better than the taken ones is a kind of trade where your choosing has been backwards: there, the idea you are about to skip deserves the look you would give the one you are about to take. Counts are small; this describes, it does not rule.",
+           columns: PICK_COLS, rows };
+}
 // the record by setup as a short table: [setup, trades, mean bp, win rate], setups with 3 or more closed trades
 function setupTable(recs) {
   const b = breakdown(recs).by_setup, rows = Object.entries(b).filter(([, v]) => v.trades >= 3).map(([k, v]) => [k, v.trades, v.mean_bp, v.win_rate]);
@@ -984,7 +1024,7 @@ const exitKind = (reason) => { const r = String(reason || ""); return /scale-out
 const recOf = (s, t) => ({ day: s.day, rev: s.rev, sym: t.sym || CFG.TICKER, dir: t.dir, mins: Math.round(t.exitM - t.entryM) + (t.heldBefore || 0), refBp: t.refBp, retBp: t.retBp, est: t.est || undefined, em: t.entryM0 != null ? t.entryM0 : t.entryM, by: t.by || undefined, nights: t.nights || undefined,
   mk: t.mk != null ? t.mk : undefined,   // 12/28: what the market gave it (beta x SPY's move while held); the pick is refBp - mk
   setup: t.setup || undefined, conf: t.conf || undefined, why: exitKind(t.reason), sm: t.stopMoves || undefined, pieces: t.pieces > 1 ? t.pieces : undefined, adds: t.adds || undefined, best: t.best != null ? t.best : undefined, worst: t.worst != null ? t.worst : undefined,
-  a15: t.fb && t.fb.a15 != null ? t.fb.a15 : undefined, a30: t.fb && t.fb.a30 != null ? t.fb.a30 : undefined, aC: t.fb && t.fb.aC != null ? t.fb.aC : undefined,
+  a15: t.fb && t.fb.a15 != null ? t.fb.a15 : undefined, a30: t.fb && t.fb.a30 != null ? t.fb.a30 : undefined, aC: t.fb && t.fb.aC != null ? t.fb.aC : undefined, e30: t.fb && t.fb.e30 != null ? t.fb.e30 : undefined,
   // its attached exits as distances from the entry (bp; the stop negative), the time limit in minutes, and the nightly replay of other exits
   sd: t.stop0 > 0 && t.entryRef > 0 ? r2(t.dir * (t.stop0 / t.entryRef - 1) * 1e4) : undefined, td: (t.targetAt || t.tgtSaid) > 0 && t.entryRef > 0 ? r2(t.dir * ((t.targetAt || t.tgtSaid) / t.entryRef - 1) * 1e4) : undefined,
   ld: t.r0 > 0 ? 1 : undefined, lr: t.r0 > 0 && t.lad != null ? t.lad : undefined,   // closed under the ladder; the rung it had reached (units of its stop distance)
@@ -1152,7 +1192,7 @@ function buildPacket(x) {
     record: { closed_trades: sc.n, mean_bp_per_trade: r2(sc.meanBp), win_rate: sc.n ? +(sc.win).toFixed(2) : null,
               beat_share_of_coin_flip_twins: sc.n >= 10 ? +sc.twinPct.toFixed(2) : null, judged_at_trades: CFG.REVIEW_TRADES, assumed_cost_bp_round_trip: 2 * CFG.COST_BP,
               last_10_trades: ((mem && mem.trades) || []).slice(-10).map(t => ({ day: t.day, side: dirWord(t.dir), symbol: t.sym || CFG.TICKER, setup: t.setup || undefined, minutes: t.mins, result_bp: t.refBp })),
-              by_setup: setupTable(allTrades(s, mem)), exits: exitLine(allTrades(s, mem)), confidence: confTable((mem && mem.trades) || []) || undefined, your_exits: exitRecord((mem && mem.trades) || []) || undefined, your_entries: entryRecord((mem && mem.trades) || []) || undefined, setups_you_stopped: Object.keys(stopsOf(mem)).length ? stopsOf(mem) : undefined,
+              by_setup: setupTable(allTrades(s, mem)), picks_vs_passes: pickView((mem && mem.trades) || [], (mem && mem.passed) || []) || undefined, exits: exitLine(allTrades(s, mem)), confidence: confTable((mem && mem.trades) || []) || undefined, your_exits: exitRecord((mem && mem.trades) || []) || undefined, your_entries: entryRecord((mem && mem.trades) || []) || undefined, setups_you_stopped: Object.keys(stopsOf(mem)).length ? stopsOf(mem) : undefined,
               options: optRecord(mem), kind_of_day_test: kindView(), no_chase_gate: chaseRecord(mem) },
     notebook: (mem && mem.notebook) || "",
     recent_lessons: ((mem && mem.lessons) || []).slice(-3),
@@ -1408,6 +1448,7 @@ function knowView(s, mem, ctx) {
   if (CFG.KNOW.tod && s && _runBase.day === s.day && _runBase.tod) o.time_of_day = _runBase.tod;
   if (CFG.KNOW.costs) { const v = K.costStats(mem && mem.trades, kindOfSym, 2 * CFG.COST_BP); if (v) o.your_costs = v; }
   if (CFG.KNOW.book) { const v = K.pickStats(mem && mem.trades); if (v) o.market_or_picks = v; }
+  if (CFG.DESK) { const v = deskView(mem); if (v) o.setup_tests = v; }
   return Object.keys(o).length ? o : undefined;
 }
 // before a plan or a review: the ladder and its two neighbours replayed on record rows that do not have them yet. Never throws.
@@ -1767,6 +1808,13 @@ const WIDE_HELP = CFG.WIDE_ENABLED ? [
   "it goes next, and this screen is new and unproven: treat a row as a place to look, not a signal. Ask for a closer look before the first",
   "trade in one. The no-chase rule applies to them as to your own stocks.",
 ].join("\n") : "";
+// 12/29 (L72): the two tables only the strong model is shown at a decision
+const DESK_HELP = [
+  ...(CFG.DESK ? ["`knowledge.setup_tests`, when present: your setups as fixed rules, run by code on a year of your own symbols' bars and on every session",
+  "since. It is the base rate of the bare setup. Where a row is at or below zero the label is not a reason: say what you see beyond it."] : []),
+  ...(CFG.PICKS ? ["`record.picks_vs_passes`, when present: the next 30 minutes for the trades you took against the ideas you named and passed. Where the",
+  "passed did clearly better, weigh the idea you are about to skip as you would the one you are about to take."] : []),
+];
 const OPTION_HELP = [
   "OPTIONS. Separately you may hold several option positions on SPY or QQQ (the limit is in the packet), one contract or one spread each.",
   "`options_open` lists positions to open. `structure` is one of:",
@@ -1866,6 +1914,7 @@ const SYSTEM = {
     "of your positions are really one bet (or cancel each other); `portfolio.other_apex_sleeves_hold` is what the rest of the system holds.",
     SHARES_HELP,
     ...(WIDE_HELP ? [WIDE_HELP] : []),
+    ...DESK_HELP,
     "FEEDBACK. `positions` shows each position's best and worst point so far. After the close every trade is measured on one-minute bars: the",
     "best and worst point it reached and where the price went after you left. `record.exits` sums that up: `share_of_best_point_kept` is how much",
     "of the best point you banked, `after_exit_30min_mean_bp` above 0 means moves went on after your exits (you leave early), below 0 that they",
@@ -1992,6 +2041,9 @@ const SYSTEM = {
     "Plan to meet the pace in `limits.expected_share_trades_per_day`: a plan that only waits is not a plan. On a quiet range day, plan range trades",
     "(fade the edges, small targets) instead of standing aside. Lean on the kinds of trade that `record_by_setup` shows working and drop the ones",
     "that are not. It is shown to you at every decision today, and to the fast model that acts between your decisions. Be concrete and short.",
+    ...(CFG.DESK ? ["`setup_tests`, when present, is the base rate of each of your setups as a bare rule (a year of bars, and forward since): plan around the rows that",
+    "pay, and for a setup whose row does not, write into the playbook what must be true beyond the label before you take it."] : []),
+    ...(CFG.PICKS ? ["`picks_vs_passes`, when present: where the ideas you passed did better than the ones you took, plan to keep room for the later idea."] : []),
     ...(CFG.HISTORY_ENABLED ? [
     "HISTORY. Before you write you may call `ask_history` once, with up to " + CFG.HISTORY_MAX_Q + " questions about roughly two years of daily bars for any symbol",
     "you are shown. Each answer gives how often the condition happened (`n`), the mean and median move, the share of cases that rose, the",
@@ -2018,6 +2070,10 @@ const SYSTEM = {
     "and at the close (in the trade's direction: above 0 = it went on without you). Use them: are stops inside the heat your winners take?",
     "do you leave before the move is done, or after it has turned? `trades_you_passed_on` shows what the trades you named and did not take",
     "would have made: is your filter keeping you out of losers or out of winners? Say which setups pay (`record_by_setup.by_setup`).",
+    ...(CFG.PICKS ? ["`picks_vs_passes`, when present, answers that like for like (the next 30 minutes for what you took against what you named and passed, each idea once):",
+    "name the row where your choosing is backwards, if there is one, and what you were doing when you passed the ones that worked."] : []),
+    ...(CFG.DESK ? ["`setup_tests`, when present, is each of your setups as a fixed rule on a year of bars and on the sessions since: where the bare setup does not",
+    "pay, a trade under that label needs a reason beyond the label. A card of your own may now use the same words (a leader, a pullback, the tape)."] : []),
     "If `week` is present this is the last session of the week: also fill `setups_to_stop` (only setups listed under",
     "`setups_that_may_be_stopped` are accepted; an empty list lifts every stop) and `week_note`.",
     ...(CFG.KNOW.week ? ["On that day also write `weekly_letter`: the week in one page for the owner of the account, in plain words, with figures from the packet only (the result, what you held and how exposed you",
@@ -2072,7 +2128,7 @@ const CARD_FIELD = CFG.KNOW.cards ? { hypotheses: { type: "array", description: 
   ...(CFG.CARD_TESTS ? { test: _obj({
     symbols: { type: "string", description: "What code should run it on: one symbol you are shown, or all_stocks (your twelve), all_funds (the six), everything. Write none if the rule cannot be put in the terms below: the card is then kept untested." },
     at_time: { type: "string", description: "HH:MM ET on a quarter hour from 09:45 to 15:45: the condition is checked then, once a day. Or every_half_hour: it is checked at each half hour from 10:00 to 15:00 and the FIRST time it holds is the trade." },
-    when: { type: "string", enum: CARDS.WHEN, description: "The condition, as in `base_rates`: gap_up / gap_down (open against prior close), up_from_open / down_from_open, up_from_prior_close / down_from_prior_close, above_opening_range / below_opening_range (the first 15 minutes), near_day_high / near_day_low, any_day." },
+    when: { type: "string", enum: CARDS.WHEN, description: "The condition, as in `base_rates`: gap_up / gap_down (open against prior close), up_from_open / down_from_open, up_from_prior_close / down_from_prior_close, above_opening_range / below_opening_range (the first 15 minutes), near_day_high / near_day_low, any_day. Also: up_last_30min / down_last_30min (its own last 30 minutes), stronger_than_spy / weaker_than_spy (its move from the open minus SPY's, percent), spy_up_last_30min / spy_down_last_30min (the tape), below_day_high / above_day_low (at least value% off the day's extreme: a pullback, a bounce)." },
     value: { type: "number", description: "Its size in percent (0.3 = at least 0.3%; 0 = any); for near_day_high / near_day_low the distance in percent. 0 otherwise." },
     and_when: { type: "string", enum: CARDS.WHEN.filter(x => x !== "any_day").concat(["none"]), description: "A second condition that must hold as well, or none." },
     and_value: { type: "number", description: "The value for the second condition; 0 if none." },
@@ -2956,7 +3012,10 @@ async function addFeedback(s, now) {
       if (adv < worst) worst = adv;
     }
     const lastM = d.bars.length ? d.bars[d.bars.length - 1].m : 0, after = (mins) => { if (lastM < t.exitM + mins) return null; const c = closeAt(d, t.exitM + mins); return c > 0 ? r2(t.dir * (c / out - 1) * 1e4) : null; };
-    t.fb = { best: r2(best), worst: r2(worst), bestMin, a15: after(15), a30: after(30), aC: lastM > t.exitM + 1 ? r2(t.dir * (d.bars[d.bars.length - 1].c / out - 1) * 1e4) : null };
+    // 12/29: e30, the move over the 30 minutes after the ENTRY, in the trade's direction (a30 is after the exit). It is the
+    // figure that can be set beside a passed idea's bp30. Same-day entries only.
+    const e30 = !t.entryDay && lastM >= t.entryM + 30 ? (() => { const c = closeAt(d, t.entryM + 30); return c > 0 ? r2(t.dir * (c / ref - 1) * 1e4) : null; })() : null;
+    t.fb = { best: r2(best), worst: r2(worst), bestMin, e30, a15: after(15), a30: after(30), aC: lastM > t.exitM + 1 ? r2(t.dir * (d.bars[d.bars.length - 1].c / out - 1) * 1e4) : null };
     if (t.entryDay) { t.best = Math.max(t.best != null ? t.best : -Infinity, t.fb.best); t.worst = Math.min(t.worst != null ? t.worst : Infinity, t.fb.worst); } else { t.best = t.fb.best; t.worst = t.fb.worst; }
     n++;
   }
@@ -3036,7 +3095,7 @@ function posTrades(s) {
                // (`ladder_live` stayed at 0 after seven positions on 12/21) and the stated target and time limit were lost from the record
                r0: (g.find(t => t.r0 > 0) || {}).r0 || null, lad: last.lad != null ? last.lad : null, tgtSaid: last.tgtSaid || null, untilSaid: last.untilSaid != null ? last.untilSaid : null,
                best: Math.max(...g.map(t => t.best != null ? t.best : -Infinity)), worst: Math.min(...g.map(t => t.worst != null ? t.worst : Infinity)),
-               fb: last.fb ? { a15: last.fb.a15, a30: last.fb.a30, aC: last.fb.aC } : null });
+               fb: last.fb ? { a15: last.fb.a15, a30: last.fb.a30, aC: last.fb.aC, e30: first.fb && first.fb.e30 != null ? first.fb.e30 : undefined } : null });
   }
   for (const o of out) { if (!Number.isFinite(o.best)) o.best = null; if (!Number.isFinite(o.worst)) o.worst = null; }
   return out.sort((a, b) => a.exitM - b.exitM);
@@ -3524,49 +3583,147 @@ async function intraTables(syms, day) {
 const cardUniverse = () => ({ stocks: CFG.STOCKS_ENABLED ? CFG.STOCKS.slice() : [], funds: CFG.UNIVERSE.slice() });
 // about a year of 15-minute sessions per symbol, THROUGH `day` (the session that has just closed counts: it is the newest
 // row of the shadow book). One symbol at a time, newest first, paced: this runs after the close, where nothing waits on it.
+let _bgGen = 0;                                                     // raised by _reset: an evening job still running from before stops at its next symbol
 async function cardTables(syms, day) {
-  const next = new Date(Date.parse(day + "T12:00:00Z") + 86400000).toISOString().slice(0, 10), out = {};
+  const next = new Date(Date.parse(day + "T12:00:00Z") + 86400000).toISOString().slice(0, 10), out = {}, gen = _bgGen;
   for (const k of syms) {
+    if (gen !== _bgGen) break;
     try {
-      const raw = await fetchBarsMulti([k], new Date(Date.parse(day + "T00:00:00Z") - CFG.INTRA_DAYS * 86400000).toISOString(), next + "T00:00:00Z", `${CFG.INTRA_TF}Min`, "split", { maxPages: CFG.INTRA_PAGES, sort: "desc" });
+      const raw = await fetchBarsMulti([k], new Date(Date.parse(day + "T00:00:00Z") - CFG.INTRA_DAYS * 86400000).toISOString(), next + "T00:00:00Z", `${CFG.INTRA_TF}Min`, "split", { maxPages: CFG.INTRA_PAGES, sort: "desc", alive: () => gen === _bgGen });
       _barsCut = _barsCut.filter(t => !/oldest days are missing/.test(t));   // expected: the read is bounded on purpose
+      if (gen !== _bgGen) break;
       out[k] = intraTable(raw[k] || [], next);
     } catch (_) { out[k] = []; }
     if (CFG.CARD_PACE_MS > 0 && syms.length > 1) await new Promise(r => setTimeout(r, CFG.CARD_PACE_MS));
   }
   return out;
 }
+// DESK TESTS (12/29, see CFG.DESK): the agent's own setups as fixed rules in the card language. `setup` is the tag it uses.
+// Each is one rule, written before any result was seen, with round numbers; the two sides of a question are separate rows
+// so that neither is chosen after the fact.
+const DESK_TESTS = [
+  ["relative_strength", "long a stock leading SPY by 0.5% from the open", { symbols: "all_stocks", when: "stronger_than_spy", value: 0.5, side: "long", then: "next_60min" }],
+  ["relative_strength", "the same leader after a pullback of 0.5% from its high (12/29: AVGO)", { symbols: "all_stocks", when: "stronger_than_spy", value: 0.5, and_when: "below_day_high", and_value: 0.5, side: "long", then: "next_60min" }],
+  ["relative_weakness", "short a stock lagging SPY by 0.5% from the open", { symbols: "all_stocks", when: "weaker_than_spy", value: 0.5, side: "short", then: "next_60min" }],
+  ["relative_weakness", "the same laggard at its day low (the short you pass as 'too extended')", { symbols: "all_stocks", when: "weaker_than_spy", value: 0.5, and_when: "near_day_low", and_value: 0.2, side: "short", then: "next_60min" }],
+  ["trend_pullback", "long a fund up 0.3% from the open that fell over the last 30 minutes", { symbols: "all_funds", when: "up_from_open", value: 0.3, and_when: "down_last_30min", and_value: 0, side: "long", then: "next_60min" }],
+  ["trend_pullback", "short a fund down 0.3% from the open that rose over the last 30 minutes", { symbols: "all_funds", when: "down_from_open", value: 0.3, and_when: "up_last_30min", and_value: 0, side: "short", then: "next_60min" }],
+  ["breakdown", "short a fund down 0.3% from the open at its day low", { symbols: "all_funds", when: "down_from_open", value: 0.3, and_when: "near_day_low", and_value: 0.1, side: "short", then: "next_60min" }],
+  ["range_edge", "long a fund down 0.2% from the open near its day low (12/29: SPY at noon)", { symbols: "all_funds", when: "down_from_open", value: 0.2, and_when: "near_day_low", and_value: 0.15, side: "long", then: "next_60min" }],
+  ["breakout", "long a stock up 0.5% from the open at its day high", { symbols: "all_stocks", when: "up_from_open", value: 0.5, and_when: "near_day_high", and_value: 0.1, side: "long", then: "next_60min" }],
+  ["the tape", "long a stock while SPY rose 0.1% over the last 30 minutes", { symbols: "all_stocks", when: "spy_up_last_30min", value: 0.1, side: "long", then: "next_30min" }],
+  ["the tape", "long a stock while SPY fell 0.1% over the last 30 minutes", { symbols: "all_stocks", when: "spy_down_last_30min", value: 0.1, side: "long", then: "next_30min" }],
+  ["gap reclaim", "long a fund that gapped down 0.2% and stands above its open (12/29: TLT)", { symbols: "all_funds", when: "gap_down", value: 0.2, and_when: "up_from_open", and_value: 0.1, side: "long", then: "next_60min" }],
+];
+// the symbols the desk's rules run on: the agent's own, and (DESK_WIDE) the wide screen's list among the stocks
+const deskUniverse = () => { const U = cardUniverse(); if (!CFG.DESK_WIDE) return U; let wide = []; try { wide = require("./wideScreen").SYMS; } catch (_) {} return { stocks: [...new Set(U.stocks.concat(wide.filter(k => !U.funds.includes(k))))], funds: U.funds }; };
+// the desk's cards for this build: filed on the day they are first run, so the year before is history and the rest is forward
+function deskCards(mem, day) {
+  if (!CFG.DESK || !mem) return [];
+  if (!mem.desk || mem.desk.ver !== CFG.DESK_VER) {
+    const U = deskUniverse(), cards = [];
+    DESK_TESTS.forEach(([setup, what, t], i) => { const test = CARDS.cleanTest(Object.assign({ at_time: "every_half_hour" }, t), U); if (test) cards.push({ id: "D" + (i + 1), setup, what, day, test }); });
+    mem.desk = { ver: CFG.DESK_VER, day, cards };
+  }
+  return mem.desk.cards;
+}
+const DESK_COLS = ["id", "setup", "rule", "history_days", "history_trades", "history_bp_after_cost", "history_win_pct", "history_t", "forward_days", "forward_bp_after_cost"];
+function deskView(mem) {
+  const d = CFG.DESK && mem && mem.desk, cs = d && Array.isArray(d.cards) ? d.cards.filter(c => c.result && !c.result.error) : [];
+  if (!cs.length) return null;
+  const rows = cs.map(c => { const h = c.result.history_before_filing || {}, f = c.result.since_filed || {}; return [c.id, c.setup, c.what, h.days || 0, h.trades || 0, h.after_cost_bp != null ? h.after_cost_bp : null, h.win_pct != null ? h.win_pct : null, h.t_over_days != null ? h.t_over_days : null, f.days || 0, f.after_cost_bp != null ? f.after_cost_bp : null]; });
+  const nS = Math.max(0, ...cs.filter(c => c.test.symbols === "all_stocks").map(c => (c.result.covers || {}).symbols || 0)), own = CFG.STOCKS.length;
+  return { read_it_as: `Your usual setups written as fixed rules and run by code on 15-minute bars of ${nS > own ? `${nS} stocks (your ${own} and the wide screen's list)` : "your stocks"} and your ${CFG.UNIVERSE.length} funds: one trade a symbol a day at the first half-hour check from 10:00 to 15:00 where the rule holds, held 60 minutes (the tape rows 30), entry and exit at bar closes, ${CFG.CARD_COST_BP} bp taken off. History is about a year before ${d.day}; forward is every session since. This is the base rate of the BARE setup, before your judgment: where it is at or below zero, the label alone is not a reason to trade, and your reason has to say what you see beyond it. ${cs.length} rules were run, so the best t among them by chance alone is about ${CARDS.bestByChance(cs.length)}.`,
+           as_of: cs[0].result.as_of, columns: DESK_COLS, rows };
+}
+// 12/29: the record rows from before e30 existed get it from 5-minute bars, once (entry price = the bar close at the entry
+// minute). A row that cannot be measured is marked and not asked for again. -> rows filled
+async function backfillE30(mem, log) {
+  const rows = ((mem && mem.trades) || []).filter(t => t && t.e30 == null && !t.e30x && t.day && t.em != null && t.dir && !t.nights);
+  if (!CFG.PICKS || !rows.length) return 0;
+  const bySym = {}; for (const t of rows) (bySym[t.sym || CFG.TICKER] || (bySym[t.sym || CFG.TICKER] = [])).push(t);
+  let n = 0; const gen = _bgGen;
+  for (const [k, list] of Object.entries(bySym)) {
+    if (gen !== _bgGen) break;
+    const daysK = [...new Set(list.map(t => t.day))].sort(), next = new Date(Date.parse(daysK[daysK.length - 1] + "T12:00:00Z") + 86400000).toISOString().slice(0, 10);
+    let raw = null;
+    try { raw = await fetchBarsMulti([k], `${daysK[0]}T13:00:00Z`, `${next}T00:00:00Z`, "5Min", "raw", { maxPages: CFG.E30_BACK_PAGES, alive: () => gen === _bgGen }); } catch (_) { continue; }   // a failed read: tried again tomorrow
+    _barsCut = _barsCut.filter(x => !/oldest days are missing|cut short/.test(x));
+    if (gen !== _bgGen) break;
+    for (const day of daysK) {
+      const d = buildDay((raw && raw[k]) || [], day, 5), lastM = d && d.bars.length ? d.bars[d.bars.length - 1].m : 0;
+      for (const t of list.filter(x => x.day === day)) {
+        const at = (m) => { const b = d ? d.bars.filter(z => z.m <= m).pop() : null; return b ? b.c : null; }, ref = at(t.em), c = lastM >= t.em + 30 ? at(t.em + 30) : null;
+        if (ref > 0 && c > 0) { t.e30 = r2(t.dir * (c / ref - 1) * 1e4); n++; } else t.e30x = 1;
+      }
+    }
+    if (CFG.CARD_PACE_MS > 0) await new Promise(r => setTimeout(r, CFG.CARD_PACE_MS));
+  }
+  if (log && n) log("scan", `[AGENT-SLEEVE] picks against passes: the move 30 minutes after entry measured for ${n} earlier trade(s) on 5-minute bars (${rows.length - n} could not be)`);
+  return n;
+}
 // run every card that has a test and write its result. -> { cards, symbols_read, candidates } | null (nothing to do, or already running)
 let _cardsBusy = false;
 async function cardsEvaluate(mem, day, log) {
   if (!CFG.CARD_TESTS || !CFG.KNOW.cards || _cardsBusy || !mem) return null;
-  const cards = (mem.cards || []).filter(c => c && c.test);
-  if (!cards.length) { mem.cardsEvalDay = day; return null; }
+  const own = (mem.cards || []).filter(c => c && c.test), desk = deskCards(mem, day), cards = own.concat(desk);
+  if (!cards.length) { mem.cardsEvalDay = day; mem.cardsEvalVer = CARD_EVAL_VER; return null; }
   _cardsBusy = true;
   try {
-    const U = cardUniverse(), need = [...new Set(cards.flatMap(c => CARDS.symbolsOf(c.test, U)))];
-    const tables = await cardTables(need, day), read = need.filter(k => tables[k] && tables[k].length).length, k = cards.length;
+    // One symbol at a time: read its year, take from it the trades of every card that names it, let it go. (With the desk's
+    // rules on the wide list this is about a hundred symbols; holding them all at once would be some 600,000 bars in memory.)
+    const U = cardUniverse(), UD = deskUniverse(), isDesk = new Set(desk), uni = (c) => (isDesk.has(c) ? UD : U), gen = _bgGen;
+    const symsOf = new Map(cards.map(c => [c, new Set(CARDS.symbolsOf(c.test, uni(c)))]));
+    const need = [...new Set(cards.flatMap(c => [...symsOf.get(c)]))], k = cards.length, anyMkt = cards.some(c => CARDS.needsMarket(c.test));
+    const acc = new Map(cards.map(c => [c, { all: [], from: null, to: null, symbols: 0, fwd: new Set() }]));
+    const pace = () => (CFG.CARD_PACE_MS > 0 ? new Promise(r => setTimeout(r, CFG.CARD_PACE_MS)) : null);
+    const mkt = anyMkt ? ((await cardTables([CARDS.MARKET], day))[CARDS.MARKET] || []) : null;
+    if (anyMkt && !mkt.length && log) log("warn", `[AGENT-SLEEVE] card tests: ${CARDS.MARKET}'s history could not be read, so the rules that ask about the market have no trades tonight`);
+    let read = 0;
+    for (const sym of need) {
+      if (gen !== _bgGen) return null;
+      let tab = mkt;
+      if (sym !== CARDS.MARKET || !mkt) { await pace(); if (gen !== _bgGen) return null; tab = (await cardTables([sym], day))[sym] || []; }   // (checked again after the pause: the stop can come during it)
+      if (!tab.length) continue;
+      read++;
+      for (const c of cards) {
+        if (!symsOf.get(c).has(sym)) continue;
+        const a = acc.get(c), one = { [sym]: tab }, u1 = { stocks: uni(c).stocks.includes(sym) ? [sym] : [], funds: uni(c).funds.includes(sym) ? [sym] : [] };
+        if (CARDS.needsMarket(c.test)) one[CARDS.MARKET] = sym === CARDS.MARKET ? tab : mkt;
+        a.symbols++; for (const S of tab) { if (!a.from || S.d < a.from) a.from = S.d; if (!a.to || S.d > a.to) a.to = S.d; if (S.d > c.day) a.fwd.add(S.d); }
+        const tr = CARDS.trades(c.test, one, u1); for (const x of tr) a.all.push(x);
+      }
+    }
     // nothing could be read: keep yesterday's results and leave the day unmarked, so the loop tries again (CARD_TRIES a day)
     if (!read) { if (log) log("warn", `[AGENT-SLEEVE] card tests: no 15-minute history could be read for ${need.length} symbol(s); the results on file are unchanged`); return null; }
     for (const c of cards) {
-      const r = CARDS.evaluate(c, tables, U, { costBp: CFG.CARD_COST_BP });
+      const a = acc.get(c), r = CARDS.judge(c, a.all, { from: a.from, to: a.to, symbols: a.symbols, fwdSessions: a.fwd.size }, { costBp: CFG.CARD_COST_BP });
       if (!r) continue;
       r.as_of = day; r.cards_tested = k; if (k >= 2) r.best_t_by_chance = CARDS.bestByChance(k);
       c.result = r; if (r.standing) c.status = r.standing;
     }
-    mem.cardsEvalDay = day;
+    mem.cardsEvalDay = day; mem.cardsEvalVer = CARD_EVAL_VER;
     const line = (c) => { const r = c.result || {}, h = r.history_before_filing || {}, f = r.since_filed || {}; return `${c.id} [${r.standing || "?"}] history ${h.days || 0}d ${h.after_cost_bp != null ? h.after_cost_bp + " bp after costs" : "n/a"}${h.t_over_days != null ? " t " + h.t_over_days : ""}; since filed ${f.days || 0}d${f.after_cost_bp != null ? " " + f.after_cost_bp + " bp" : ""}`; };
     if (log) log("scan", `[AGENT-SLEEVE] card tests: ${k} card(s) run on 15-minute history for ${read} of ${need.length} symbol(s) through ${day}: ${cards.map(line).join(" | ")}`);
-    return { cards: k, symbols_read: read, candidates: cards.filter(c => c.status === "candidate").length };
+    return { cards: k, own: own.length, desk: desk.length, symbols_read: read, candidates: own.filter(c => c.status === "candidate").length };
   } catch (e) { if (log) log("warn", `[AGENT-SLEEVE] card tests: ${e && e.message}`); return null; }
   finally { _cardsBusy = false; }
 }
 // after the close, once a day, in the background (the loop does not wait for it): at most CARD_TRIES starts a day
-const CARD_TRIES = 3;
+// CARD_EVAL_VER: a build that changes what the evening run covers raises it, so an evening already run by the build before
+// is run again by this one (12/29: the desk tests arrived after that evening's run could already have happened).
+const CARD_TRIES = 3, CARD_EVAL_VER = 2;
+let _e30Busy = false;
 function cardsKick(mem, day, log, save) {
-  if (!CFG.CARD_TESTS || !CFG.KNOW.cards || !mem || _cardsBusy || mem.cardsEvalDay === day) return false;
-  if (!(mem.cards || []).some(c => c && c.test)) { mem.cardsEvalDay = day; return false; }
-  const tr = mem.cardsEvalTry && mem.cardsEvalTry.day === day ? mem.cardsEvalTry : (mem.cardsEvalTry = { day, n: 0 });
+  if (!mem) return false;
+  // the one-off measurement for the picks table rides on the same evening clock (its own flag: it has nothing to do with cards)
+  if (CFG.PICKS && !_e30Busy && mem.e30Day !== day && (mem.trades || []).some(t => t && t.e30 == null && !t.e30x)) {
+    _e30Busy = true; mem.e30Day = day;
+    backfillE30(mem, log).then(n => { if (n && save) return save(); }).catch(() => {}).finally(() => { _e30Busy = false; });
+  }
+  if (!CFG.CARD_TESTS || !CFG.KNOW.cards || _cardsBusy || (mem.cardsEvalDay === day && mem.cardsEvalVer === CARD_EVAL_VER)) return false;
+  if (!(mem.cards || []).some(c => c && c.test) && !CFG.DESK) { mem.cardsEvalDay = day; mem.cardsEvalVer = CARD_EVAL_VER; return false; }
+  const tr = mem.cardsEvalTry && mem.cardsEvalTry.day === day && mem.cardsEvalTry.ver === CARD_EVAL_VER ? mem.cardsEvalTry : (mem.cardsEvalTry = { day, n: 0, ver: CARD_EVAL_VER });
   if (tr.n >= CARD_TRIES) return false;
   tr.n++;
   cardsEvaluate(mem, day, log).then(r => { if (r && save) return save(); }).catch(() => {});
@@ -3806,7 +3963,7 @@ async function runPlan(s, now, state, log) {
       return [k, f ? { last_close: r2((s.ctx[k] || {}).prevClose), return_5d_pct: f.return_5d_pct, return_20d_pct: f.return_20d_pct, avg_daily_range_pct: f.avg_daily_range_pct, pct_below_20d_high_close: f.pct_below_20d_high_close, correlation_with_SPY: cr != null ? cr : null } : null]; })) } : null,
     vix_minus_spy_realized_vol_20d: (() => { const f = fundStats(s.ctx[CFG.TICKER]); return f && f.realized_vol_20d_annual_pct != null && state.vix > 0 ? r2(state.vix - f.realized_vol_20d_annual_pct) : null; })(),
     correlation_20d: correlations(s.ctx), other_apex_sleeves_hold: otherBooks(state),
-    follow_or_wait_base_rates: chaseView(), record_by_setup: breakdown(allTrades(s, mem), allPassed(s, mem)), setups_you_stopped: stopsOf(mem), last_week_note: (mem.stops && mem.stops.note) || null,
+    follow_or_wait_base_rates: chaseView(), record_by_setup: breakdown(allTrades(s, mem), allPassed(s, mem)), picks_vs_passes: pickView((mem && mem.trades) || [], (mem && mem.passed) || []) || undefined, setup_tests: (CFG.DESK && deskView(mem)) || undefined, setups_you_stopped: stopsOf(mem), last_week_note: (mem.stops && mem.stops.note) || null,
     hypothesis_cards_tested: CFG.KNOW.cards && CFG.CARD_TESTS && K.cardsView(mem).some(c => c.result) ? K.cardsView(mem).filter(c => c.result).map(c => ({ id: c.id, filed: c.filed, claim: c.claim, test: c.test, result: c.result })) : undefined,
     record: { closed_trades: sc.n, mean_bp_per_trade: r2(sc.meanBp), win_rate: sc.n ? +sc.win.toFixed(2) : null, beat_share_of_coin_flip_twins: sc.n >= 10 ? +sc.twinPct.toFixed(2) : null, judged_at_trades: CFG.REVIEW_TRADES,
               last_days: ((mem.days) || []).slice(-5).map(x => ({ day: x.day, trades: x.trades, result_bp: x.refBp })) },
@@ -3903,7 +4060,7 @@ async function runReview(s, now, state, log) {
     stock_headlines_shown_untrusted: (s.news || []).filter(x => x.k && tradedStocks.has(x.k)).slice(-16).map(x => ({ stock: x.k, shown_at: hhmm(x.m), you_held_it: !!x.held, headline: x.h })), funds_open_to_close: fundsWent, playbook: s.playbook || "", [CFG.TICKER]: { prior_close: r2(c1.prevClose), closes_5min_today: closes },
     pace: { closed_share_trades: posTrades(s).length, expected: CFG.TRADES_PER_DAY, actions_by_fast_model: s.fastActs || 0, trigger_orders_fired: s.trigFired || 0 },
     follow_or_wait_base_rates: chaseView(), no_chase_gate: chaseRecord(mem), entries_refused_today_as_chases: CFG.NO_CHASE && (s.chased || []).length ? (s.chased || []).map(c => ({ at: hhmm(c.m), side: dirWord(c.dir), symbol: c.sym, x_usual_move: c.x, times_tried: c.n, following_it_60min_would_have_made_bp: c.bp != null ? c.bp : null, let_through: c.let || undefined })) : undefined,
-    record_by_setup: breakdown(allTrades(s, mem), allPassed(s, mem)), today_by_setup: breakdown(todayTrades(s), s.passed), setups_you_stopped: stopsOf(mem),
+    record_by_setup: breakdown(allTrades(s, mem), allPassed(s, mem)), picks_vs_passes: pickView((mem && mem.trades) || [], (mem && mem.passed) || []) || undefined, setup_tests: (CFG.DESK && deskView(mem)) || undefined, today_by_setup: breakdown(todayTrades(s), s.passed), setups_you_stopped: stopsOf(mem),
     decisions: s.log, trades: s.trades.map(t => ({ side: dirWord(t.dir), symbol: t.sym || CFG.TICKER, setup: t.setup || null, opened_by: t.by || null, position: t.pid || null, piece: t.part ? "trim" : "final", shares: t.qty, in: hhmm(t.entryM), out: hhmm(t.exitM), entry: r2(t.entryRef), exit: r2(t.exitRef), result_bp: r2(t.refBp), fill_result_bp: t.retBp,
       best_point_bp: t.best != null ? t.best : null, worst_point_bp: t.worst != null ? t.worst : null, minutes_to_best: t.fb ? t.fb.bestMin : null, after_exit_15min_bp: t.fb ? t.fb.a15 : null, after_exit_30min_bp: t.fb ? t.fb.a30 : null, after_exit_to_close_bp: t.fb ? t.fb.aC : null, why_closed: clip(t.reason, 60) })),
     trades_you_passed_on: (s.passed || []).map(x => ({ at: hhmm(x.m), side: dirWord(x.dir), symbol: x.sym, setup: x.setup, why: x.why, would_have_made_30min_bp: x.bp30 != null ? x.bp30 : null, would_have_made_to_close_bp: x.bpC != null ? x.bpC : null })),
@@ -5206,6 +5363,6 @@ function eodSection(s, mem) {
   return h;
 }
 
-module.exports = { wideOffer, wideView, WIDE_COLS, setPlay, setWideMv, cardUniverse, cardTables, cardsEvaluate, cardsKick, reqRow, reqRows, eodRequestsCSV, REQ_COLS, vsSector, PEER_COL, earningsFromCalendar, tapeOf, runCols, runAtTape, RUN_COLS, MOVE_COL, knowView, backfillMkt, kindOfSym, cleanTradeQ, storiesFor, fetchBarsMulti, barsCutNotes, BARS_MAX_PAGES, intraTables, chaseBaseOf, chaseBase, chasePrep, usualAt, moveX, chaseBlock, chaseRecord, noChaseView, _setRunBase: (b) => { _runBase = b || { day: "", tab: {}, n: 0 }; }, _runBase: () => _runBase, entryRecord, backfillRuns, chaseLoad, chaseView, _setChase: (t) => { _chase = { at: Date.now(), tab: t || null }; }, positionsView, sendExt, overnightCheck, carryOver, EXPIRIES, quotesNow, quoteBlock, quotesView, assetsNow, assetBlock, eventsOn, eventClock, earningsFrom, earningsNow, readEarnings, preOf, PRE_OPEN, watchFrom, cleanIntra, intraTable, intraAnswer, intraLabel, INTRA_WHEN, INTRA_THEN, unknownSyms, playList, playView, chartOf, cleanLook, callDecide, sizeFromStop, riskUnit, dayLossLimit, optMaxLoss, dayResultUsd, lossCheck, riskTable, restKind, placeRest, dropRests, restCheck, restOf, isRestOrder, cleanAlarms, alarmsOf, setAlarms, NAMES, replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
+module.exports = { deskUniverse, pickView, firstNamings, PICK_COLS, DESK_TESTS, deskCards, deskView, DESK_COLS, backfillE30, CARD_EVAL_VER, wideOffer, wideView, WIDE_COLS, setPlay, setWideMv, cardUniverse, cardTables, cardsEvaluate, cardsKick, reqRow, reqRows, eodRequestsCSV, REQ_COLS, vsSector, PEER_COL, earningsFromCalendar, tapeOf, runCols, runAtTape, RUN_COLS, MOVE_COL, knowView, backfillMkt, kindOfSym, cleanTradeQ, storiesFor, fetchBarsMulti, barsCutNotes, BARS_MAX_PAGES, intraTables, chaseBaseOf, chaseBase, chasePrep, usualAt, moveX, chaseBlock, chaseRecord, noChaseView, _setRunBase: (b) => { _runBase = b || { day: "", tab: {}, n: 0 }; }, _runBase: () => _runBase, entryRecord, backfillRuns, chaseLoad, chaseView, _setChase: (t) => { _chase = { at: Date.now(), tab: t || null }; }, positionsView, sendExt, overnightCheck, carryOver, EXPIRIES, quotesNow, quoteBlock, quotesView, assetsNow, assetBlock, eventsOn, eventClock, earningsFrom, earningsNow, readEarnings, preOf, PRE_OPEN, watchFrom, cleanIntra, intraTable, intraAnswer, intraLabel, INTRA_WHEN, INTRA_THEN, unknownSyms, playList, playView, chartOf, cleanLook, callDecide, sizeFromStop, riskUnit, dayLossLimit, optMaxLoss, dayResultUsd, lossCheck, riskTable, restKind, placeRest, dropRests, restCheck, restOf, isRestOrder, cleanAlarms, alarmsOf, setAlarms, NAMES, replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
   buildDay, barAt, buildPacket, modelRequest, parseDecision, hardError, plan, etParts, freshDay, memOf, summarize, markedLines, freeRests, restStale, dayWas, readNow, captureReads, scoreReads, readRecord, readView, READ_SEED, ladFloor, ladNext, ladderMove, ladderView, backfillLadder, ladderPrep, recOf, pricingHeld, opxText, closeRefs, handCloses, REPLAY_KEYS, dayTestsLoad, sizeBase, sizePrep, sizeNow, captureSize, sizeView, kindView, sizeThen, sizeDay, _setDayTests: (k, z) => { _dayTests = { at: Date.now(), kind: k || null, size: z || null }; }, _setSizeBase: (b) => { _sizeBase = b || { day: "", med: null, n: 0 }; },
-  _setIO: (x) => { _io = x; }, _setBlocks: (x) => { _blk = x || {}; }, _setOptIO: (x) => { _optIO = x; }, _strict: () => Object.assign({}, _strictLvl), _toolsKey, _reset: () => { _cardsBusy = false; _reqLog = { day: null, rows: [] }; _strictLvl = {}; _strictInit = false; _busy = false; _blk = {}; _play = []; _swept = false; _qt = {}; _intra = { day: "", tab: {} }; _chase = { at: 0, tab: null }; _runBase = { day: "", tab: {}, n: 0 }; _runBaseP = null; _barsCut = []; _dayTests = { at: 0, kind: null, size: null }; _sizeBase = { day: "", med: null, n: 0 }; _news = { day: "", at: 0, seeded: false, map: new Map() }; _vol = { day: "", at: 0, prof: null }; _cacheOff = false; _cacheTried = false; _oview = {}; _hist = { day: "", bars: {} }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };
+  _setIO: (x) => { _io = x; }, _setBlocks: (x) => { _blk = x || {}; }, _setOptIO: (x) => { _optIO = x; }, _strict: () => Object.assign({}, _strictLvl), _toolsKey, _reset: () => { _bgGen++; _e30Busy = false; _cardsBusy = false; _reqLog = { day: null, rows: [] }; _strictLvl = {}; _strictInit = false; _busy = false; _blk = {}; _play = []; _swept = false; _qt = {}; _intra = { day: "", tab: {} }; _chase = { at: 0, tab: null }; _runBase = { day: "", tab: {}, n: 0 }; _runBaseP = null; _barsCut = []; _dayTests = { at: 0, kind: null, size: null }; _sizeBase = { day: "", med: null, n: 0 }; _news = { day: "", at: 0, seeded: false, map: new Map() }; _vol = { day: "", at: 0, prof: null }; _cacheOff = false; _cacheTried = false; _oview = {}; _hist = { day: "", bars: {} }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };
