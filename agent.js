@@ -1013,7 +1013,7 @@ async function agentTool_getPositionStatus(ticker) {
   const chgPct = pos.currentPrice && pos.premium
     ? ((pos.currentPrice - pos.premium) / pos.premium * 100).toFixed(1) : "0";
   const dteLeft = pos.expDate
-    ? Math.max(0, Math.round((new Date(pos.expDate) - new Date()) / MS_PER_DAY)) : null;
+    ? Math.max(0, require('./tradingTime').calendarDTE(pos.expDate)) : null;
   const daysOpen = ((Date.now() - new Date(pos.openDate).getTime()) / MS_PER_DAY).toFixed(1);
   return {
     ticker, optionType: pos.optionType, strike: pos.isSpread ? `${pos.buyStrike}/${pos.sellStrike}` : pos.strike, expDate: pos.expDate,

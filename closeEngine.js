@@ -577,7 +577,7 @@ async function _doClosePosition(ticker, reason, exitPremium = null, contractSym 
     daysHeld:    Math.round((Date.now() - new Date(pos.openDate).getTime()) / MS_PER_DAY),
     maxAdverseExcursion: pos.maxAdverseExcursion || 0,
     dteAtEntry:  pos.expDays || 0,
-    dteAtExit:   Math.max(0, Math.round((new Date(pos.expDate) - new Date()) / MS_PER_DAY)),
+    dteAtExit:   Math.max(0, require('./tradingTime').calendarDTE(pos.expDate)),
     spreadWidth:  pos.spreadWidth || 0,
     buyStrike:    pos.buyStrike || pos.strike || 0,
     sellStrike:   pos.sellStrike || 0,

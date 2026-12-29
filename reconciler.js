@@ -333,7 +333,7 @@ async function runReconciliation() {
         const expDate = expM
           ? new Date(`20${expM[1]}-${expM[2]}-${expM[3]}`).toLocaleDateString('en-US', {month:'short',day:'2-digit',year:'numeric'})
           : '';
-        const expDays = expDate ? Math.max(1, Math.round((new Date(expDate) - new Date()) / MS_PER_DAY)) : 30;
+        const expDays = expDate ? Math.max(1, require('./tradingTime').calendarDTE(expDate, null, 30)) : 30;
         const qty     = parseInt(alpPos.qty || 1);
         const avgEntry = parseFloat(alpPos.avg_entry_price || 0);
         const mktVal  = parseFloat(alpPos.market_value || 0);

@@ -244,7 +244,7 @@ async function checkExits(positions, posSnapshots, posQuotes, posNewsCache, ctx)
     }
     try {
 
-    const dte       = Math.max(1, Math.round((new Date(pos.expDate) - new Date()) / MS_PER_DAY));
+    const dte       = Math.max(1, require('./tradingTime').calendarDTE(pos.expDate, null, NaN));   // 12/29: calendar days in ET (read a day short all session)
     const hoursOpen = (new Date() - new Date(pos.openDate)) / 3600000;
     const daysOpen  = hoursOpen / 24;
 
@@ -889,7 +889,7 @@ async function checkExits(positions, posSnapshots, posQuotes, posNewsCache, ctx)
     }
 
     // ── DTE expiry urgency ────────────────────────────────────────────────────
-    const dteDaysLeft = pos.expDate ? Math.max(0, Math.round((new Date(pos.expDate) - new Date()) / MS_PER_DAY)) : 30;
+    const dteDaysLeft = pos.expDate ? Math.max(0, require('./tradingTime').calendarDTE(pos.expDate, null, 30)) : 30;   // 12/29: calendar days in ET; the day before expiry used to read 0 and escape this rule
     if (dteDaysLeft <= 5 && dteDaysLeft > 0 && chg < -0.15) {
       logEvent("warn", `${pos.ticker} DTE urgency: ${dteDaysLeft}d remaining, ${(chg*100).toFixed(0)}% — closing`);
       if (!_closedThisCycle.has(pi)) {

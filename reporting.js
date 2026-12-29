@@ -1061,7 +1061,7 @@ async function sendMorningBriefing() {
 
     // - Positions table -
     const posRows = positions.length ? positions.map(p => {
-      const dteDays   = p.expDate ? Math.max(0, Math.round((new Date(p.expDate) - today) / MS_PER_DAY)) : '?';
+      const dteDays   = p.expDate ? Math.max(0, require('./tradingTime').calendarDTE(p.expDate)) : '?';
       // Use live price if available, fall back to after-hours estimate, then show entry
       const useAH     = !p.currentPrice && p.estimatedAH;
       const curPrice  = p.currentPrice || (useAH ? p.estimatedAH.price : null);
@@ -1286,7 +1286,7 @@ async function premarketAssessment() {
 
       // - DTE checks -
       const dte = pos.expDate
-        ? Math.max(0, Math.round((new Date(pos.expDate) - new Date()) / MS_PER_DAY))
+        ? Math.max(0, require('./tradingTime').calendarDTE(pos.expDate))
         : (pos.expDays || 30);
       if (dte <= 3) {
         riskFlags.push(`${dte}DTE - expiring imminently, theta accelerating`);
@@ -1458,7 +1458,7 @@ async function updateAfterHoursContext() {
         if (!underlying) continue;
         try {
           const newStockPrice = underlying.price;
-          const dte           = Math.max(1, Math.round((new Date(pos.expDate) - new Date()) / MS_PER_DAY));
+          const dte           = Math.max(1, require('./tradingTime').calendarDTE(pos.expDate));
           const iv            = pos.iv ? pos.iv / 100 : 0.30;
 
           let estPrice, estPnl, estPct;

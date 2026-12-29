@@ -31,6 +31,17 @@ const MIN_PER_YEAR = 252 * 390;                                             // s
 
 const ET = "America/New_York";
 const etDay = (ms) => new Date(ms).toLocaleDateString("en-CA", { timeZone: ET });
+// 12/29 (12/28 review, fault 5): calendar days from an ET date (default: today in New York) to an option's expiration date.
+// Every count in the option book was round((expiry - now) / 1 day) on one clock or another: contract selection lost a day
+// once the ET clock passed noon, and the exit engine, the reconciler and the reports (expiry at midnight UTC minus now)
+// read a day short from 7 am ET, the whole session. A date that cannot be read counts as `dflt`.
+function calendarDTE(exp, etToday, dflt = 0) {
+  const from = etToday || etDay(Date.now()), raw = String(exp == null ? "" : exp);
+  let d = /^\d{4}-\d{2}-\d{2}/.test(raw) ? raw.slice(0, 10) : null;
+  if (!d && raw) { const t = new Date(raw); if (Number.isFinite(t.getTime())) d = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`; }
+  const a2 = d ? Date.parse(d + "T12:00:00Z") : NaN, b = Date.parse(from + "T12:00:00Z");
+  return Number.isFinite(a2) && Number.isFinite(b) ? Math.round((a2 - b) / 86400000) : dflt;
+}
 function etMin(ms) {
   const p = new Intl.DateTimeFormat("en-US", { timeZone: ET, hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(new Date(ms));
   const g = (t) => +p.find(x => x.type === t).value;
@@ -94,4 +105,4 @@ function sessionsBetween(a, b) {
 const dailyBarBehind = (barDate, nowMs = Date.now()) => sessionsBetween(String(barDate).slice(0, 10), etDay(nowMs));
 const STALE_SESSIONS = 2;   // two or more whole sessions missing is a fault; one covers a bar that is late on the morning after
 
-module.exports = { factor, tradingMinutesTo, sessionMinutes, isOpenNow, sessionsBetween, dailyBarBehind, STALE_SESSIONS, etDay, HOLIDAYS, HALF_DAYS, MIN_PER_YEAR };
+module.exports = { calendarDTE, factor, tradingMinutesTo, sessionMinutes, isOpenNow, sessionsBetween, dailyBarBehind, STALE_SESSIONS, etDay, HOLIDAYS, HALF_DAYS, MIN_PER_YEAR };

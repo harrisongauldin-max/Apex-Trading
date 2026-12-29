@@ -117,6 +117,7 @@ function _gexFetchLog(ticker, sig, msg) {
   if (!p || p.sig !== sig || now - p.at >= 15 * 60000) { _gexFetchSig.set(ticker, { sig, at: now }); logEvent("scan", msg); }
 }
 
+const { calendarDTE } = require('./tradingTime');   // 12/29: calendar days to expiry, one count for the whole option book
 async function findContract(ticker, optionType, targetDelta, targetDTE, vix, stock, fixedExpiry = null) {
   try {
     const today = getETTime();
@@ -130,6 +131,11 @@ async function findContract(ticker, optionType, targetDelta, targetDTE, vix, sto
     // 10/28: cost-based selection (intraday-trend only) — wide DTE window, narrow strike band, cheapest exposure wins
     const _costSel = !fixedExpiry && !!(stock && (stock._iTrend || stock._eodMom)) && ITREND_COST_SELECT === true;   // 10/29: + end-of-day momentum
     const _etToday = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });   // YYYY-MM-DD (ET)
+    // 12/29 (12/28 review, fault 5): days to expiry are CALENDAR days from today's ET date. The count used to be
+    // round((expiry at midnight UTC - the ET wall clock read as UTC) / 1 day), which loses a day once the ET clock passes
+    // noon: on 12/28 at 14:23 the 12/31 contract read 2DTE and a 3-day request looked one day further out for its match.
+    // The number is not only a label: it orders equal strikes, sets the band caps and is stored on the position.
+    const _calDTE = (exp) => calendarDTE(exp, _etToday);
     let _strikeQ = "";
     if (_costSel) {
       const _d0 = (k) => { const t = new Date(Date.parse(_etToday + "T12:00:00Z") + k * 86400000); return t.toISOString().slice(0, 10); };
@@ -176,8 +182,8 @@ async function findContract(ticker, optionType, targetDelta, targetDTE, vix, sto
       const da = Math.abs(parseFloat(a.strike_price) - targetStrike);
       const db = Math.abs(parseFloat(b.strike_price) - targetStrike);
       if (Math.abs(da - db) > 0.01) return da - db;
-      const aDTE = Math.round((new Date(a.expiration_date) - today) / 86400000);
-      const bDTE = Math.round((new Date(b.expiration_date) - today) / 86400000);
+      const aDTE = _calDTE(a.expiration_date);
+      const bDTE = _calDTE(b.expiration_date);
       return Math.abs(aDTE - targetDTE) - Math.abs(bDTE - targetDTE);
     });
 
@@ -215,7 +221,7 @@ async function findContract(ticker, optionType, targetDelta, targetDTE, vix, sto
       const delta = Math.abs(parseFloat(g.delta || 0));
       if (delta < deltaMin || delta > deltaMax) continue;
       const strike = parseFloat(c.strike_price);
-      const expDTE = Math.round((new Date(c.expiration_date) - today) / 86400000);
+      const expDTE = _calDTE(c.expiration_date);
       // Cap derives from the requested band: a same-week request (targetDTE<=10) caps at 8; a standard
       // request caps at 55 (covers 30-50). Keeps each twin-entry leg inside its own band.
       // 8/03: biweekly caps at 16 so it cannot drift up into the standard band.
@@ -531,7 +537,7 @@ async function executeTrade(stock, price, score, scoreReasons, vix, optionType =
     // whatever the leg. TOL mirrors the fetch window (+/-2 short, +/-10 long).
     if (contract && stock._cachedContract === contract) {
       const _cDTE = contract.expDays || contract.dte ||
-        (contract.expiration_date ? Math.round((new Date(contract.expiration_date) - new Date()) / 86400000) : 0);
+        (contract.expiration_date ? calendarDTE(contract.expiration_date) : 0);   // 12/29: calendar days in ET (was a day short from 7 am ET)
       // 8/17 FIX: was `targetDTE <= 10 ? 2 : 10`. The prefetch now caches a 3-DTE contract, and the
       // biweekly leg targets 13 — |3-13| = 10, which is NOT > 10, so it silently accepted the 3-DTE
       // cache. Two of the three A/B/C legs would have been the same contract and the DTE experiment
@@ -1615,6 +1621,7 @@ async function fetchOptionSnaps(symbols) {
 }
 
 module.exports = {
+  calendarDTE,
   executeTrade, fetchStraddleRows, fetchOptionSnaps,
   fetchGexChain,
   executeCreditSpread,
