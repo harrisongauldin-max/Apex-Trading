@@ -17,6 +17,7 @@ const U = { stocks: ["AAPL", "MSFT"], funds: ["SPY", "TLT"] };
 const sess = (d, pc, path) => { const bs = []; for (let m = 585; m <= 960; m += 15) { const c = path(m), o = path(m - 15); bs.push({ m, o, h: Math.max(o, c), l: Math.min(o, c), c }); } return { d, o: path(570), pc, bs }; };
 const days = (from, n) => { const out = []; let t = Date.parse(from + "T12:00:00Z"); while (out.length < n) { const d = new Date(t).toISOString().slice(0, 10); if (TT.sessionMinutes(d) === 390) out.push(d); t += 864e5; } return out; };
 A.CFG.CARD_PACE_MS = 0;                                                                   // no pause between symbols in a test
+A.CFG.DESK = false;                                                                       // 12/29: this file is about the agent's OWN cards; the desk's rules (tests/agentpicks.test.js) would add twelve cards to every evening run here
 const settle = async (w, ms = 4000) => { const t0 = Date.now(); while (Date.now() - t0 < ms && !(M(w) && M(w).cardsEvalDay === DAY)) await new Promise(r => setTimeout(r, 20)); await new Promise(r => setTimeout(r, 30)); };
 const T = (o) => Object.assign({ symbols: "AAPL", at_time: "10:00", when: "up_from_open", value: 0.5, and_when: "none", and_value: 0, side: "short", then: "next_60min" }, o);
 
