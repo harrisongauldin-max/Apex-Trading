@@ -6,6 +6,7 @@
 // Same fake world as agentsleeve.test.js (tests/agentworld.js); that file keeps testing everything else on the old switches.
 "use strict";
 const H = require("./helpers"); H.quiet();
+require(H.R("constants.js")).AGENT_SLEEVE_CONVICTION = false;          // 12/30: this file tests sizing at one unit at most; tests/agentexpress.test.js has the larger size
 // These sections were written when the plan came at 9:36 and the first decision at 9:40; they keep that clock (it is a switch).
 // The deployed clock (the plan before the open, opening orders, the first decision at 9:35) is tested in agentopen.test.js.
 Object.assign(require(H.R("constants.js")), { AGENT_SLEEVE_FIRST_MIN: 580, AGENT_SLEEVE_PLAN_FROM: 576, AGENT_SLEEVE_DAY_LOSS_R: 4, AGENT_SLEEVE_RUN: false, AGENT_SLEEVE_REST_HOLD_MIN: 0, AGENT_SLEEVE_LADDER: false });   // 12/16: as deployed the day's loss limit is off and every row and entry carries how far the move has run; these tests keep the 12/15 build (both are switches; tests/agententry.test.js has the new one)
@@ -35,7 +36,7 @@ const readCsv = (text) => { const rows = text.split("\n").map(r => r.split(","))
       "the decide tool: size_pct in place of budget_pct, a stop that is required, a list of alarms, no guidance for a fast model; a symbol is a plain string checked by code", A.TOOL.input_schema.required.join());
     H.ok(/SIZE COMES FROM THE STOP/.test(A.SYSTEM.decide) && /THE DAY'S LOSS LIMIT/.test(A.SYSTEM.decide) && /RESTING ORDERS\. A trigger order that opens a NEW position/.test(A.SYSTEM.decide) && /ALARMS\. `alarms` holds up to 4/.test(A.SYSTEM.decide) && /A CLOSER LOOK\. Before you decide you may call `look_closer` once/.test(A.SYSTEM.decide) && /STOCKS IN PLAY\. `stocks_in_play`/.test(A.SYSTEM.decide) && !/THE FAST MODEL/.test(A.SYSTEM.decide) && !/write guidance/.test(A.SYSTEM.decide) && !/Sizes are fixed by the system/.test(A.SYSTEM.decide) && !/budget_pct/.test(A.SYSTEM.decide.replace(/positions\[\]\.budget_pct/g, "")),
       "instructions: size from the stop, the day's loss limit, resting orders, alarms, the closer look and stocks in play are explained; the fast model and budget_pct are gone");
-    H.ok(A.TOOLS.look.name === "look_closer" && A.TOOLS.look.strict === true && A.TOOLS.look.input_schema.required.join() === "charts,my_trades,base_rates", "the look tool takes a list of symbols, questions to its own record (12/28) and a list of questions to the history");
+    H.ok(A.TOOLS.look.name === "look_closer" && A.TOOLS.look.strict === true && A.TOOLS.look.input_schema.required.join() === "charts,option_prices,my_trades,base_rates", "the look tool takes a list of symbols, a stock whose option prices are wanted (12/30), questions to its own record (12/28) and a list of questions to the history");
 
     // ---------- 2. the size, worked out from the stop (pure) ----------
     { const s = { day: DAY, eq: 80000, book: {}, trig: [] }, z = (ref, dir, stop, pct, pos) => A.sizeFromStop(s, 80000, ref, dir, stop, pct, pos);
