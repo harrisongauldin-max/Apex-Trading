@@ -12,7 +12,7 @@ const at = (min, sec = 0) => Date.parse(`${DAY}T00:00:00Z`) + ((min + 300) * 60 
 function world(opts = {}) {
   // 12/29 (L75): from the desk build an entry needs a thesis. The older test files place bare orders, so the fake world
   // switches the requirement off unless a test asks for it (tests/agentthesis.test.js: world({ thesis: true })).
-  A.CFG.THESIS_REQUIRED = opts.thesis === true;
+  A.CFG.THESIS_REQUIRED = opts.thesis === true; A.CFG.QUIET_STEP = opts.quiet === true ? 15 : 0;   // 12/30: the 15-minute cadence when flat is tested in tests/agenttrend.test.js; every other world decides every 5 minutes
   const w = { now: at(540), posts: [], modelCalls: [], planCalls: [], reviewCalls: [], fastCalls: [], fastScript: opts.fastScript || (() => ({})), logs: [], broker: { qty: 0, avg: null }, orders: {}, equity: 80000,
               planScript: opts.planScript || (() => ({ playbook: "watch the opening range; stand aside in chop", notebook: "" })),
               reviewScript: opts.reviewScript || ((p) => ({ notebook: (p.notebook ? p.notebook + " | " : "") + "reviewed", lesson: "one day proves little" })), refuse: {},
