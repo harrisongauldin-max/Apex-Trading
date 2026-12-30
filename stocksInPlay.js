@@ -202,6 +202,11 @@ function noiseBand(h, l, atr, mult = 1) {
   return Math.min(Math.max(raw, CFG.NOISE_FLOOR_ATR * atr), CFG.NOISE_CAP_ATR * atr);
 }
 // universe stats + today's first 5-minute bars -> ranked candidates (top N, dojis kept and marked, so they are counted)
+// candidates split by whether the agent sleeve holds shares of the symbol -> { kept, dropped }. Pure.
+function notAgentHeld(cands, state) {
+  const book = (((state || {})._agentSleeve) || {}).book, held = new Set(book && typeof book === "object" ? Object.keys(book).filter(k => book[k] && book[k].qty > 0) : []);
+  return { kept: (cands || []).filter(c => !held.has(c.sym)), dropped: (cands || []).filter(c => held.has(c.sym)) };
+}
 function selectCandidates(universe, firstBars, cfg = CFG) {
   const rows = [];
   for (const [sym, u] of Object.entries(universe)) {
@@ -1043,6 +1048,9 @@ async function tick(deps) {
         for (const sym of syms) { const b = (fb[sym] || []).find(x => etParts(Date.parse(x.t)).min === 570); if (b) first[sym] = b; }
         if (Object.keys(first).length < syms.length * 0.5) { log("scan", `[SIP] 9:30 bars not complete yet (${Object.keys(first).length}/${syms.length}) — retrying`); return; }
         s.cands = selectCandidates(_universe.syms, first);
+        // 12/30: a stock the agent sleeve is holding (kept overnight) is not picked here. The broker nets one ticker, so two
+        // sleeves in it would each be managing the other's shares. The agent's side of the rule is agentSleeve.stockBlocks.
+        try { const r = notAgentHeld(s.cands, _histState); if (r.dropped.length) { s.cands = r.kept; log("warn", `[SIP] not picked today (the agent sleeve holds it): ${r.dropped.map(c => `${c.sym} ${c.rvol}x`).join(", ")}`); } } catch (_) {}
         try { s.also = alsoRan(_universe.syms, first, s.cands); } catch (_) { s.also = []; }   // 12/15: the next names in the ranking, for the agent sleeve
         s.scanned = true; s.scannedAt = iso(Date.now());
         try { s.gamma = ((_histState && _histState._gexRegime) || {}).SPY || null; } catch (_) {}   // 11/08: the day's gamma regime at the scan
@@ -1135,6 +1143,6 @@ ${s.variants ? `<div style="margin-top:8px;font-weight:bold;color:#9cf">Exit var
 
 module.exports = { alsoRan, CFG, tick, cashAdjustment, openRiskUsd, flattenAll, isSipOrder, eodCSV, eodSection, replayToday, EXIT_VARIANTS, historyTable, multiBars,   // 11/10: multiBars shared with the straddle RV forecast
                    _t: { etParts, etToUtcMs, dailyStats, sizePosition, selectCandidates, simulate, summarize, setIO, freshDay, poll, exitPass, placeEntries, sendEntry, retryEntries, recordExit, closeMarket, brokerQty, refreshLast, simulateExit, replayVariants, manageExits, noiseBand, splitOpening, recordHistory, liveRuleKey,
-                         setHistState: (st) => { _histState = st; }, moveStop, hardCap, lockFloorR, stopPxFor,
+                         setHistState: (st) => { _histState = st; }, notAgentHeld, moveStop, hardCap, lockFloorR, stopPxFor,
                          resetOto: () => { _otoUnsupported = false; },
                          setUniverse: (u) => { _universe = u; }, NON_COMMON_RE } };

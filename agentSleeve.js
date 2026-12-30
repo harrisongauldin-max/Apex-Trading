@@ -331,6 +331,17 @@ const CFG = {
   //  - BEFORE THE OPEN: the plan may send up to PRE_ORDERS_MAX orders in the six funds at once, as limit orders in extended
   //    hours PRE_LIMIT_BP through the last trade (cancelled if not filled in a few seconds), or close a kept position.
   //    Nothing trades after the close: no decision runs then. The numbers are mine.
+  // 12/30 (the desk, phase 3: longer holds). A thesis about a company can take days. MULTIDAY widens what may be kept past the
+  // close; with it off the rules are those of 12/15 above (the six funds, OVERNIGHT_MAX, OVERNIGHT_BUDGET_PCT).
+  //  - what: the six funds and the twelve stocks (not a stock in play or a wide-screen name: those are for one day);
+  //  - how much: at most MD_MAX positions, together MD_BUDGET_PCT of the budget, no one above MD_ONE_PCT;
+  //  - how long: MD_MAX_SESSIONS sessions in all, counting the day it was opened;
+  //  - a stock is not kept through its own report (it reports tonight, or before or during tomorrow's session) unless
+  //    MD_THROUGH_REPORT; with no report date readable for it, it is not kept;
+  //  - unchanged: a stop on each, only into a full session, never after the day's loss limit, scored once from entry to exit.
+  //  - the stocks-in-play sleeve does not pick a stock this sleeve holds (stocksInPlay.js, at its scan): the broker nets one ticker.
+  // The numbers are mine and Harrison's to set; the switch stays off until he has.
+  MULTIDAY: C.AGENT_SLEEVE_MULTIDAY === true, MD_MAX: 4, MD_BUDGET_PCT: 50, MD_ONE_PCT: 25, MD_MAX_SESSIONS: 5, MD_THROUGH_REPORT: false,
   REACH_ENABLED: C.AGENT_SLEEVE_REACH !== false, OPT_0DTE_NO_ENTRY_FROM: 900, OPT_0DTE_FLAT_MIN: 915, OVERNIGHT_MAX: 2, OVERNIGHT_BUDGET_PCT: 25, PRE_ORDERS_MAX: 2, PRE_LIMIT_BP: 15,
   NO_ENTRY_FROM: 945, FLAT_MIN: 955,                 // no new position from 15:45; flat from 15:55
   GRACE_MIN: 0.2, WINDOW_MIN: 3,                     // act 12 s to 3 min after the bar closes; later = missed
@@ -1309,7 +1320,7 @@ const shownLine = (l) => clip(String(l).replace(/ \[(?:\d+ trigger orders?:|wake
 const FIXED_TOP = ["notebook", "recent_lessons", "funds_you_can_hold", "premarket", "follow_or_wait_base_rates", "knowledge", "company_research"];
 const FIXED_TODAY = ["day_type_you_called", "playbook", "your_deciding_levels", "opening_read_record"], FIXED_OPTS = ["on", "structures", "size", "positions_limit", "max_loss_per_position_usd", "entries_limit", "system_closes_at"];
 const FIXED_TICKER = ["tracks", "prior_close", "prior_day", "daily_closes_last_20", "avg_day_range_pct"], FIXED_CONTEXT = ["note", "daily_closes_last_5"], FIXED_FUND = ["tracks", "daily_closes_last_5", "avg_day_range_pct"];
-const FIXED_RECORD = ["closed_trades", "mean_bp_per_trade", "win_rate", "beat_share_of_coin_flip_twins", "judged_at_trades", "assumed_cost_bp_round_trip", "last_10_trades", "setups_you_stopped", "options", "confidence", "your_exits", "your_entries", "kind_of_day_test", "no_chase_gate"];
+const FIXED_RECORD = ["by_holding_period", "closed_trades", "mean_bp_per_trade", "win_rate", "beat_share_of_coin_flip_twins", "judged_at_trades", "assumed_cost_bp_round_trip", "last_10_trades", "setups_you_stopped", "options", "confidence", "your_exits", "your_entries", "kind_of_day_test", "no_chase_gate"];
 function splitPacket(pk) {
   const now = JSON.parse(JSON.stringify(pk)), fixed = {};
   const move = (from, to, keys) => { if (!from || typeof from !== "object") return; for (const k of keys) if (k in from) { to[k] = from[k]; delete from[k]; } };
@@ -1355,7 +1366,7 @@ function buildPacket(x) {
              fast_model: CFG.FAST_ENABLED && !s.fastOff ? { acts_every_minute_between_your_decisions: true, its_actions_today: s.fastActs || 0, your_last_guidance: s.guidance || "" } : null,
              trigger_orders_fired_today: s.trigFired || 0, attached_exits_fired_today: s.exitsFired || 0, closer_looks_left: CFG.LOOK_ENABLED ? (s.lookOff ? 0 : Math.max(0, CFG.LOOK_MAX_PER_DAY - (s.looks || 0))) : undefined,
              named_and_not_taken: namedNotTaken(s, px, m),
-             overnight: CFG.REACH_ENABLED ? (() => { const oc = overnightCheck(s, px); return { you_named: s.overnight || [], will_be_kept: oc.keep, will_not: Object.keys(oc.why).length ? oc.why : undefined, at_most_positions: CFG.OVERNIGHT_MAX, at_most_pct_of_budget: CFG.OVERNIGHT_BUDGET_PCT }; })() : undefined,
+             overnight: CFG.REACH_ENABLED ? (() => { const oc = overnightCheck(s, px); return { you_named: s.overnight || [], will_be_kept: oc.keep, will_not: Object.keys(oc.why).length ? oc.why : undefined, at_most_positions: ovLimits().max, at_most_pct_of_budget: ovLimits().pct, ...(CFG.MULTIDAY ? { one_position_at_most_pct_of_budget: CFG.MD_ONE_PCT, at_most_sessions_held: CFG.MD_MAX_SESSIONS } : {}) }; })() : undefined,
              closed_trades: s.trades.slice(-CFG.CLOSED_SHOWN).map(t => ({ side: dirWord(t.dir), symbol: t.sym || CFG.TICKER, in: hhmm(t.entryM), out: hhmm(t.exitM), result_bp: r2(t.refBp), why: clip(t.reason, 40) })), closed_trades_count: posTrades(s).length,
              options: CFG.OPT_ENABLED ? { on: CFG.OPT_ON, structures: Object.keys(OPT_KINDS), size: "1 contract or 1 spread each", positions_open: (s.obook || []).filter(p => !p.test).length, positions_limit: CFG.OPT_MAX_POS, max_loss_per_position_usd: optMaxLoss(s), entries_used: s.optChanges || 0, entries_limit: CFG.OPT_MAX_ENTRIES > 0 ? CFG.OPT_MAX_ENTRIES : "none", new_entry_allowed: optOpenAllowed(s, m), system_closes_at: "15:45",
                closed_today: (s.optTrades || []).slice(-8).map(t => ({ underlying: t.und, structure: t.type, in: t.entryM != null ? hhmm(t.entryM) : null, out: hhmm(t.exitM), dollars: t.pnl, premium_pct: t.pct, underlying_move_bp: t.dirBp, why: clip(t.reason, 30) })) } : null,
@@ -1363,7 +1374,7 @@ function buildPacket(x) {
     record: { closed_trades: sc.n, mean_bp_per_trade: r2(sc.meanBp), win_rate: sc.n ? +(sc.win).toFixed(2) : null,
               beat_share_of_coin_flip_twins: sc.n >= 10 ? +sc.twinPct.toFixed(2) : null, judged_at_trades: CFG.REVIEW_TRADES, assumed_cost_bp_round_trip: 2 * CFG.COST_BP,
               last_10_trades: ((mem && mem.trades) || []).slice(-10).map(t => ({ day: t.day, side: dirWord(t.dir), symbol: t.sym || CFG.TICKER, setup: t.setup || undefined, minutes: t.mins, result_bp: t.refBp })),
-              by_setup: setupTable(allTrades(s, mem)), picks_vs_passes: pickView((mem && mem.trades) || [], (mem && mem.passed) || []) || undefined, exits: exitLine(allTrades(s, mem)), confidence: confTable((mem && mem.trades) || []) || undefined, your_exits: exitRecord((mem && mem.trades) || []) || undefined, your_entries: entryRecord((mem && mem.trades) || []) || undefined, setups_you_stopped: Object.keys(stopsOf(mem)).length ? stopsOf(mem) : undefined,
+              by_setup: setupTable(allTrades(s, mem)), by_holding_period: holdingTable(allTrades(s, mem)), picks_vs_passes: pickView((mem && mem.trades) || [], (mem && mem.passed) || []) || undefined, exits: exitLine(allTrades(s, mem)), confidence: confTable((mem && mem.trades) || []) || undefined, your_exits: exitRecord((mem && mem.trades) || []) || undefined, your_entries: entryRecord((mem && mem.trades) || []) || undefined, setups_you_stopped: Object.keys(stopsOf(mem)).length ? stopsOf(mem) : undefined,
               options: optRecord(mem), kind_of_day_test: kindView(), no_chase_gate: chaseRecord(mem) },
     notebook: liveNotebook(mem, s.day).text,
     recent_lessons: ((mem && mem.lessons) || []).slice(-3),
@@ -2074,13 +2085,21 @@ const SYSTEM = {
     "it sizes the position and it sets every rung, so a stop set too tight is stopped at breakeven by ordinary noise.",
     ] : []),
     ...(CFG.REACH_ENABLED ? [
+    ...(CFG.MULTIDAY ? [
+    "HOLDING FOR DAYS. A thesis about a company or a market can take more than one session, and you may hold for it. Everything is closed at",
+    "15:55 unless you name it in `overnight`: the complete list of share positions to keep past the close, resent at every decision while you",
+    "want them kept. At most " + CFG.MD_MAX + " positions, together at most " + CFG.MD_BUDGET_PCT + "% of the budget and no one above " + CFG.MD_ONE_PCT + "%, each with a stop, in the six funds or your",
+    "twelve stocks (a stock in play or a wide-screen name is for one day), for at most " + CFG.MD_MAX_SESSIONS + " sessions in all" + (CFG.MD_THROUGH_REPORT ? "" : ", and never through the stock's own report (one that reports tonight or before tomorrow's close is closed with the day)") + (CFG.DAY_LOSS_R > 0 ? ", only into a full session, and never after the day's loss limit" : ", and only into a full session") + ". `today.overnight` shows what will and will not be kept and",
+    ] : [
     "OVERNIGHT. Everything is closed at 15:55 unless you name it in `overnight`: the complete list of share positions to keep past the close,",
     "resent at every decision while you want them kept. At most " + CFG.OVERNIGHT_MAX + " positions, together at most " + CFG.OVERNIGHT_BUDGET_PCT + "% of the budget, each with a stop, only in the",
     "six funds" + (CFG.DAY_LOSS_R > 0 ? ", only into a full session, and never after the day's loss limit" : " and only into a full session") + "; `today.overnight` shows what will and will not be kept and",
+    ]),
     "why, so trim before the close if it is too large. A kept position is the same trade tomorrow: its entry price, stop, target and risk",
     "stay, and it is scored once, from entry to exit, with the night in it. Its stop is NOT watched while the market is closed: a gap is",
     "taken at the open, and the loss can be larger than the risk you sized. Keep a position overnight for a reason that needs the night (a",
     "trend you expect to continue, a level that held into the close), not because closing it would book a loss.",
+    ...(CFG.MULTIDAY ? ["Keep a position when its thesis is still alive and has not finished: say in `reason` what tomorrow should show. A day trade that did not work is not a thesis. `record.by_holding_period` shows how your trades came out by how long they were held."] : []),
     ] : []),
     ...(CFG.SCALE_ENABLED ? [
     "SCALE-OUT. `scale_out_price` is a first target between the entry and the target: when it trades, code sells `scale_out_pct` percent of",
@@ -2212,6 +2231,7 @@ const SYSTEM = {
     "(a limit order a little through the last pre-market trade, sized from its `stop_price`, cancelled if it does not fill within seconds),",
     "or flat to close a position you kept overnight (`positions_kept_overnight`). Pre-market quotes are thin, and no stop is watched until",
     "the bell: use this to act on the gap itself or to leave a kept position before the open, not as a habit.",
+    ...(CFG.MULTIDAY ? ["`positions_kept_overnight` shows each position you kept with its thesis, what would prove it wrong, how many sessions it may still be held and its next report. For each, say in the playbook whether the thesis is still alive this morning and what today should show; one whose thesis ended overnight is closed at the open, not managed."] : []),
     ] : []),
     ] : [
     "NOW: the plan for today, before your first decision. You are shown the last 20 daily closes, yesterday's levels, the opening bars, your record,",
@@ -2444,7 +2464,7 @@ const TOOLS = {
     reason: { type: "string", description: "One short sentence." },
     passed: { type: "array", description: `Up to ${CFG.PASSED_MAX} trades you seriously considered at this decision and did NOT take. They are followed as if taken, so you learn whether what you filter out would have paid. Empty when nothing came close.`, items: _obj({
       symbol: SYM(), side: { type: "string", enum: ["long", "short"] }, setup: SETUP_FIELD(""), why: { type: "string", description: "Why you passed, in a few words." } }) },
-    ...(CFG.REACH_ENABLED ? { overnight: { type: "array", items: { type: "string" }, description: `The share positions to keep past today's close: the COMPLETE list, resent at every decision while you want them kept (at most ${CFG.OVERNIGHT_MAX}, funds only, each with a stop). Empty = everything is closed at 15:55, as usual.` } } : {}),
+    ...(CFG.REACH_ENABLED ? { overnight: { type: "array", items: { type: "string" }, description: `The share positions to keep past today's close: the COMPLETE list, resent at every decision while you want them kept (at most ${ovLimits().max}, ${CFG.MULTIDAY ? "the six funds or your twelve stocks" : "funds only"}, each with a stop). Empty = everything is closed at 15:55, as usual.` } } : {}),
     alarms: { type: "array", description: `Up to ${CFG.MAX_ALARMS} price alarms, one per symbol: you are called early when one trades. They are cleared at every decision, so resend the ones you still want. Empty = none.`, items: _obj({
       symbol: SYM(), above: { type: "number", description: "Call me early if it trades at or above this price. 0 for none." }, below: { type: "number", description: "Call me early if it trades at or below this price. 0 for none." } }) },
     notebook: { type: "string", description: CFG.NOTES_TODAY ? "A short note for tonight's review, at most " + CFG.NOTE_MAX + " characters, or an empty string. It is added to today's notes; it does not replace your notebook." : "Your full new notebook, or an empty string to keep it unchanged. " + NOTE_LIMIT() } })),
@@ -3033,7 +3053,30 @@ async function lossCheck(s, px, m, log) {
   return true;
 }
 
-// ---------- positions kept overnight (12/15, the day-trader list, item 10) ----------
+// ---------- positions kept overnight (12/15, the day-trader list, item 10; widened 12/30 by CFG.MULTIDAY) ----------
+function ovLimits() { return CFG.MULTIDAY ? { max: CFG.MD_MAX, pct: CFG.MD_BUDGET_PCT } : { max: CFG.OVERNIGHT_MAX, pct: CFG.OVERNIGHT_BUDGET_PCT }; }
+// Why a stock may not be kept through tonight, as far as its report goes -> a sentence | null. `next`: the next session's date.
+// Its research file's date decides (CFG.RESEARCH). No date readable: not kept.
+function reportBlock(s, k, next) {
+  if (CFG.MD_THROUGH_REPORT) return null;
+  const f = s && s.res && s.res.by && s.res.by[k], nx = f && f.next;
+  if (nx && nx.none) return null;
+  if (nx && nx.date) {
+    if (nx.date === s.day && nx.hour !== "bmo") return "it reports tonight: a position is not kept through its own report";
+    if (next && nx.date === next) return nx.hour === "amc" ? null : "it reports before or during the next session: a position is not kept through its own report";
+    if (next && nx.date > s.day && nx.date < next) return "it reports before the next session: a position is not kept through its own report";
+    return null;
+  }
+  // no date on file. The day's earnings list covers today and last night only, not tomorrow before the open, so it cannot clear a stock.
+  return "its next report date could not be read: a stock is not kept overnight without it";
+}
+// how the closed share trades came out by how long they were held (shown once one was held past a close, or when MULTIDAY is on)
+function holdingTable(trades) {
+  const g = { "same day": [], "one night": [], "two nights or more": [] };
+  for (const t of trades || []) { const v = t && (t.retBp != null ? t.retBp : t.refBp); if (v == null) continue; g[!t.nights ? "same day" : t.nights === 1 ? "one night" : "two nights or more"].push(v); }
+  if (!CFG.MULTIDAY && !g["one night"].length && !g["two nights or more"].length) return undefined;
+  return { columns: ["held", "trades", "mean_bp", "win_rate"], rows: Object.entries(g).map(([k, a]) => [k, a.length, a.length ? r2(a.reduce((x, y) => x + y, 0) / a.length) : null, a.length ? +(a.filter(x => x > 0).length / a.length).toFixed(2) : null]) };
+}
 // Which of the positions it named may be kept past the close -> { keep: [SYM], why: { SYM: why not } }. Checked when it names
 // them (so it is told at once) and again at the close (the book, the prices and the loss limit may have changed).
 function overnightCheck(s, px) {
@@ -3041,12 +3084,17 @@ function overnightCheck(s, px) {
   if (!CFG.REACH_ENABLED) return { keep, why };
   let next = null; for (let i = 1; i <= 10; i++) { const d = new Date(Date.parse(s.day + "T12:00:00Z") + i * 86400000).toISOString().slice(0, 10); if (TT.sessionMinutes(d) > 0) { next = d; break; } }
   const budget = s.eq > 0 ? CFG.NOTIONAL_PCT * s.eq : null; let used = 0;
+  const L = ovLimits(), md = CFG.MULTIDAY;
   for (const k of s.overnight || []) {
     const p = book[k], last = (px && px[k] > 0 ? px[k] : s.lastPx && s.lastPx[k] > 0 ? s.lastPx[k] : p && p.entryPx) || 0;
-    const no = !p ? "not held" : !CFG.UNIVERSE.includes(k) ? "only the six funds can be kept overnight" : !p.stop ? "it has no stop" : s.lossStop ? "the day's loss limit was reached"
+    const no = !p ? "not held" : !(CFG.UNIVERSE.includes(k) || (md && STOCKS().includes(k))) ? (md ? "only the six funds and your twelve stocks can be kept overnight (a stock in play or a wide-screen name is for one day)" : "only the six funds can be kept overnight")
+      : !p.stop ? "it has no stop" : s.lossStop ? "the day's loss limit was reached"
+      : md && (p.nights || 0) >= CFG.MD_MAX_SESSIONS - 1 ? `it has been held ${CFG.MD_MAX_SESSIONS} sessions, the most a position is held`
+      : md && !CFG.UNIVERSE.includes(k) && reportBlock(s, k, next) ? reportBlock(s, k, next)
+      : md && budget && p.qty * last > CFG.MD_ONE_PCT / 100 * budget + 1e-6 ? `it is larger than ${CFG.MD_ONE_PCT}% of the budget ($${Math.round(CFG.MD_ONE_PCT / 100 * budget).toLocaleString("en-US")}), the most one position may be overnight: trim it first`
       : p.pid != null && (s.trades || []).some(t => t.pid === p.pid) ? "part of it was sold today (a position is scored once, so one already split is closed with the day)"
-      : !next || TT.sessionMinutes(next) !== 390 ? "the next session is not a full one" : keep.length >= CFG.OVERNIGHT_MAX ? `at most ${CFG.OVERNIGHT_MAX} positions are kept`
-      : !budget ? "account equity unreadable" : used + p.qty * last > CFG.OVERNIGHT_BUDGET_PCT / 100 * budget + 1e-6 ? `it would take overnight holdings past ${CFG.OVERNIGHT_BUDGET_PCT}% of the budget ($${Math.round(CFG.OVERNIGHT_BUDGET_PCT / 100 * budget).toLocaleString("en-US")}): trim it first` : null;
+      : !next || TT.sessionMinutes(next) !== 390 ? "the next session is not a full one" : keep.length >= L.max ? `at most ${L.max} positions are kept`
+      : !budget ? "account equity unreadable" : used + p.qty * last > L.pct / 100 * budget + 1e-6 ? `it would take overnight holdings past ${L.pct}% of the budget ($${Math.round(L.pct / 100 * budget).toLocaleString("en-US")}): trim it first` : null;
     if (no) why[k] = no; else { keep.push(k); used += p.qty * last; }
   }
   return { keep, why };
@@ -4195,7 +4243,9 @@ async function runPlan(s, now, state, log) {
     the_open: beforeOpen ? undefined : { columns: ["symbol", "gap_pct", "from_open_pct", "rel_volume_so_far"], rows: TRADABLE().map(openRow).filter(Boolean) },
     premarket: beforeOpen ? preRows() : premarketView(daysP, TRADABLE()),
     sectors_and_macro: WATCH().length ? { columns: ["symbol", "return_5d_pct", "return_20d_pct", "gap_pct", "from_open_pct"], rows: WATCH().map(k => { const f = fundStats(s.ctx[k]), o = openRow(k); return f || o ? [k, f ? f.return_5d_pct : null, f ? f.return_20d_pct : null, o ? o[1] : null, o ? o[2] : null] : null; }).filter(Boolean) } : null,
-    positions_kept_overnight: Object.keys(peekBook(s)).length ? Object.entries(peekBook(s)).map(([k, p]) => ({ symbol: k, side: dirWord(p.dir), shares: p.qty, entered: p.entryDay ? `${p.entryDay} ${hhmm(p.entryM0)}` : null, entry_price: r2(p.entryRef || p.entryPx), stop: p.stop || null, target: p.target || null, last_close: r2(p.dayRef), premarket_last: preP && preP[k] ? r2(preP[k].last) : null })) : undefined,
+    positions_kept_overnight: Object.keys(peekBook(s)).length ? Object.entries(peekBook(s)).map(([k, p]) => ({ symbol: k, side: dirWord(p.dir), shares: p.qty, entered: p.entryDay ? `${p.entryDay} ${hhmm(p.entryM0)}` : null, entry_price: r2(p.entryRef || p.entryPx), stop: p.stop || null, target: p.target || null, last_close: r2(p.dayRef), premarket_last: preP && preP[k] ? r2(preP[k].last) : null,
+      thesis: p.th || undefined, wrong_if: p.wi || undefined, nights_held: p.nights || undefined, sessions_left_after_today: CFG.MULTIDAY ? Math.max(0, CFG.MD_MAX_SESSIONS - 1 - (p.nights || 0)) : undefined,
+      next_report: (() => { const f = resFile(s, k), r = f && f.next ? RS.rowOf(f, resX(s)) : null; return (r && r.next_report) || undefined; })() })) : undefined,
     ...(resOn() && s.res ? (() => { const rows = STOCKS().map(k => RS.rowOf(resFile(s, k), resX(s, s.ctx && s.ctx[k] && s.ctx[k].prevClose))).filter(Boolean), nw = {};
       for (const k of STOCKS()) { const f = resFile(s, k); if (f && f.news && f.news.length) nw[k] = f.news.slice(0, CFG.RES_PLAN_NEWS).map(n => ({ at: etStamp(n.t), source: n.source || undefined, headline: n.headline, summary: n.summary ? clip(n.summary, 200) : undefined })); }
       return rows.length ? { company_research: { from: "a data provider (Finnhub); figures as of this morning", rows, not_available: resNotAvail(s), files_still_being_read: STOCKS().filter(k => !s.res.by[k]).length || undefined },
@@ -5623,6 +5673,6 @@ function eodSection(s, mem) {
   return h;
 }
 
-module.exports = { researchHealth, researchFixed, researchLook, resWanted, _researchWait: () => _resP || Promise.resolve(), eodResearchCSV, liveNotebook, ruleLines, ruleKey, ruleTested, needThesis, _label, _setup, deskUniverse, pickView, firstNamings, PICK_COLS, DESK_TESTS, deskCards, deskView, DESK_COLS, backfillE30, CARD_EVAL_VER, wideOffer, wideView, WIDE_COLS, setPlay, setWideMv, cardUniverse, cardTables, cardsEvaluate, cardsKick, reqRow, reqRows, eodRequestsCSV, REQ_COLS, vsSector, PEER_COL, earningsFromCalendar, tapeOf, runCols, runAtTape, RUN_COLS, MOVE_COL, knowView, backfillMkt, kindOfSym, cleanTradeQ, storiesFor, fetchBarsMulti, barsCutNotes, BARS_MAX_PAGES, intraTables, chaseBaseOf, chaseBase, chasePrep, usualAt, moveX, chaseBlock, chaseRecord, noChaseView, _setRunBase: (b) => { _runBase = b || { day: "", tab: {}, n: 0 }; }, _runBase: () => _runBase, entryRecord, backfillRuns, chaseLoad, chaseView, _setChase: (t) => { _chase = { at: Date.now(), tab: t || null }; }, positionsView, sendExt, overnightCheck, carryOver, EXPIRIES, quotesNow, quoteBlock, quotesView, assetsNow, assetBlock, eventsOn, eventClock, earningsFrom, earningsNow, readEarnings, preOf, PRE_OPEN, watchFrom, cleanIntra, intraTable, intraAnswer, intraLabel, INTRA_WHEN, INTRA_THEN, unknownSyms, playList, playView, chartOf, cleanLook, callDecide, sizeFromStop, riskUnit, dayLossLimit, optMaxLoss, dayResultUsd, lossCheck, riskTable, restKind, placeRest, dropRests, restCheck, restOf, isRestOrder, cleanAlarms, alarmsOf, setAlarms, NAMES, replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
+module.exports = { holdingTable, reportBlock, ovLimits, researchHealth, researchFixed, researchLook, resWanted, _researchWait: () => _resP || Promise.resolve(), eodResearchCSV, liveNotebook, ruleLines, ruleKey, ruleTested, needThesis, _label, _setup, deskUniverse, pickView, firstNamings, PICK_COLS, DESK_TESTS, deskCards, deskView, DESK_COLS, backfillE30, CARD_EVAL_VER, wideOffer, wideView, WIDE_COLS, setPlay, setWideMv, cardUniverse, cardTables, cardsEvaluate, cardsKick, reqRow, reqRows, eodRequestsCSV, REQ_COLS, vsSector, PEER_COL, earningsFromCalendar, tapeOf, runCols, runAtTape, RUN_COLS, MOVE_COL, knowView, backfillMkt, kindOfSym, cleanTradeQ, storiesFor, fetchBarsMulti, barsCutNotes, BARS_MAX_PAGES, intraTables, chaseBaseOf, chaseBase, chasePrep, usualAt, moveX, chaseBlock, chaseRecord, noChaseView, _setRunBase: (b) => { _runBase = b || { day: "", tab: {}, n: 0 }; }, _runBase: () => _runBase, entryRecord, backfillRuns, chaseLoad, chaseView, _setChase: (t) => { _chase = { at: Date.now(), tab: t || null }; }, positionsView, sendExt, overnightCheck, carryOver, EXPIRIES, quotesNow, quoteBlock, quotesView, assetsNow, assetBlock, eventsOn, eventClock, earningsFrom, earningsNow, readEarnings, preOf, PRE_OPEN, watchFrom, cleanIntra, intraTable, intraAnswer, intraLabel, INTRA_WHEN, INTRA_THEN, unknownSyms, playList, playView, chartOf, cleanLook, callDecide, sizeFromStop, riskUnit, dayLossLimit, optMaxLoss, dayResultUsd, lossCheck, riskTable, restKind, placeRest, dropRests, restCheck, restOf, isRestOrder, cleanAlarms, alarmsOf, setAlarms, NAMES, replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
   buildDay, barAt, buildPacket, modelRequest, parseDecision, hardError, plan, etParts, freshDay, memOf, summarize, markedLines, freeRests, restStale, dayWas, readNow, captureReads, scoreReads, readRecord, readView, READ_SEED, ladFloor, ladNext, ladderMove, ladderView, backfillLadder, ladderPrep, recOf, pricingHeld, opxText, closeRefs, handCloses, REPLAY_KEYS, dayTestsLoad, sizeBase, sizePrep, sizeNow, captureSize, sizeView, kindView, sizeThen, sizeDay, _setDayTests: (k, z) => { _dayTests = { at: Date.now(), kind: k || null, size: z || null }; }, _setSizeBase: (b) => { _sizeBase = b || { day: "", med: null, n: 0 }; },
   _setIO: (x) => { _io = x; }, _setBlocks: (x) => { _blk = x || {}; }, _setOptIO: (x) => { _optIO = x; }, _strict: () => Object.assign({}, _strictLvl), _toolsKey, _reset: () => { _bgGen++; _resBusy = false; _resP = null; _resNews = { day: "", by: {} }; _e30Busy = false; _cardsBusy = false; _reqLog = { day: null, rows: [] }; _strictLvl = {}; _strictInit = false; _busy = false; _blk = {}; _play = []; _swept = false; _qt = {}; _intra = { day: "", tab: {} }; _chase = { at: 0, tab: null }; _runBase = { day: "", tab: {}, n: 0 }; _runBaseP = null; _barsCut = []; _dayTests = { at: 0, kind: null, size: null }; _sizeBase = { day: "", med: null, n: 0 }; _news = { day: "", at: 0, seeded: false, map: new Map() }; _vol = { day: "", at: 0, prof: null }; _cacheOff = false; _cacheTried = false; _oview = {}; _hist = { day: "", bars: {} }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };
