@@ -2634,7 +2634,7 @@ app.get("/api/qqq", async (req, res) => {
 app.get("/api/health", (req, res) => {
   const lastScan = state.lastScan ? new Date(state.lastScan) : null;
   const msSinceLastScan = lastScan ? Date.now() - lastScan.getTime() : 999999;
-  res.json({ status: "ok", uptime: process.uptime(), marketaux: (() => { try { return require("./market").mxUsage(); } catch (_) { return null; } })(), wideScreen: (() => { try { return require("./wideScreen").status(state); } catch (_) { return null; } })(), lastScan: state.lastScan, msSinceLastScan, positions: state.positions.length, cash: state.cash, vix: state.vix, marketContext: getScannerState().marketContext, sharpe: calcSharpeRatio(), var95: calcVaR(), mae: calcMAE() });
+  res.json({ status: "ok", uptime: process.uptime(), marketaux: (() => { try { return require("./market").mxUsage(); } catch (_) { return null; } })(), research: (() => { try { return require("./agentSleeve").researchHealth(state); } catch (_) { return null; } })(), wideScreen: (() => { try { return require("./wideScreen").status(state); } catch (_) { return null; } })(), lastScan: state.lastScan, msSinceLastScan, positions: state.positions.length, cash: state.cash, vix: state.vix, marketContext: getScannerState().marketContext, sharpe: calcSharpeRatio(), var95: calcVaR(), mae: calcMAE() });
 });
 
 app.post("/api/reset-month", requireSecret, async (req, res) => {
