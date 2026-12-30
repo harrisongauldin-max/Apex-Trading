@@ -17,9 +17,9 @@ const TH = "Results last week beat and guidance was raised; the stock gave the g
 
 (async () => {
   try {
-    H.ok(A.CFG.MULTIDAY === true && A.CFG.MD_MAX === 5 && A.CFG.MD_BUDGET_PCT === 100 && A.CFG.MD_ONE_PCT === 100 && A.CFG.MD_MAX_SESSIONS === 5 && A.CFG.MD_THROUGH_REPORT === false, "the limits as Harrison set them 12/30: 5 positions, 5 sessions, no dollar limit of the night's own; not through a report (as proposed)");
+    H.ok(A.CFG.MULTIDAY === true && A.CFG.MD_MAX === 5 && A.CFG.MD_BUDGET_PCT === 100 && A.CFG.MD_ONE_PCT === 100 && A.CFG.MD_MAX_SESSIONS === 5 && A.CFG.MD_THROUGH_REPORT === true, "the limits as Harrison set them 12/30: 5 positions, 5 sessions, no dollar limit of the night's own; a stock may be held through its report when that is the thesis");
     const d = A.SYSTEM.decide, pl = A.SYSTEM.plan;
-    H.ok(/HOLDING FOR DAYS\. A thesis about a company or a market can take more than one session, and you may hold for it\./.test(d) && /Any share position may be kept: a fund, one of your stocks, a stock in play, a wide-screen name/.test(d) && /At most 5 positions, each with a stop, for at most 5 sessions in all, and never through the stock's own report/.test(d) && !/OVERNIGHT\. Everything is closed/.test(d) && /A day trade that did not work is not a thesis\./.test(d) && /whether the thesis is still alive this morning/.test(pl) &&
+    H.ok(/HOLDING FOR DAYS\. A thesis about a company or a market can take more than one session, and you may hold for it\./.test(d) && /Any share position may be kept: a fund, one of your stocks, a stock in play, a wide-screen name/.test(d) && /At most 5 positions, each with a stop, for at most 5 sessions in all, and only into a full session\. A stock that reports tonight or before tomorrow's close/.test(d) && /may be kept only when holding through the report IS the thesis: say so in `reason`/.test(d) && !/never through the stock's own report/.test(d) && !/OVERNIGHT\. Everything is closed/.test(d) && /A day trade that did not work is not a thesis\./.test(d) && /whether the thesis is still alive this morning/.test(pl) &&
          /at most 5, any share position, each with a stop/.test(JSON.stringify(A.TOOLS.decide)), "the instructions and the tool say the wider rules");
 
     // ── what may be kept ──
@@ -34,17 +34,18 @@ const TH = "Results last week beat and guidance was raised; the stock gave the g
     { const s = base({ overnight: ["AAPL", "MSFT", "NVDA"], book: { AAPL: pos(30, 250, 245), MSFT: pos(15, 480, 470), NVDA: pos(40, 180, 176) }, res: { by: { AAPL: file(null), MSFT: file(null), NVDA: file(null) }, off: {} } });
       const oc = A.overnightCheck(s, s.lastPx);
       H.ok(oc.keep.join() === "AAPL,MSFT,NVDA" && Object.keys(oc.why).length === 0, "no dollar limit of the night's own: $21,900 of a $32,000 budget is kept", JSON.stringify(oc)); }
-    // the report rule
-    { const chk = (f, earn) => { const s = base({ overnight: ["AAPL"], book: { AAPL: pos(4, 250, 245) }, res: f ? { by: { AAPL: f }, off: {} } : undefined, earn }); return A.overnightCheck(s, s.lastPx); };
-      H.ok(/it reports tonight/.test(chk(file(DAY, "amc")).why.AAPL) && /it reports tonight/.test(chk(file(DAY, null)).why.AAPL) && chk(file(DAY, "bmo")).keep.join() === "AAPL" &&
-           /before or during the next session/.test(chk(file(NEXT, "bmo")).why.AAPL) && /before or during the next session/.test(chk(file(NEXT, null)).why.AAPL) && chk(file(NEXT, "amc")).keep.join() === "AAPL" &&
-           /it reports before the next session/.test(chk(file("2026-12-12", "bmo")).why.AAPL) && chk(file("2026-12-18", "amc")).keep.join() === "AAPL" && chk(file(null)).keep.join() === "AAPL",
-           "a stock is not kept through its own report: tonight, or before or during the next session; one that reported this morning, or reports after the next close, may be kept");
-      H.ok(chk(null, undefined).keep.join() === "AAPL" && chk({ sym: "AAPL", at: 1, company: { name: "A" } }, { known: true, syms: ["AAPL"], by: {} }).keep.join() === "AAPL" &&
-           /it reports tonight/.test(chk(null, { known: true, syms: ["AAPL"], by: { AAPL: "reports today after the close" } }).why.AAPL) && chk(null, { known: true, syms: ["AAPL"], by: { AAPL: "reports today before the open (it is out: today's move is the reaction)" } }).keep.join() === "AAPL",
-           "with no report date on file the stock is still kept (12/30: anything viable), unless the day's earnings list says it reports tonight");
+    // a stock that reports while held: kept (12/30, Harrison: "letting the agent hold if it supports the thesis"), and named so the agent knows
+    { const mk = (f, earn) => base({ overnight: ["AAPL"], book: { AAPL: pos(4, 250, 245) }, res: f ? { by: { AAPL: f }, off: {} } : undefined, earn });
+      const chk = (f, earn) => { const s = mk(f, earn); return A.overnightCheck(s, s.lastPx); }, note = (f, earn) => A.reportNote(mk(f, earn), "AAPL", NEXT);
+      H.ok(chk(file(DAY, "amc")).keep.join() === "AAPL" && chk(file(DAY, "amc")).reports.AAPL === "it reports tonight" && chk(file(NEXT, "bmo")).reports.AAPL === "it reports before or during the next session" && chk(file(NEXT, "amc")).keep.join() === "AAPL" && !chk(file(NEXT, "amc")).reports.AAPL &&
+           !chk(file(DAY, "bmo")).reports.AAPL && !chk(file("2026-12-18", "amc")).reports.AAPL && !chk(file(null)).reports.AAPL && chk(file("2026-12-12", "bmo")).reports.AAPL === "it reports before the next session",
+           "a stock that reports tonight, or before or during the next session, may be kept, and is named as reporting while held; one that reported this morning or reports after the next close is not named");
+      H.ok(note(null, undefined) === null && /it reports tonight/.test(note(null, { known: true, syms: ["AAPL"], by: { AAPL: "reports today after the close" } })) && chk(null, { known: true, syms: ["AAPL"], by: { AAPL: "reports today after the close" } }).reports.AAPL === "it reports tonight" && note(null, { known: true, syms: ["AAPL"], by: { AAPL: "reports today before the open (it is out: today's move is the reaction)" } }) === null,
+           "with no report date on file the day's earnings list still names one that reports tonight");
+      A.CFG.MD_THROUGH_REPORT = false; const strict = chk(file(DAY, "amc")); A.CFG.MD_THROUGH_REPORT = true;
+      H.ok(/it reports tonight: a position is not kept through its own report/.test(strict.why.AAPL) && strict.keep.length === 0, "with the switch off the stock is closed with the day, as first proposed");
       const s = base({ overnight: ["TLT"], book: { TLT: pos(10, 86.5, 85.5) } });
-      H.ok(A.overnightCheck(s, s.lastPx).keep.join() === "TLT", "a fund has no report: it needs no date"); }
+      H.ok(A.overnightCheck(s, s.lastPx).keep.join() === "TLT" && Object.keys(A.overnightCheck(s, s.lastPx).reports).length === 0, "a fund has no report"); }
     // how long
     { const s = base({ overnight: ["AAPL", "TLT"], book: { AAPL: pos(4, 250, 245, { nights: 4 }), TLT: pos(10, 86.5, 85.5, { nights: 3 }) }, res: { by: { AAPL: file(null) }, off: {} } });
       const oc = A.overnightCheck(s, s.lastPx);
