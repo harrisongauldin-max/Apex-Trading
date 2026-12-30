@@ -10,6 +10,9 @@ const sysOf = (rq) => (Array.isArray(rq.system) ? rq.system.map(b => b.text).joi
 const at = (min, sec = 0) => Date.parse(`${DAY}T00:00:00Z`) + ((min + 300) * 60 + sec) * 1000;   // ET = UTC-5 in December
 
 function world(opts = {}) {
+  // 12/29 (L75): from the desk build an entry needs a thesis. The older test files place bare orders, so the fake world
+  // switches the requirement off unless a test asks for it (tests/agentthesis.test.js: world({ thesis: true })).
+  A.CFG.THESIS_REQUIRED = opts.thesis === true;
   const w = { now: at(540), posts: [], modelCalls: [], planCalls: [], reviewCalls: [], fastCalls: [], fastScript: opts.fastScript || (() => ({})), logs: [], broker: { qty: 0, avg: null }, orders: {}, equity: 80000,
               planScript: opts.planScript || (() => ({ playbook: "watch the opening range; stand aside in chop", notebook: "" })),
               reviewScript: opts.reviewScript || ((p) => ({ notebook: (p.notebook ? p.notebook + " | " : "") + "reviewed", lesson: "one day proves little" })), refuse: {},

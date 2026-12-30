@@ -73,8 +73,8 @@ const t19res = (o = {}) => Object.assign({ from: "2016-01-25", to: "2026-12-16",
         "each entry records it: the stock short joined a fall that had already run 40 bp, at the day's low; the fund long was early", JSON.stringify([aa.run, tl.run]));
       H.ok(JSON.parse(A.eodFiles(s, M(w)).find(x => /agent-day/.test(x.filename)).text).review.notebook_lines_marked.rule === 0, "the day file counts the notebook's RULE and HYPOTHESIS lines, so the review's use of them can be checked");
       const lines = A.eodCSV(s).split("\n"), hd = lines[0].split(","), ra = lines.find(l => /,AAPL,/.test(l)).split(",");
-      H.ok(hd.slice(-4).join() === "alreadyRunBp,alreadyRunVsAvgRange,placeInDayRangeItsWay,minSinceThatExtreme" && +ra[ra.length - 4] === aa.run.bp && +ra[ra.length - 3] === aa.run.r && +ra[ra.length - 2] === aa.run.ext && +ra[ra.length - 1] === aa.run.ago,
-        "the share-trades file gains four columns at the end", ra.slice(-4).join());
+      H.ok(hd.slice(-7, -3).join() === "alreadyRunBp,alreadyRunVsAvgRange,placeInDayRangeItsWay,minSinceThatExtreme" && +ra[ra.length - 7] === aa.run.bp && +ra[ra.length - 6] === aa.run.r && +ra[ra.length - 5] === aa.run.ext && +ra[ra.length - 4] === aa.run.ago,
+        "the share-trades file gains four columns (12/29: three more follow them)", ra.slice(-7, -3).join());
       const dash = A.dashboard(w.state, w.now), pk = c1005;
       H.ok(pk.follow_or_wait_base_rates && pk.follow_or_wait_base_rates.rows.length === 10 && /LOST over the next hour even before costs/.test(pk.follow_or_wait_base_rates.test_result) && w.planCalls[0].packet.follow_or_wait_base_rates.rows.length === 10 && !/undefined/.test(JSON.stringify(dash.day.positions)),
         "T19's table, once the harness has one, is in the plan and in every decision (in the part cached for the day)"); }

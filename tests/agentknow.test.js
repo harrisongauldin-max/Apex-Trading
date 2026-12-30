@@ -177,7 +177,8 @@ const callAt = (w, t) => w.modelCalls.find(c => c.packet && c.packet.time_et ===
         "the decision, the plan and the review all open as the owner of the book, with the owner's seven habits");
       H.ok(all.every(x => !/the money is not real/.test(x) && !/as an experiment in learning by trial and error/.test(x) && /It is a paper account today, and the record you build in it decides what follows, so trade it as the real thing/.test(x)),
         "\"the money is not real\" and \"an experiment\" are gone; that it is a paper account is still said, once, as a fact");
-      H.ok(all.every(x => /You are judged at 200 closed share trades/.test(x) && /a day with none teaches nothing and is a failed day/.test(x) && /each trade risks 0\.1% of the account/.test(x)), "how it is judged and the need for trades are as they were: the frame changed, no rule did"); }
+      // 12/29 (L75, the desk): the judgment is as it was; "a day with none ... is a failed day" and the pace are gone, a thesis is asked for
+      H.ok(all.every(x => /You are judged at 200 closed share trades/.test(x) && !/a day with none teaches nothing and is a failed day/.test(x) && /There is no number of trades expected of you\./.test(x) && /every position starts from a THESIS in words/.test(x)), "how it is judged is as it was; the need for trades became the need for a thesis (12/29)"); }
   } catch (e) { H.ok(false, "agentknow.test crashed: " + (e && e.stack || e)); }
   H.done();
 })();
