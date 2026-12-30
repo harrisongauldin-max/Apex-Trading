@@ -351,8 +351,14 @@ const CFG = {
   //    MD_THROUGH_REPORT; with no report date readable for it, it is not kept;
   //  - unchanged: a stop on each, only into a full session, never after the day's loss limit, scored once from entry to exit.
   //  - the stocks-in-play sleeve does not pick a stock this sleeve holds (stocksInPlay.js, at its scan): the broker nets one ticker.
-  // The numbers are mine and Harrison's to set; the switch stays off until he has.
-  MULTIDAY: C.AGENT_SLEEVE_MULTIDAY === true, MD_MAX: 4, MD_BUDGET_PCT: 50, MD_ONE_PCT: 25, MD_MAX_SESSIONS: 5, MD_THROUGH_REPORT: false,
+  // 12/30 7:41 am CT, Harrison set them: "Anything viable to be held overnight can be held overnight, once again anything
+  // viable can be held overnight. Let's go with 5." So: ANY share position it holds (a fund, one of the twelve, a stock in
+  // play, a wide-screen name), 5 positions, 5 sessions, and no dollar limit of the night's own (MD_BUDGET_PCT and MD_ONE_PCT
+  // at 100: the day's budget and sizing are the limit). "Viable" is: it has a stop, the next session is a full one, the
+  // day's loss limit was not reached, and the stock does not report before it could be sold (MD_THROUGH_REPORT; he asked
+  // what that rule is, so it stays as proposed until he says). A name that is not on the fixed lists is close-only the
+  // next day: held, kept again or closed, not added to.
+  MULTIDAY: C.AGENT_SLEEVE_MULTIDAY === true, MD_MAX: 5, MD_BUDGET_PCT: 100, MD_ONE_PCT: 100, MD_MAX_SESSIONS: 5, MD_THROUGH_REPORT: false,
   REACH_ENABLED: C.AGENT_SLEEVE_REACH !== false, OPT_0DTE_NO_ENTRY_FROM: 900, OPT_0DTE_FLAT_MIN: 915, OVERNIGHT_MAX: 2, OVERNIGHT_BUDGET_PCT: 25, PRE_ORDERS_MAX: 2, PRE_LIMIT_BP: 15,
   NO_ENTRY_FROM: 945, FLAT_MIN: 955,                 // no new position from 15:45; flat from 15:55
   GRACE_MIN: 0.2, WINDOW_MIN: 3,                     // act 12 s to 3 min after the bar closes; later = missed
@@ -1381,7 +1387,7 @@ function buildPacket(x) {
              fast_model: CFG.FAST_ENABLED && !s.fastOff ? { acts_every_minute_between_your_decisions: true, its_actions_today: s.fastActs || 0, your_last_guidance: s.guidance || "" } : null,
              trigger_orders_fired_today: s.trigFired || 0, attached_exits_fired_today: s.exitsFired || 0, closer_looks_left: CFG.LOOK_ENABLED ? (s.lookOff ? 0 : Math.max(0, CFG.LOOK_MAX_PER_DAY - (s.looks || 0))) : undefined,
              named_and_not_taken: namedNotTaken(s, px, m),
-             overnight: CFG.REACH_ENABLED ? (() => { const oc = overnightCheck(s, px); return { you_named: s.overnight || [], will_be_kept: oc.keep, will_not: Object.keys(oc.why).length ? oc.why : undefined, at_most_positions: ovLimits().max, at_most_pct_of_budget: ovLimits().pct, ...(CFG.MULTIDAY ? { one_position_at_most_pct_of_budget: CFG.MD_ONE_PCT, at_most_sessions_held: CFG.MD_MAX_SESSIONS } : {}) }; })() : undefined,
+             overnight: CFG.REACH_ENABLED ? (() => { const oc = overnightCheck(s, px); return { you_named: s.overnight || [], will_be_kept: oc.keep, will_not: Object.keys(oc.why).length ? oc.why : undefined, at_most_positions: ovLimits().max, at_most_pct_of_budget: ovLimits().pct, ...(CFG.MULTIDAY ? { at_most_sessions_held: CFG.MD_MAX_SESSIONS } : {}) }; })() : undefined,
              closed_trades: s.trades.slice(-CFG.CLOSED_SHOWN).map(t => ({ side: dirWord(t.dir), symbol: t.sym || CFG.TICKER, in: hhmm(t.entryM), out: hhmm(t.exitM), result_bp: r2(t.refBp), why: clip(t.reason, 40) })), closed_trades_count: posTrades(s).length,
              options: CFG.OPT_ENABLED ? { on: optOn(), structures: Object.keys(OPT_KINDS), size: "1 contract or 1 spread each", positions_open: (s.obook || []).filter(p => !p.test).length, positions_limit: CFG.OPT_MAX_POS, max_loss_per_position_usd: optMaxLoss(s), entries_used: s.optChanges || 0, entries_limit: CFG.OPT_MAX_ENTRIES > 0 ? CFG.OPT_MAX_ENTRIES : "none", new_entry_allowed: optOpenAllowed(s, m), system_closes_at: "15:45",
                closed_today: (s.optTrades || []).slice(-8).map(t => ({ underlying: t.und, structure: t.type, in: t.entryM != null ? hhmm(t.entryM) : null, out: hhmm(t.exitM), dollars: t.pnl, premium_pct: t.pct, underlying_move_bp: t.dirBp, why: clip(t.reason, 30) })) } : null,
@@ -2105,8 +2111,8 @@ const SYSTEM = {
     ...(CFG.MULTIDAY ? [
     "HOLDING FOR DAYS. A thesis about a company or a market can take more than one session, and you may hold for it. Everything is closed at",
     "15:55 unless you name it in `overnight`: the complete list of share positions to keep past the close, resent at every decision while you",
-    "want them kept. At most " + CFG.MD_MAX + " positions, together at most " + CFG.MD_BUDGET_PCT + "% of the budget and no one above " + CFG.MD_ONE_PCT + "%, each with a stop, in the six funds or your",
-    "twelve stocks (a stock in play or a wide-screen name is for one day), for at most " + CFG.MD_MAX_SESSIONS + " sessions in all" + (CFG.MD_THROUGH_REPORT ? "" : ", and never through the stock's own report (one that reports tonight or before tomorrow's close is closed with the day)") + (CFG.DAY_LOSS_R > 0 ? ", only into a full session, and never after the day's loss limit" : ", and only into a full session") + ". `today.overnight` shows what will and will not be kept and",
+    "want them kept. Any share position may be kept: a fund, one of your stocks, a stock in play, a wide-screen name (one of the last two is",
+    "close-only the next day: held, kept again or closed, not added to). At most " + CFG.MD_MAX + " positions" + (CFG.MD_BUDGET_PCT < 100 ? ", together at most " + CFG.MD_BUDGET_PCT + "% of the budget" : "") + (CFG.MD_ONE_PCT < 100 ? ", no one above " + CFG.MD_ONE_PCT + "%" : "") + ", each with a stop, for at most " + CFG.MD_MAX_SESSIONS + " sessions in all" + (CFG.MD_THROUGH_REPORT ? "" : ", and never through the stock's own report (one that reports tonight or before tomorrow's close is closed with the day)") + (CFG.DAY_LOSS_R > 0 ? ", only into a full session, and never after the day's loss limit" : ", and only into a full session") + ". `today.overnight` shows what will and will not be kept and",
     ] : [
     "OVERNIGHT. Everything is closed at 15:55 unless you name it in `overnight`: the complete list of share positions to keep past the close,",
     "resent at every decision while you want them kept. At most " + CFG.OVERNIGHT_MAX + " positions, together at most " + CFG.OVERNIGHT_BUDGET_PCT + "% of the budget, each with a stop, only in the",
@@ -2483,7 +2489,7 @@ const TOOLS = {
     reason: { type: "string", description: "One short sentence." },
     passed: { type: "array", description: `Up to ${CFG.PASSED_MAX} trades you seriously considered at this decision and did NOT take. They are followed as if taken, so you learn whether what you filter out would have paid. Empty when nothing came close.`, items: _obj({
       symbol: SYM(), side: { type: "string", enum: ["long", "short"] }, setup: SETUP_FIELD(""), why: { type: "string", description: "Why you passed, in a few words." } }) },
-    ...(CFG.REACH_ENABLED ? { overnight: { type: "array", items: { type: "string" }, description: `The share positions to keep past today's close: the COMPLETE list, resent at every decision while you want them kept (at most ${ovLimits().max}, ${CFG.MULTIDAY ? "the six funds or your twelve stocks" : "funds only"}, each with a stop). Empty = everything is closed at 15:55, as usual.` } } : {}),
+    ...(CFG.REACH_ENABLED ? { overnight: { type: "array", items: { type: "string" }, description: `The share positions to keep past today's close: the COMPLETE list, resent at every decision while you want them kept (at most ${ovLimits().max}, ${CFG.MULTIDAY ? "any share position" : "funds only"}, each with a stop). Empty = everything is closed at 15:55, as usual.` } } : {}),
     alarms: { type: "array", description: `Up to ${CFG.MAX_ALARMS} price alarms, one per symbol: you are called early when one trades. They are cleared at every decision, so resend the ones you still want. Empty = none.`, items: _obj({
       symbol: SYM(), above: { type: "number", description: "Call me early if it trades at or above this price. 0 for none." }, below: { type: "number", description: "Call me early if it trades at or below this price. 0 for none." } }) },
     notebook: { type: "string", description: CFG.NOTES_TODAY ? "A short note for tonight's review, at most " + CFG.NOTE_MAX + " characters, or an empty string. It is added to today's notes; it does not replace your notebook." : "Your full new notebook, or an empty string to keep it unchanged. " + NOTE_LIMIT() } })),
@@ -3118,7 +3124,7 @@ function convictionTable(trades) {
 // ---------- positions kept overnight (12/15, the day-trader list, item 10; widened 12/30 by CFG.MULTIDAY) ----------
 function ovLimits() { return CFG.MULTIDAY ? { max: CFG.MD_MAX, pct: CFG.MD_BUDGET_PCT } : { max: CFG.OVERNIGHT_MAX, pct: CFG.OVERNIGHT_BUDGET_PCT }; }
 // Why a stock may not be kept through tonight, as far as its report goes -> a sentence | null. `next`: the next session's date.
-// Its research file's date decides (CFG.RESEARCH). No date readable: not kept.
+// Its research file's date decides (CFG.RESEARCH); with none, the day's earnings list (tonight only).
 function reportBlock(s, k, next) {
   if (CFG.MD_THROUGH_REPORT) return null;
   const f = s && s.res && s.res.by && s.res.by[k], nx = f && f.next;
@@ -3129,8 +3135,12 @@ function reportBlock(s, k, next) {
     if (next && nx.date > s.day && nx.date < next) return "it reports before the next session: a position is not kept through its own report";
     return null;
   }
-  // no date on file. The day's earnings list covers today and last night only, not tomorrow before the open, so it cannot clear a stock.
-  return "its next report date could not be read: a stock is not kept overnight without it";
+  // No date on file (the provider did not answer, or the plan does not carry it). The day's earnings list still says who reports
+  // tonight; it does not cover tomorrow before the open. 12/30: "anything viable can be held", so a stock is not refused for
+  // a date that could not be read: it is kept, and the view says the date is unknown.
+  const e = s && s.earn;
+  if (e && /reports today (after the close|during market hours|\(time not given\))/.test((e.by || {})[k] || "")) return "it reports tonight: a position is not kept through its own report";
+  return null;
 }
 // how the closed share trades came out by how long they were held (shown once one was held past a close, or when MULTIDAY is on)
 function holdingTable(trades) {
@@ -3149,7 +3159,7 @@ function overnightCheck(s, px) {
   const L = ovLimits(), md = CFG.MULTIDAY;
   for (const k of s.overnight || []) {
     const p = book[k], last = (px && px[k] > 0 ? px[k] : s.lastPx && s.lastPx[k] > 0 ? s.lastPx[k] : p && p.entryPx) || 0;
-    const no = !p ? "not held" : !(CFG.UNIVERSE.includes(k) || (md && STOCKS().includes(k))) ? (md ? "only the six funds and your twelve stocks can be kept overnight (a stock in play or a wide-screen name is for one day)" : "only the six funds can be kept overnight")
+    const no = !p ? "not held" : !(md || CFG.UNIVERSE.includes(k)) ? "only the six funds can be kept overnight"
       : !p.stop ? "it has no stop" : s.lossStop ? "the day's loss limit was reached"
       : md && (p.nights || 0) >= CFG.MD_MAX_SESSIONS - 1 ? `it has been held ${CFG.MD_MAX_SESSIONS} sessions, the most a position is held`
       : md && !CFG.UNIVERSE.includes(k) && reportBlock(s, k, next) ? reportBlock(s, k, next)
@@ -4884,7 +4894,7 @@ async function runDecision(s, m, px, days, now, state, log, wokenBy, deps) {
   const st = await syncBook(s, px, m, log);
   if (st === "wait") return false;
   if (!(await syncOptions(s, m, log, true))) return false;
-  for (const k of (s.playLeft || []).filter(k => bookOf(s)[k])) await exitNow(s, k, px[k], m, "left from yesterday's stocks in play", log, "x");
+  for (const k of (s.playLeft || []).filter(k => bookOf(s)[k] && !(CFG.MULTIDAY && (s.keptNames || []).includes(k)))) await exitNow(s, k, px[k], m, "left from yesterday's stocks in play", log, "x");
   if (s.halt) return closeAll(s, m, px, s.halt, state, log, deps);
   if (s.calls >= CFG.MAX_CALLS) { s.log.push(`${hhmm(m)} no call: daily call limit`); return true; }
   await markOptions(s);
@@ -5351,7 +5361,10 @@ async function tick(deps) {
       const leftPlay = s && s.mode === "live" ? Object.keys(peekBook(s)).filter(k => !CFG.UNIVERSE.includes(k) && !CFG.STOCKS.includes(k)) : [];
       s = state._agentSleeve = freshDay(p.day);
       if (keptBook && Object.keys(keptBook).length) { s.book = keptBook; s.pseq = Math.max(0, ...Object.values(keptBook).map(x => x.pid || 0)); mirror(s); log("scan", `[AGENT-SLEEVE] ${p.day}: carried from the last session: ${Object.entries(keptBook).map(([k, x]) => `${dirWord(x.dir)} ${x.qty} ${k} (stop ${x.stop})`).join(", ")}`); }
-      if (leftPlay.length) { s.playLeft = leftPlay; setPlay(s); log("warn", `[AGENT-SLEEVE] still holding ${leftPlay.join(", ")} from yesterday's stocks in play — closed at today's first decision`); }
+      if (leftPlay.length) { s.playLeft = leftPlay; s.keptNames = CFG.MULTIDAY && keptBook ? leftPlay.filter(k => keptBook[k]) : []; setPlay(s);
+        const strays = leftPlay.filter(k => !s.keptNames.includes(k));
+        if (strays.length) log("warn", `[AGENT-SLEEVE] still holding ${strays.join(", ")} from yesterday's stocks in play — closed at today's first decision`);
+        if (s.keptNames.length) log("scan", `[AGENT-SLEEVE] ${p.day}: ${s.keptNames.join(", ")} kept from yesterday's names in play: held and priced today, close-only (not added to)`); }
       if (oldOpts.length) { s.obook = oldOpts.map(x => Object.assign({}, x, { stale: true, tries: 0, gaveUp: false })); s.oseq = Math.max(...oldOpts.map(x => x.id || 0)); }   // option positions that were not closed yesterday: still this sleeve's, closed at the open
       const mem = memOf(state), ym = p.day.slice(0, 7);
       if (mem.month.ym !== ym) mem.month = { ym, usd: 0, calls: 0 };

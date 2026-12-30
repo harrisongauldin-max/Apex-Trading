@@ -951,14 +951,14 @@ const AGENT_SLEEVE_PACE            = false;   // true: the daily count of 10 sha
 // It needs FINNHUB_API_KEY; with no key nothing is read and nothing is said about it. false switches it off.
 const AGENT_SLEEVE_RESEARCH        = true;
 // 12/30, the desk, phase 3 (agentSleeve.js CFG.MULTIDAY has the account): hold a thesis for days. true widens what may be
-// kept past the close to the twelve stocks as well as the six funds: 4 positions, together 50% of the budget, no one above
-// 25%, 5 sessions at most, never through the stock's own report. false = the 12/15 rules (funds only, 2 positions, 25%).
-// The limits are Harrison's to set: OFF until he has confirmed them.
-const AGENT_SLEEVE_MULTIDAY        = false;
+// kept past the close. Harrison, 12/30 7:41 am CT: "Anything viable to be held overnight can be held overnight ... Let's go
+// with 5." So any share position with a stop, 5 positions, 5 sessions, no dollar limit of the night's own; not through
+// the stock's own report (as proposed, until he says). false = the 12/15 rules (funds only, 2 positions, 25%).
+const AGENT_SLEEVE_MULTIDAY        = true;
 // 12/30, the desk, phase 4 (agentSleeve.js CFG.PAIRS has the account): more ways to express a view.
 const AGENT_SLEEVE_PAIRS           = true;    // two orders in one decision named pair_... are tied together and shown as one view (each leg still scored alone)
 const AGENT_SLEEVE_STOCK_OPTIONS   = true;    // long calls, long puts and debit spreads on the twelve stocks, inside the option book's existing limits
-const AGENT_SLEEVE_CONVICTION      = false;   // size_pct up to 150, twice a day. It raises the most one trade risks: OFF until Harrison sets it.
+const AGENT_SLEEVE_CONVICTION      = true;    // size_pct up to 150, twice a day ($120 against $80 a trade). Harrison, 12/30 7:41 am CT: "Agree on sizing".
 const SIP_MODE           = "live";    // "live" = real paper orders; "shadow" = log + ideal replay only (env SIP_MODE overrides)
 const SIP_SLEEVE_USD     = 25000;     // the paper's starting capital: $1,250 per position, $12.50 risk, <= $5,000 notional each
 const SIP_OPT_BP_RESERVE = 15000;     // never let resting share orders take options buying power below this

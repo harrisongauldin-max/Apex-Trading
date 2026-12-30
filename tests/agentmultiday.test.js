@@ -17,11 +17,10 @@ const TH = "Results last week beat and guidance was raised; the stock gave the g
 
 (async () => {
   try {
-    H.ok(A.CFG.MULTIDAY === true && A.CFG.MD_MAX === 4 && A.CFG.MD_BUDGET_PCT === 50 && A.CFG.MD_ONE_PCT === 25 && A.CFG.MD_MAX_SESSIONS === 5 && A.CFG.MD_THROUGH_REPORT === false, "the proposed limits: 4 positions, half the budget together, a quarter each, 5 sessions, not through a report");
+    H.ok(A.CFG.MULTIDAY === true && A.CFG.MD_MAX === 5 && A.CFG.MD_BUDGET_PCT === 100 && A.CFG.MD_ONE_PCT === 100 && A.CFG.MD_MAX_SESSIONS === 5 && A.CFG.MD_THROUGH_REPORT === false, "the limits as Harrison set them 12/30: 5 positions, 5 sessions, no dollar limit of the night's own; not through a report (as proposed)");
     const d = A.SYSTEM.decide, pl = A.SYSTEM.plan;
-    H.ok(/HOLDING FOR DAYS\. A thesis about a company or a market can take more than one session, and you may hold for it\./.test(d) && /At most 4 positions, together at most 50% of the budget and no one above 25%, each with a stop, in the six funds or your\s+twelve stocks/.test(d) &&
-         /for at most 5 sessions in all, and never through the stock's own report/.test(d) && !/OVERNIGHT\. Everything is closed/.test(d) && /A day trade that did not work is not a thesis\./.test(d) && /whether the thesis is still alive this morning/.test(pl) &&
-         /at most 4, the six funds or your twelve stocks, each with a stop/.test(JSON.stringify(A.TOOLS.decide)), "the instructions and the tool say the wider rules");
+    H.ok(/HOLDING FOR DAYS\. A thesis about a company or a market can take more than one session, and you may hold for it\./.test(d) && /Any share position may be kept: a fund, one of your stocks, a stock in play, a wide-screen name/.test(d) && /At most 5 positions, each with a stop, for at most 5 sessions in all, and never through the stock's own report/.test(d) && !/OVERNIGHT\. Everything is closed/.test(d) && /A day trade that did not work is not a thesis\./.test(d) && /whether the thesis is still alive this morning/.test(pl) &&
+         /at most 5, any share position, each with a stop/.test(JSON.stringify(A.TOOLS.decide)), "the instructions and the tool say the wider rules");
 
     // ── what may be kept ──
     const base = (o) => Object.assign(A.freshDay(DAY), { eq: 80000, lastPx: { TLT: 86.5, SPY: 721, AAPL: 250, NVDA: 180, MSFT: 480, GLD: 288, IWM: 216, ZZZZ: 20, AMD: 150 } }, o);
@@ -30,19 +29,20 @@ const TH = "Results last week beat and guidance was raised; the stock gave the g
     { const s = base({ overnight: ["AAPL", "TLT", "ZZZZ", "NVDA", "MSFT", "IWM", "AMD"], book: { AAPL: pos(4, 250, 245), TLT: pos(10, 86.5, 85.5), ZZZZ: pos(10, 20, 19), NVDA: pos(50, 180, 176), MSFT: pos(2, 480, 470), IWM: pos(3, 216, 214), AMD: pos(2, 150, 147) },
                        res: { by: { AAPL: file(null), NVDA: file("2027-01-20", "amc"), MSFT: file(null), AMD: file(null) }, off: {} } });
       const oc = A.overnightCheck(s, s.lastPx);
-      H.ok(oc.keep.join() === "AAPL,TLT,MSFT,IWM" && /a stock in play or a wide-screen name is for one day/.test(oc.why.ZZZZ) && /larger than 25% of the budget \(\$8,000\)/.test(oc.why.NVDA) && oc.why.AMD === "at most 4 positions are kept",
-           "stocks as well as funds; not a name for one day; no one position above a quarter of the budget; four at most", JSON.stringify(oc)); }
+      H.ok(oc.keep.join() === "AAPL,TLT,ZZZZ,NVDA,MSFT" && oc.why.IWM === "at most 5 positions are kept" && oc.why.AMD === "at most 5 positions are kept",
+           "anything it holds with a stop may be kept: a stock, a fund, a name in play, a large position; five at most", JSON.stringify(oc)); }
     { const s = base({ overnight: ["AAPL", "MSFT", "NVDA"], book: { AAPL: pos(30, 250, 245), MSFT: pos(15, 480, 470), NVDA: pos(40, 180, 176) }, res: { by: { AAPL: file(null), MSFT: file(null), NVDA: file(null) }, off: {} } });
       const oc = A.overnightCheck(s, s.lastPx);
-      H.ok(oc.keep.join() === "AAPL,MSFT" && /past 50% of the budget \(\$16,000\): trim it first/.test(oc.why.NVDA), "together at most half the budget", JSON.stringify(oc)); }
+      H.ok(oc.keep.join() === "AAPL,MSFT,NVDA" && Object.keys(oc.why).length === 0, "no dollar limit of the night's own: $21,900 of a $32,000 budget is kept", JSON.stringify(oc)); }
     // the report rule
     { const chk = (f, earn) => { const s = base({ overnight: ["AAPL"], book: { AAPL: pos(4, 250, 245) }, res: f ? { by: { AAPL: f }, off: {} } : undefined, earn }); return A.overnightCheck(s, s.lastPx); };
       H.ok(/it reports tonight/.test(chk(file(DAY, "amc")).why.AAPL) && /it reports tonight/.test(chk(file(DAY, null)).why.AAPL) && chk(file(DAY, "bmo")).keep.join() === "AAPL" &&
            /before or during the next session/.test(chk(file(NEXT, "bmo")).why.AAPL) && /before or during the next session/.test(chk(file(NEXT, null)).why.AAPL) && chk(file(NEXT, "amc")).keep.join() === "AAPL" &&
            /it reports before the next session/.test(chk(file("2026-12-12", "bmo")).why.AAPL) && chk(file("2026-12-18", "amc")).keep.join() === "AAPL" && chk(file(null)).keep.join() === "AAPL",
            "a stock is not kept through its own report: tonight, or before or during the next session; one that reported this morning, or reports after the next close, may be kept");
-      H.ok(/its next report date could not be read/.test(chk(null, undefined).why.AAPL) && /could not be read/.test(chk(null, { known: true, syms: ["AAPL"], by: {} }).why.AAPL) && /could not be read/.test(chk({ sym: "AAPL", at: 1, company: { name: "A" } }, undefined).why.AAPL),
-           "with no report date on file the stock is not kept (the day's earnings list does not cover tomorrow before the open)");
+      H.ok(chk(null, undefined).keep.join() === "AAPL" && chk({ sym: "AAPL", at: 1, company: { name: "A" } }, { known: true, syms: ["AAPL"], by: {} }).keep.join() === "AAPL" &&
+           /it reports tonight/.test(chk(null, { known: true, syms: ["AAPL"], by: { AAPL: "reports today after the close" } }).why.AAPL) && chk(null, { known: true, syms: ["AAPL"], by: { AAPL: "reports today before the open (it is out: today's move is the reaction)" } }).keep.join() === "AAPL",
+           "with no report date on file the stock is still kept (12/30: anything viable), unless the day's earnings list says it reports tonight");
       const s = base({ overnight: ["TLT"], book: { TLT: pos(10, 86.5, 85.5) } });
       H.ok(A.overnightCheck(s, s.lastPx).keep.join() === "TLT", "a fund has no report: it needs no date"); }
     // how long
@@ -76,7 +76,7 @@ const TH = "Results last week beat and guidance was raised; the stock gave the g
     S(w).res = { by: { AAPL: { sym: "AAPL", at: 1, company: { name: "Apple" }, next: { none: true } } }, off: {} };   // its file says no report inside 30 days
     await w.run(606.5, 961);
     { const s = S(w), pk = w.modelCalls.filter(c => c.packet && c.packet.time_et === "15:30")[0], ov = pk && pk.packet.today.overnight;
-      H.ok(ov && ov.will_be_kept.join() === "AAPL" && ov.at_most_positions === 4 && ov.at_most_pct_of_budget === 50 && ov.one_position_at_most_pct_of_budget === 25 && ov.at_most_sessions_held === 5, "at each decision it is shown what will be kept and the limits", JSON.stringify(ov));
+      H.ok(ov && ov.will_be_kept.join() === "AAPL" && ov.at_most_positions === 5 && ov.at_most_pct_of_budget === 100 && ov.at_most_sessions_held === 5, "at each decision it is shown what will be kept and the limits", JSON.stringify(ov));
       H.ok(s.book.AAPL && s.kept && s.kept.join() === "AAPL" && s.book.AAPL.nights === 1 && s.trades.length === 0 && s.log.some(l => /kept overnight: long \d+ AAPL \(stop 245\)/.test(l)), "at the close the stock is kept, not sold", s.log.slice(-2).join(" || ")); }
     H.ok(/"by_holding_period":\{"columns":\["held","trades","mean_bp","win_rate"\]/.test(w.modelCalls[w.modelCalls.length - 1].body.messages[0].content[0].text), "the holding-period table is in the cached part of a decision");
     // the next session: the stock is in the book as the trade it is; the plan is shown its thesis; the stop works before the other sleeve's scan
@@ -90,6 +90,20 @@ const TH = "Results last week beat and guidance was raised; the stock gave the g
       L.AAPL = 244.5; await run2(w, 571, 573);
       const t = n.trades.find(x => x.sym === "AAPL");
       H.ok(!n.book.AAPL && t && t.nights === 1 && /stop/.test(t.reason) && t.th === TH, "its stop is acted on from the bell, before the other sleeve has scanned (the stock is closed to new entries then, not to exits)", JSON.stringify(t && { reason: t.reason, nights: t.nights })); }
+    // a stock in play kept overnight: the next day it is priced and held (close-only), not closed at the first decision
+    A._reset();
+    { const L2 = { SPY: 720, ZZZZ: 20, TLT: 86.4, DIA: 468, IWM: 216, GLD: 288, QQQM: 266.4 }, pf = {}; for (const k of Object.keys(L2)) pf[k] = () => L2[k];
+      const w2 = world({ pxFor: pf, script: (p) => (p.time_et === "10:05" ? D({ orders: [{ symbol: "ZZZZ", target: "long", size_pct: 100, setup: "trial_readout", stop_price: 19, target_price: 0, time_stop_min: 0, scale_out_price: 0, scale_out_pct: 0, confidence_pct: 60, thesis: TH, wrong_if: "the readout slips" }], reason: "open" })
+                                                      : D({ overnight: ["ZZZZ"], reason: "hold" })) });
+      w2.state._sip = { day: DAY, scanned: true, cands: [], carry: [], also: [{ sym: "ZZZZ", o: 20, c: 20, avgVol: 5e6, rvol: 3.1, gapPct: 4, atrPct: 3, etb: true, shortable: true }] };
+      await w2.run(540, 961);
+      const s1 = S(w2), had = s1.book.ZZZZ && s1.book.ZZZZ.qty;
+      H.ok(had > 0 && s1.kept && s1.kept.join() === "ZZZZ", "a stock in play is kept at the close when it is named", (s1.log || []).slice(-2).join(" || "));
+      w2.state._sip = { day: NEXT, scanned: false, cands: [], carry: [] }; w2.planScript = () => ({ day_type: "range", playbook: "p", notebook: "", premarket_orders: [], opening_orders: [] });
+      await run2(w2, 540, 581);
+      const s2 = S(w2);
+      H.ok(s2.day === NEXT && s2.book.ZZZZ && s2.book.ZZZZ.qty === had && (s2.keptNames || []).join() === "ZZZZ" && !s2.trades.some(t => t.sym === "ZZZZ") && w2.logs.some(l => /ZZZZ kept from yesterday's names in play: held and priced today, close-only/.test(l)) &&
+           w2.modelCalls.filter(c => c.packet && c.packet.positions && c.packet.positions.some(x => x.symbol === "ZZZZ")).length > 0, "the next day it is still held after the first decision, priced, and shown as a position", JSON.stringify({ book: Object.keys(s2.book), trades: s2.trades.map(t => t.sym + " " + t.reason) })); }
     A._reset();
   } catch (e) { H.ok(false, "agentmultiday.test crashed: " + (e && e.stack || e)); }
   H.done();

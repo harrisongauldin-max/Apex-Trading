@@ -2,6 +2,7 @@
 // (the four structures that pay a premium and cannot lose more than it), and conviction sizing (behind its switch: off).
 "use strict";
 const H = require("./helpers"); H.quiet();
+require(H.R("constants.js")).AGENT_SLEEVE_CONVICTION = false;          // this file tests the switch off, then turns it on itself for the sizing checks
 const A = require(H.R("agentSleeve.js"));
 const DAY = "2026-12-11";
 const { world: world0 } = require("./agentworld")(A, DAY);
