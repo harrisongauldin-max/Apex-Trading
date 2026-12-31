@@ -53,6 +53,9 @@ const times = (w) => w.modelCalls.filter(c => c.packet && c.packet.time_et && c.
     { const ts = times(w), q = Object.entries(S(w).done).filter(([, v]) => v === "quiet").length;
       H.ok(ts.slice(0, 6).join() === "9:35,9:40,9:45,9:50,9:55,10:00" && ts.slice(6).join() === "10:05,10:15,10:30,10:35,10:45,11:00,11:05,11:15,11:30" && q === 10 && S(w).quietN === 10, "flat with nothing done: every 5 minutes for the first half hour, then every 15 (and at 10:05, 10:35 and 11:05, where the day-type readings are filed)", ts.join());
       const s = Object.assign(A.freshDay(DAY), { trades: [{ exitM: 640 }] });
+      const so = Object.assign(A.freshDay(DAY), { optTrades: [{ exitM: 736 }] }), afterOpt = [740, 745, 755, 760, 770].map(m => A.quietSlot(so, m)).join();
+      H.ok(afterOpt === "false,false,false,false,true", "12/31: an option position that closes restarts the quiet clock too (on 12/31 the two slots after a spread closed were skipped)", afterOpt);
+      H.ok(!/breadthPct \|\| 50/.test(H.read("scanner.js")) && !/breadthPct \|\| 50/.test(H.read("market.js")), "12/31: a breadth of 0% is no longer read as 50% (scanner.js, market.js)");
       const flat = [645, 650, 665, 670, 675, 680].map(m => A.quietSlot(s, m)).join(); s.book = { SPY: { dir: 1, qty: 5, entryPx: 720, stop: 718 } }; const heldQ = [650, 670, 685].map(m => A.quietSlot(s, m)).join();
       s.book = {}; s.trades = []; s.wokeM = 640; const woke = [A.quietSlot(s, 650), A.quietSlot(s, 665), A.quietSlot(s, 670), A.quietSlot(s, 680)].join(); s.wokeM = 0;
       const dr0 = A.CFG.DAY_READ; A.CFG.DAY_READ = true; const reads = [A.quietSlot(s, 605), A.quietSlot(s, 635), A.quietSlot(s, 665), A.quietSlot(s, 610)].join(); A.CFG.DAY_READ = false;

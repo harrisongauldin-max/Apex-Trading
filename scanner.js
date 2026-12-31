@@ -573,7 +573,10 @@ async function runScan() {
     marketContext.breadth        = breadth;
 
     if (!state._breadthHistory) state._breadthHistory = [];
-    const bPct = parseFloat((marketContext.breadth.breadthPct || 50).toString());
+    // 12/31: `|| 50` turned a real 0% (no fund up) into 50%. On 12/30 and 12/31 the agent sleeve and the fade score were shown "breadth 50%"
+    // through hours when nothing was up. 50 is now used only when there is no figure.
+    const _bRaw = marketContext.breadth.breadthPct;
+    const bPct = parseFloat((_bRaw != null && _bRaw !== "" && isFinite(+_bRaw) ? +_bRaw : 50).toString());
     state._lastBreadthPct = bPct;
     state._breadth        = bPct;   // BUGFIX: was never assigned → scorer read a phantom 50
     markFresh('_breadth');           // 7/31: scoring input, number — freshness tracked alongside

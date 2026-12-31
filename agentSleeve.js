@@ -3207,7 +3207,7 @@ function quietSlot(s, m) {
   if (!(CFG.QUIET_STEP > CFG.STEP) || !s || m % CFG.QUIET_STEP === 0 || m < CFG.FIRST + 30 || m >= CFG.LAST - 15) return false;
   if (CFG.DAY_READ && CFG.READ_TIMES.includes(m)) return false;       // the day-type readings are filed at these decisions: they keep their minute
   if (held(s).length || obookOf(s).some(x => !x.gaveUp)) return false;
-  const last = Math.max(0, ...(s.trades || []).map(t => t.exitM || 0), ...(s.otrades || []).map(t => t.exitM || t.m || 0), s.wokeM || 0);
+  const last = Math.max(0, ...(s.trades || []).map(t => t.exitM || 0), ...(s.optTrades || []).map(t => t.exitM || t.m || 0), s.wokeM || 0);   // 12/31: closed option trades are in s.optTrades (s.otrades was a name that exists nowhere: an option close did not restart the clock)
   return m - last >= CFG.QUIET_AFTER_MIN;
 }
 

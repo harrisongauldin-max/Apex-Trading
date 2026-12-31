@@ -1039,7 +1039,8 @@ async function getSentimentSignal() {
       : 0;
 
     // Breadth context
-    const breadth = marketContext?.breadth?.breadthPct || 50;
+    const _bpRaw = marketContext?.breadth?.breadthPct;                 // 12/31: a real 0 is 0, not 50 (see scanner.js)
+    const breadth = _bpRaw != null && _bpRaw !== "" && isFinite(+_bpRaw) ? +_bpRaw : 50;
 
     // Classify sentiment
     // extreme_bearish: VIX spiking hard AND big drawdown AND breadth collapsed
