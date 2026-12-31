@@ -344,7 +344,21 @@ const CFG = {
   //    (alarms, triggers, headlines and new names still wake it);
   //  - two desk tests for the trend day (D13, D14), held to the close. The tester has bars only: it cannot test the gamma
   //    flip or breadth, so those two conditions stay untested.
-  RULES_LAPSE_BY: "2026-12-30", TREND_DAY: C.AGENT_SLEEVE_TREND_DAY !== false, STOCK_NOTES_MAX: 900, IF_TREND_MAX: 300,
+  // 12/31 after the close (L83):
+  //  - OPT_LADDER. Harrison, with a SPY put spread up $50 and nothing in code to keep it: "does it have a profit lock?" ... "yes, I
+  //    want it to be the same as what the code has". So an option position gets the option book's own trail floor (exitEngine,
+  //    Schedule A), of what was paid for it: confirmed best +5% -> the floor is breakeven; +10% -> +5%; from +12.5% the floor is the
+  //    best rounded down to the 2.5-point grid, less 2.5 points. A best point is confirmed when a second look a minute later still has
+  //    it (within 2% in price); on a position whose bid and ask are 15% or more apart, or whose sale price is 2.5 points or more of
+  //    what was paid under its mid (most two-leg spreads), the best is taken from what it could be sold for (optLadderStep says why).
+  //    The floor is enforced against what it could be sold for (long legs at the bid, short legs at the ask). For a position opened for
+  //    a credit the base is its maximum loss. The option book's 25-minute no-arm cut is not taken over, as with the share ladder.
+  //  - RULES_LAPSE_BY moves to 12/31 and now takes every RULE line in the notebook at the next day's start, whatever its wording: on
+  //    12/31 rule 1 outlived the first lapse because the review of 12/30, run before that code was live, had rewritten it.
+  //  - a reworded rule is matched to the line it came from on its content words (RULE_STOP left out), by the share of the shorter line.
+  OPT_LADDER: C.AGENT_SLEEVE_OPT_LADDER !== false,
+  RULE_STOP: ["no", "not", "never", "only", "a", "an", "the", "at", "or", "of", "to", "and", "in", "on", "is", "be", "by", "for", "with", "after", "before", "any", "all", "new"],
+  RULES_LAPSE_BY: "2026-12-31", TREND_DAY: C.AGENT_SLEEVE_TREND_DAY !== false, STOCK_NOTES_MAX: 900, IF_TREND_MAX: 300,
   QUIET_STEP: C.AGENT_SLEEVE_QUIET_STEP != null ? C.AGENT_SLEEVE_QUIET_STEP : 15, QUIET_AFTER_MIN: 30,
   // 12/30 (the desk, phase 4: more ways to express a view).
   //  - PAIRS: two share orders in one decision, one long and one short, with the same `setup` name beginning "pair_", are one
@@ -820,6 +834,7 @@ function optionsView(s, m) {
   return (s.obook || []).filter(p => !p.test).map(p => ({ id: p.id, structure: p.kind, underlying: p.und, expiry: p.exp, legs: legsText(p.legs), opened: p.m != null ? hhmm(p.m) : null, minutes_held: p.m != null ? Math.round(m - p.m) : null,
     paid_usd: p.entryValue != null && p.entryValue >= 0 ? r2(p.entryValue * 100) : null, received_usd: p.entryValue != null && p.entryValue < 0 ? r2(-p.entryValue * 100) : null,
     value_now_usd: p.value != null ? r2(p.value * 100) : null, open_result_usd: p.value != null && p.entryValue != null ? r2((p.value - p.entryValue) * 100) : null, max_loss_usd: r2(p.maxLoss),
+    floor_set_by_code: CFG.OPT_LADDER && p.fl != null ? `${flWord(p.fl)} of what was paid (best confirmed +${+((p.cg || 0) * 100).toFixed(1)}%)` : undefined,
     attached_exits: p.xa || p.xb || p.until != null ? { close_if_underlying_at_or_above: p.xa || undefined, close_if_underlying_at_or_below: p.xb || undefined, minutes_left: p.until != null ? Math.max(0, Math.round(p.until - m)) : undefined } : "none",
     best_result_usd: p.bestUsd != null ? p.bestUsd : undefined, worst_result_usd: p.worstUsd != null ? p.worstUsd : undefined,
     setup: p.setup || undefined, acts_like_shares: p.gk && p.gk.d != null ? Math.round(p.gk.d * 100) : undefined, time_decay_usd_per_day: p.gk && p.gk.th != null ? r2(p.gk.th * 100) : undefined, per_vol_point_usd: p.gk && p.gk.v != null ? r2(p.gk.v * 100) : undefined,
@@ -1197,7 +1212,8 @@ function liveNotebook(mem, day) {
     seen.add(k);
     if (!led[k]) {                                                    // a rule reworded in a rewrite keeps the age of the line it came from
       const w = new Set(k.split(" ")); let best = null, bs = 0;
-      for (const j of Object.keys(led)) { const v = j.split(" "), hit = v.filter(x => w.has(x)).length, sc = hit / (w.size + v.length - hit); if (sc > bs) { bs = sc; best = j; } }
+      const content = (a) => a.filter(x => !CFG.RULE_STOP.includes(x)), wc = new Set(content([...w]));
+      for (const j of Object.keys(led)) { const v = content(j.split(" ")), hit = v.filter(x => wc.has(x)).length, sc = Math.min(wc.size, v.length) >= 2 ? hit / Math.min(wc.size, v.length) : 0; if (sc > bs) { bs = sc; best = j; } }
       led[k] = { first: best && bs >= CFG.RULE_SAME && led[best].first < day ? led[best].first : day };
     }
     if (led[k].first > day) led[k].first = day;
@@ -2092,6 +2108,7 @@ const OPTION_HELP = [
   "`max_loss_usd`. Every option you sell is covered by one you buy. Two positions cannot use the same contract: a structure that would is not",
   "opened, and the decision line says why. `options_close` lists the ids to close. Every leg costs its bid-ask spread on the way in and on the",
   "way out, so a four-leg condor is the dearest to trade. The system closes every option position at 15:45.",
+  ...(CFG.OPT_LADDER ? ["THE OPTION LADDER. Code protects an open gain on an option position the way the option book does, measured on what you paid (on a position opened for a credit, on its maximum loss): once its best is +5% the floor is breakeven; at +10% the floor is +5%; from +12.5% the floor follows 2.5 points behind the best, in 2.5-point steps. A best counts when it is still there a minute later. The floor only rises, is checked every minute against what the position could be SOLD for, and closes it there (`floor_set_by_code` on the position). It is tight on purpose: a winner is banked early and you may open again if the thesis still stands. Your own levels on the underlying still act."] : []),
   "EXITS ON AN OPTION POSITION. `close_above` and `close_below` are prices of the UNDERLYING and `time_stop_min` is a clock. Give them when",
   "you open a position, or later in `option_exits` by id. Code checks them every 15 seconds and closes the position when one is reached;",
   "they stay with it until it closes and you do not resend them. Which level is your stop depends on the structure: for a bear put spread",
@@ -3125,6 +3142,61 @@ async function lossCheck(s, px, m, log) {
   note(s, Object.assign({ m: +(+m).toFixed(2), who: "loss limit", model: null, px, act: "no new positions today", why: `today's result ${money(res)} reached the limit of -$${lim} (${CFG.DAY_LOSS_R} risk units)` }, snapBefore(s, px)));
   log("warn", `[AGENT-SLEEVE] ${line}`);
   return true;
+}
+
+// ---------- the option ladder (12/31, L83; CFG.OPT_LADDER has the account) ----------
+// Schedule A, as exitEngine.js has it: the floor, as a share of what was paid, for a confirmed best gain
+const schedA = (g) => (g >= 0.125 ? +(Math.floor(g / 0.025 + 1e-9) * 0.025 - 0.025).toFixed(4) : g >= 0.10 ? 0.05 : g >= 0.05 ? 0 : null);
+// One look at one position's quotes. sn: { contract: { mid, bid, ask } }. Moves o.cg (confirmed best gain), o.sg (a best seen once),
+// o.fl (the floor). -> { gain, sell, floor, raised, exit, wide } | null when a leg has no quote. Does not trade.
+function optLadderStep(o, sn) {
+  const q = o.legs.map(l => sn && sn[l.sym]);
+  if (!q.every(x => x && x.mid > 0) || o.entryValue == null) return null;
+  const base = o.entryValue > 0 ? o.entryValue : o.maxLoss / 100; if (!(base > 0)) return null;
+  // closing sells the long legs at their bid and buys the short legs back at their ask: those are the quotes that must be there
+  // (a short leg that has gone to a zero bid still has an ask)
+  const mid = o.legs.reduce((a, l, i) => a + l.side * q[i].mid, 0), ba = q.every((x, i) => (o.legs[i].side > 0 ? x.bid : x.ask) > 0);
+  const sellV = ba ? o.legs.reduce((a, l, i) => a + l.side * (l.side > 0 ? q[i].bid : q[i].ask), 0) : mid;     // what closing it would bring
+  const buyV = ba ? mid + (mid - sellV) : mid;                         // the other side, taken as far above the mid as the sale price is under it
+  // The option book takes the best from the bid when the bid and ask are 15% of the price apart. A spread's value is the difference
+  // of two legs, so both legs' quotes widen it: here the best is also taken from what it could be sold for whenever that is one grid
+  // step (2.5 points of what was paid) or more under the mid. Otherwise a floor set from the mid would sit above the sale price the
+  // moment it armed, and the position would be closed at once (seen in the first test of this: +157.7% mid, floor +155%, sale +151.4%).
+  const g = (v) => (v - o.entryValue) / base, wide = ba && Math.abs(mid) > 0 && ((buyV - sellV) / Math.abs(mid) >= (C.LIVE_WIDE_SPREAD_PCT || 0.15) || (mid - sellV) / base >= 0.025);
+  const pk = g(wide ? sellV : mid);
+  if (o.cg == null) o.cg = 0;
+  if (pk > o.cg) { if (o.sg != null && 1 + pk >= 0.98 * (1 + o.sg)) { o.cg = +Math.max(o.sg, pk).toFixed(4); o.sg = null; } else o.sg = +pk.toFixed(4); }
+  else o.sg = null;
+  const f = schedA(o.cg); let raised = false;
+  if (f != null && (o.fl == null || f > o.fl)) { o.fl = f; raised = true; }
+  return { gain: +g(mid).toFixed(4), sell: +g(sellV).toFixed(4), floor: o.fl != null ? o.fl : null, raised, exit: o.fl != null && g(sellV) <= o.fl + 1e-9, wide, priced: ba ? "bid" : "mid" };
+}
+const flWord = (f) => (f === 0 ? "breakeven" : `+${+(f * 100).toFixed(1)}%`);
+// every minute while an option position is open: read its quotes, move its floor, close it at the floor
+async function optionLadder(s, p, log) {
+  const mm = Math.floor(p.min); if (s.oladM === mm) return; s.oladM = mm;
+  const book = obookOf(s).filter(o => !o.test && !o.gaveUp && o.entryValue != null);
+  if (!book.length) return;
+  let sn = null; try { sn = await optIO().snaps([...new Set(book.flatMap(o => o.legs.map(l => l.sym)))]); } catch (_) { return; }
+  const due = [];
+  for (const o of book) {
+    const st = optLadderStep(o, sn); if (!st) continue;
+    const label = `option #${o.id} (${o.und} ${o.kind.replace(/_/g, " ")})`;
+    if (st.raised) log("scan", `[AGENT-SLEEVE] ${hhmm(p.min)} ${label}: confirmed best +${+(o.cg * 100).toFixed(1)}% of what was paid — floor raised to ${flWord(o.fl)}`);
+    if (st.exit) due.push({ o, st, label });
+  }
+  if (!due.length || !(await syncOptions(s, mm, log))) return;        // never act on a book that cannot be checked
+  for (const d of due) {
+    const o = d.o; if (!obookOf(s).includes(o)) continue;
+    const px = s.lastPx || {}, whyTxt = `${d.label} could be sold for ${d.st.sell >= 0 ? "+" : ""}${+(d.st.sell * 100).toFixed(1)}% (${d.st.priced}), at or under its floor ${flWord(o.fl)} (best +${+(o.cg * 100).toFixed(1)}%)`;
+    const before = snapBefore(s, px), ok = await closeOptionPos(s, o, mm, px, "trail floor", log, "xl");
+    if (ok) s.exitsFired = (s.exitsFired || 0) + 1;
+    const act = ok ? `option #${o.id} closed` : `option #${o.id} (close not confirmed)`;
+    note(s, Object.assign({ m: +(+p.min).toFixed(2), who: "trail floor", model: null, px, act, why: whyTxt }, before));
+    const line = `${hhmm(p.min)} trail floor: ${whyTxt} → ${act}`;
+    s.log.push(clip(line, 220)); if (s.log.length > 220) s.log.shift();
+    log("scan", `[AGENT-SLEEVE] ${line}`);
+  }
 }
 
 // ---------- the quiet cadence (12/30, L81) ----------
@@ -5433,7 +5505,9 @@ async function tick(deps) {
       if (oldOpts.length) { s.obook = oldOpts.map(x => Object.assign({}, x, { stale: true, tries: 0, gaveUp: false })); s.oseq = Math.max(...oldOpts.map(x => x.id || 0)); }   // option positions that were not closed yesterday: still this sleeve's, closed at the open
       const mem = memOf(state), ym = p.day.slice(0, 7);
       if (CFG.RULES_LAPSE_BY && mem.rulesLapsedBy !== CFG.RULES_LAPSE_BY && p.day > CFG.RULES_LAPSE_BY) {   // once: the rules written up to that date lapse now
-        let n = 0; for (const k of Object.keys(mem.rules || {})) if (mem.rules[k] && mem.rules[k].first <= CFG.RULES_LAPSE_BY && mem.rules[k].first > "2026-12-01") { mem.rules[k].first = "2026-12-01"; n++; }
+        let n = 0; if (!mem.rules || typeof mem.rules !== "object") mem.rules = {};
+        for (const k of Object.keys(mem.rules)) if (mem.rules[k] && mem.rules[k].first <= CFG.RULES_LAPSE_BY && mem.rules[k].first > "2026-12-01") { mem.rules[k].first = "2026-12-01"; n++; }
+        for (const l of ruleLines(mem.notebook || "")) { const k = ruleKey(l); if (k && !mem.rules[k]) { mem.rules[k] = { first: "2026-12-01" }; n++; } }   // 12/31: and any line not in the ledger yet (a rewrite of the evening before)
         mem.rulesLapsedBy = CFG.RULES_LAPSE_BY;
         if (n) log("scan", `[AGENT-SLEEVE] ${p.day}: ${n} notebook rule(s) first written by ${CFG.RULES_LAPSE_BY} lapse today (Harrison 12/30). One is shown at decisions again only if it is rewritten with a test that stands`);
       }
@@ -5486,6 +5560,7 @@ async function tick(deps) {
       }
     }
     setPlay(s);
+    if (CFG.OPT_LADDER && CFG.OPT_ENABLED && p.min >= 570 && p.min < CFG.OPT_FLAT_MIN && (s.obook || []).some(o => !o.test && !o.gaveUp)) { try { await optionLadder(s, p, log); markDirty(); } catch (e) { log("warn", `[AGENT-SLEEVE] option ladder: ${clip(e && e.message, 80)}`); } }
     researchKick(s, p, now, deps.now || Date.now, log, markDirty);    // 12/30: the research files, read in the background (never awaited here)
     // 12/29: the wide screen's new names (see CFG.WIDE_ENABLED). Offered once the day's own decisions have begun and while entries are open.
     if (CFG.WIDE_ENABLED && !s.final && !s.halt && p.min >= CFG.FIRST && p.min < CFG.NO_ENTRY_FROM) {
@@ -5617,7 +5692,7 @@ function dashboard(state, now = Date.now()) {
                openBp: last > 0 && ref > 0 ? r2(p.dir * (last / ref - 1) * 1e4) : null, openUsd: last > 0 && p.entryPx > 0 ? r2(p.dir * (last - p.entryPx) * p.qty) : null,
                setup: p.setup || null, thesis: p.th || null, wrongIf: p.wi || null, bestBp: p.best != null ? r2(p.best) : null, worstBp: p.worst != null ? r2(p.worst) : null, adds: p.adds || 0, riskUsd: p.risk != null ? p.risk : null }; });
     let risk = null; try { const rk = riskView(s, s.lastPx || {}); risk = rk ? { spy1pctUsd: rk.if_spy_moves_1pct_usd, spyEquivalentUsd: rk.net_spy_equivalent_usd, grossSharesUsd: rk.gross_shares_usd, optionsLikeShares: rk.options && rk.options.act_like_shares != null ? rk.options.act_like_shares : null, decayUsdPerDay: rk.options && rk.options.time_decay_usd_per_day != null ? rk.options.time_decay_usd_per_day : null } : null; } catch (_) { risk = null; }
-    day = { day: s.day, isToday: s.day === today, mode: s.mode, skip: s.skip || null, halt: s.halt || null, thrift: !!s.thrift, fallback: !!s.decideAlt, planFromFallback: !!s.planAlt, closed: !!s.closed, final: !!s.final,
+    day = { day: s.day, isToday: s.day === today, mode: s.mode, skip: s.skip || null, halt: s.halt || null, thrift: !!s.thrift, fallback: !!s.decideAlt, planNotes: s.planNotes || null, planFromFallback: !!s.planAlt, closed: !!s.closed, final: !!s.final,
       positions, position: positions[0] || null, budgetUsedPct: eq ? Math.min(100, Math.round(Object.values(peekBook(s)).reduce((a, p) => a + p.qty * p.entryPx, 0) / (CFG.NOTIONAL_PCT * eq) * 100)) : null,
       triggers: (s.trig || []).map(t => ({ resting: t.oid ? t.okind : null, shares: t.oid ? t.qty : null, watch: t.watch, when: t.when, price: t.price, action: t.action, trade: t.trade, pct: t.action === "flat" ? null : t.pct, watchLast: s.lastPx && s.lastPx[t.watch] > 0 ? r2(s.lastPx[t.watch]) : null, setAt: t.setM != null ? hhmm(t.setM) : null,
         holdsUntil: CFG.REST_HOLD_MIN > 0 && t.oid ? hhmm(restSince(t) + CFG.REST_HOLD_MIN) : null, freed: CFG.REST_HOLD_MIN > 0 && t.freed && !t.oid ? hhmm(restSince(t)) : null })), triggersFired: s.trigFired || 0, exitsFired: s.exitsFired || 0,
@@ -5840,6 +5915,6 @@ function eodSection(s, mem) {
   return h;
 }
 
-module.exports = { quietSlot, resLatest, DESK_TESTS_TREND, reportNote, openOption, tagPairs, pairsOpen, pairTable, convictionTable, optOn, optOk, optSeen, holdingTable, reportBlock, ovLimits, researchHealth, researchFixed, researchLook, resWanted, _researchWait: () => _resP || Promise.resolve(), eodResearchCSV, liveNotebook, ruleLines, ruleKey, ruleTested, needThesis, _label, _setup, deskUniverse, pickView, firstNamings, PICK_COLS, DESK_TESTS, deskCards, deskView, DESK_COLS, backfillE30, CARD_EVAL_VER, wideOffer, wideView, WIDE_COLS, setPlay, setWideMv, cardUniverse, cardTables, cardsEvaluate, cardsKick, reqRow, reqRows, eodRequestsCSV, REQ_COLS, vsSector, PEER_COL, earningsFromCalendar, tapeOf, runCols, runAtTape, RUN_COLS, MOVE_COL, knowView, backfillMkt, kindOfSym, cleanTradeQ, storiesFor, fetchBarsMulti, barsCutNotes, BARS_MAX_PAGES, intraTables, chaseBaseOf, chaseBase, chasePrep, usualAt, moveX, chaseBlock, chaseRecord, noChaseView, _setRunBase: (b) => { _runBase = b || { day: "", tab: {}, n: 0 }; }, _runBase: () => _runBase, entryRecord, backfillRuns, chaseLoad, chaseView, _setChase: (t) => { _chase = { at: Date.now(), tab: t || null }; }, positionsView, sendExt, overnightCheck, carryOver, EXPIRIES, quotesNow, quoteBlock, quotesView, assetsNow, assetBlock, eventsOn, eventClock, earningsFrom, earningsNow, readEarnings, preOf, PRE_OPEN, watchFrom, cleanIntra, intraTable, intraAnswer, intraLabel, INTRA_WHEN, INTRA_THEN, unknownSyms, playList, playView, chartOf, cleanLook, callDecide, sizeFromStop, riskUnit, dayLossLimit, optMaxLoss, dayResultUsd, lossCheck, riskTable, restKind, placeRest, dropRests, restCheck, restOf, isRestOrder, cleanAlarms, alarmsOf, setAlarms, NAMES, replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
+module.exports = { optLadderStep, schedA, optionLadder, quietSlot, resLatest, DESK_TESTS_TREND, reportNote, openOption, tagPairs, pairsOpen, pairTable, convictionTable, optOn, optOk, optSeen, holdingTable, reportBlock, ovLimits, researchHealth, researchFixed, researchLook, resWanted, _researchWait: () => _resP || Promise.resolve(), eodResearchCSV, liveNotebook, ruleLines, ruleKey, ruleTested, needThesis, _label, _setup, deskUniverse, pickView, firstNamings, PICK_COLS, DESK_TESTS, deskCards, deskView, DESK_COLS, backfillE30, CARD_EVAL_VER, wideOffer, wideView, WIDE_COLS, setPlay, setWideMv, cardUniverse, cardTables, cardsEvaluate, cardsKick, reqRow, reqRows, eodRequestsCSV, REQ_COLS, vsSector, PEER_COL, earningsFromCalendar, tapeOf, runCols, runAtTape, RUN_COLS, MOVE_COL, knowView, backfillMkt, kindOfSym, cleanTradeQ, storiesFor, fetchBarsMulti, barsCutNotes, BARS_MAX_PAGES, intraTables, chaseBaseOf, chaseBase, chasePrep, usualAt, moveX, chaseBlock, chaseRecord, noChaseView, _setRunBase: (b) => { _runBase = b || { day: "", tab: {}, n: 0 }; }, _runBase: () => _runBase, entryRecord, backfillRuns, chaseLoad, chaseView, _setChase: (t) => { _chase = { at: Date.now(), tab: t || null }; }, positionsView, sendExt, overnightCheck, carryOver, EXPIRIES, quotesNow, quoteBlock, quotesView, assetsNow, assetBlock, eventsOn, eventClock, earningsFrom, earningsNow, readEarnings, preOf, PRE_OPEN, watchFrom, cleanIntra, intraTable, intraAnswer, intraLabel, INTRA_WHEN, INTRA_THEN, unknownSyms, playList, playView, chartOf, cleanLook, callDecide, sizeFromStop, riskUnit, dayLossLimit, optMaxLoss, dayResultUsd, lossCheck, riskTable, restKind, placeRest, dropRests, restCheck, restOf, isRestOrder, cleanAlarms, alarmsOf, setAlarms, NAMES, replayExits, exitRecord, exitReplay, backfillExitFields, setOptExits, CFG, CHECKS, SYSTEM, TOOL, TOOLS, OPT_KINDS, buildStructure, optOrderBody, fillValue, ownsOption, dashboard, breakdown, correlations, fundStats, calendarView, portfolioView, parseAct, buildFastPacket, bookOf, usedPct, parsePlan, parseReview, accountError, recordOption, optHeld, pricesAt, sessionsLeft, dayAllowance, tick, flattenAll, cashAdjustment, dayPnL, isAgentOrder, eodCSV, eodOptionsCSV, eodDecisionsCSV, eodDay, eodFiles, fillCost, note, snapBefore, clipNote, posTrades, trackBook, applyEntry, applyAdd, applyExit, cleanOrders, cleanPassed, addFeedback, exitFeedback, passedStats, setupTable, exitLine, isWeekEnd, stopsOf, eodPassedCSV, allPassed, applyOrders, betaTo, riskView, markOptions, volProfile, relVol, watchView, DATASYMS, ALLSYMS, usageCost, premarketView, pricingOf, PRICING_COLS, optionPricing, cleanOptTriggers, confTable, cleanExits, setExits, namedNotTaken, exitKind, splitPacket, fixedSplit, shownLine, runOptTest, fillShape, historyAnswer, cleanHistory, historyBars, HIST_WHEN, HIST_THEN, stockBlocks, stocksView, TRADABLE, newsNow, newsView, logNews, aboutStock, lastCloseMs, eodHeadlinesCSV, eodSection, scorecard, twinShare,
   buildDay, barAt, buildPacket, modelRequest, parseDecision, hardError, plan, etParts, freshDay, memOf, summarize, markedLines, freeRests, restStale, dayWas, readNow, captureReads, scoreReads, readRecord, readView, READ_SEED, ladFloor, ladNext, ladderMove, ladderView, backfillLadder, ladderPrep, recOf, pricingHeld, opxText, closeRefs, handCloses, REPLAY_KEYS, dayTestsLoad, sizeBase, sizePrep, sizeNow, captureSize, sizeView, kindView, sizeThen, sizeDay, _setDayTests: (k, z) => { _dayTests = { at: Date.now(), kind: k || null, size: z || null }; }, _setSizeBase: (b) => { _sizeBase = b || { day: "", med: null, n: 0 }; },
   _setIO: (x) => { _io = x; }, _setBlocks: (x) => { _blk = x || {}; }, _setOptIO: (x) => { _optIO = x; }, _strict: () => Object.assign({}, _strictLvl), _toolsKey, _reset: () => { _bgGen++; _resBusy = false; _resP = null; _resNews = { day: "", by: {} }; _e30Busy = false; _cardsBusy = false; _reqLog = { day: null, rows: [] }; _strictLvl = {}; _strictInit = false; _busy = false; _blk = {}; _play = []; _swept = false; _qt = {}; _intra = { day: "", tab: {} }; _chase = { at: 0, tab: null }; _runBase = { day: "", tab: {}, n: 0 }; _runBaseP = null; _barsCut = []; _dayTests = { at: 0, kind: null, size: null }; _sizeBase = { day: "", med: null, n: 0 }; _news = { day: "", at: 0, seeded: false, map: new Map() }; _vol = { day: "", at: 0, prof: null }; _cacheOff = false; _cacheTried = false; _oview = {}; _hist = { day: "", bars: {} }; _lastPoll = 0; _posCache = { list: null }; _rowsCache = { key: "", rows: null }; _dashSc = { key: "", sc: null }; _days5 = null; } };

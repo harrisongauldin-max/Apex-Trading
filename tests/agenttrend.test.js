@@ -29,6 +29,7 @@ const times = (w) => w.modelCalls.filter(c => c.packet && c.packet.time_et && c.
 
     // ── the rules written by 12/30 lapse at the next day's start; one written after does not ──
     A._reset();
+    A.CFG.RULES_LAPSE_BY = "2026-12-30";                               // as first built (L81); L83 moved the date on, and tests/agentoptladder.test.js has that day
     let w = world({ script: () => D({}) });
     { const mem = A.memOf(w.state), r1 = "1. RULE (58 trades): nothing new before 10:30.", r2 = "2. RULE: one stock a day at most.", r3 = "3. RULE: on a trend day price the put before standing aside.";
       mem.notebook = ["LESSONS", r1, r2, r3, "5. Risk: stops go beyond the level."].join("\n");
@@ -36,11 +37,12 @@ const times = (w) => w.modelCalls.filter(c => c.packet && c.packet.time_et && c.
       w.planScript = () => ({ day_type: "unclear", playbook: "p", notebook: "", stock_notes: "AAPL: nothing new. NVDA: two analysts raised numbers after the order news.", if_trend_day: "Down: a SPY put once it is under the flip with breadth under 25%.", premarket_orders: [], opening_orders: [] });
       await w.run(540, 581);
       const pk = w.planCalls[0].packet, dk = w.modelCalls.filter(c => c.packet && c.packet.time_et === "9:35")[0], fx = dk.body.messages[0].content[0].text;
-      H.ok(mem.rulesLapsedBy === "2026-12-30" && mem.rules[A.ruleKey(r1)].first === "2026-12-01" && mem.rules[A.ruleKey(r2)].first === "2026-12-01" && mem.rules[A.ruleKey(r3)].first === DAY && pk.rules_lapsed && pk.rules_lapsed.length === 2 &&
-           !/nothing new before 10:30/.test(pk.notebook) && /price the put before standing aside/.test(pk.notebook) && /5\. Risk/.test(pk.notebook) && !/one stock a day at most/.test(fx) && /price the put before standing aside/.test(fx) && w.logs.some(l => /2 notebook rule\(s\) first written by 2026-12-30 lapse today/.test(l)),
-           "the next morning the rules written by 12/30 are gone from what it is shown (the plan is told which); a rule written after, and a line that is not a rule, stay", JSON.stringify(pk.rules_lapsed));
+      H.ok(mem.rulesLapsedBy === "2026-12-30" && mem.rules[A.ruleKey(r1)].first === "2026-12-01" && mem.rules[A.ruleKey(r2)].first === "2026-12-01" && mem.rules[A.ruleKey(r3)].first === "2026-12-01" && pk.rules_lapsed && pk.rules_lapsed.length === 3 &&
+           !/nothing new before 10:30/.test(pk.notebook) && !/price the put before standing aside/.test(pk.notebook) && /5\. Risk/.test(pk.notebook) && !/one stock a day at most/.test(fx) && /5\. Risk/.test(fx) && w.logs.some(l => /3 notebook rule\(s\) first written by 2026-12-30 lapse today/.test(l)),
+           "the next morning every line marked RULE that was in the notebook is gone from what it is shown, in the ledger or not (12/31: a rewrite of the evening before outlived the first version of this); the plan is told which; a line that is not a rule stays", JSON.stringify(pk.rules_lapsed));
       H.ok(S(w).planNotes && /NVDA: two analysts/.test(S(w).planNotes.your_stock_notes_this_morning) && /a SPY put/.test(S(w).planNotes.if_the_day_trends_you_said) && /"plan_notes":\{"your_stock_notes_this_morning":"AAPL: nothing new/.test(fx) && !/plan_notes/.test(dk.body.messages[0].content[1].text),
            "the plan's line a stock and its answer for a trend day are kept and shown all day in the cached part");
+      A.CFG.RULES_LAPSE_BY = "2026-12-31";
       await w.run(581.5, 700);
       H.ok(times(w).filter(t => /^(10|11):/.test(t)).length >= 20 && Object.values(S(w).done).every(v => v !== "quiet"), "with the quiet cadence off (every other test's world) it decides every 5 minutes as before", times(w).slice(0, 12).join()); }
 

@@ -2881,7 +2881,7 @@ initState().then(async () => {
     const AGS = require('./agentSleeve');
     if (AGS.CFG.ENABLED) {
       setInterval(() => { if (isShuttingDown || HANDOFF.isHeld()) return; AGS.tick({ state, logEvent, markDirty, saveNow: saveStateNow, closePosition }).catch(e => logEvent("error", `[AGENT-SLEEVE] ${e.message}`)); }, 5000);
-      logEvent("scan", `[AGENT-SLEEVE] ON — mode ${AGS.CFG.MODE.toUpperCase()}, shares in ${AGS.CFG.UNIVERSE.join("/")}${AGS.CFG.STOCKS_ENABLED ? " and " + AGS.CFG.STOCKS.length + " stocks" : ""}${AGS.CFG.OPT_ENABLED ? ", up to " + AGS.CFG.OPT_MAX_POS + " option positions on " + AGS.CFG.OPT_ON.join("/") : ""}, a shared budget of ${Math.round(AGS.CFG.NOTIONAL_PCT * 100)}% of equity, decisions ${AGS.CFG.MODEL} (${AGS.CFG.EFFORT}), plan and review ${AGS.CFG.PLAN_MODEL}`);
+      logEvent("scan", `[AGENT-SLEEVE] ON — mode ${AGS.CFG.MODE.toUpperCase()}, shares in ${AGS.CFG.UNIVERSE.join("/")}${AGS.CFG.STOCKS_ENABLED ? " and " + AGS.CFG.STOCKS.length + " stocks" : ""}${AGS.CFG.OPT_ENABLED ? ", up to " + AGS.CFG.OPT_MAX_POS + " option positions on " + AGS.CFG.OPT_ON.join("/") + (typeof AGS.optOn === "function" && AGS.optOn().length > AGS.CFG.OPT_ON.length ? " and " + (AGS.optOn().length - AGS.CFG.OPT_ON.length) + " stocks" : "") : ""}, a shared budget of ${Math.round(AGS.CFG.NOTIONAL_PCT * 100)}% of equity, decisions ${AGS.CFG.MODEL} (${AGS.CFG.EFFORT}), plan and review ${AGS.CFG.PLAN_MODEL}`);
     }
   } catch (e) { logEvent("error", `[AGENT-SLEEVE] could not start: ${e.message}`); }
 
