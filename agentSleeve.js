@@ -477,7 +477,9 @@ const CFG = {
   REV: 8,                                            // build revision; a day halted by a request error under an older one is retried
   COST_BP: 1,                                        // per side, for the net figure at decision prices
   REVIEW_TRADES: 200, TWINS: 1000, PASS_PCTL: 0.95,  // the line above
-  NOTEBOOK_MAX: 3000, PLAYBOOK_MAX: 1200, LESSON_MAX: 400, HEADLINES: 6, HEADLINE_LEN: 140,
+  // 12/31: 3,000 -> 4,000 and 1,200 -> 1,800. On 12/30 the evening notebook lost its rules after rule 1 at the 3,000 cut and the
+  // playbook ended mid-sentence at 1,200. The playbook is now cut at a line or sentence end, as the notebook is.
+  NOTEBOOK_MAX: 4000, PLAYBOOK_MAX: 1800, LESSON_MAX: 400, HEADLINES: 6, HEADLINE_LEN: 140,
   // 12/12 (Harrison: "Can we include headlines logic"): headlines for the twelve stocks as well as the index.
   //  - one request for all of them, read again at most once a minute (NEWS_EVERY_S);
   //  - an article tagged with more than NEWS_ROUNDUP_OVER tickers is a round-up ("10 tech stocks moving") and is shown under a
@@ -2046,7 +2048,7 @@ const SHARES_HELP = (CFG.RISK_SIZING ? [
 const RES_HELP = CFG.RESEARCH && C.FINNHUB_API_KEY ? [
   "COMPANY RESEARCH. `company_research` has one row for each of your twelve stocks, from a data provider, as of this morning: what the company",
   "is and its market value; where the price sits in its 52-week range (0 = the low, 1 = the high); its beta; when it reports next; how its",
-  "last reports came out against the estimate (EPS surprise in percent, newest first); and how many analysts say buy, hold or sell this month",
+  "last reported quarters came out against the estimate (EPS surprise in percent, newest first; the date shown is the quarter's end); and how many analysts say buy, hold or sell this month",
   "against the month before. A stock in play or from the wide screen has a short tag in that table's `companies` and, when there is one,",
   "has its newest headline in `latest_news_untrusted`: a name that was flagged is not passed over for having no thesis until you have looked",
   "closer at it once (a look is one call; a missed reason is the whole trade). A closer look",
@@ -2422,7 +2424,7 @@ const SYSTEM = {
     "`lesson`: the single most important thing from today, in one or two sentences.",
   ].join("\n"),
 };
-const NOTE_LIMIT = () => `At most ${CFG.NOTEBOOK_MAX.toLocaleString("en-US")} characters; anything past that is cut off.`;
+const NOTE_LIMIT = () => `At most ${CFG.NOTEBOOK_MAX.toLocaleString("en-US")} characters; anything past that is cut off from the END, so put what must survive (rules, cards, open questions) first and the day's story last.`;
 // Strict tool use: every call matches the schema (additionalProperties false; every field required, so there is no optional part).
 const _obj = (properties) => ({ type: "object", additionalProperties: false, properties, required: Object.keys(properties) });
 const _tool = (name, description, properties) => ({ name, description, strict: true, input_schema: _obj(properties) });
@@ -2781,7 +2783,7 @@ function parseAct(body) {
   if (!inp || !Array.isArray(inp.orders)) return null;
   return Object.assign({ orders: cleanOrders(inp.orders) }, _optFields(inp), { cancelTriggers: inp.cancel_triggers === true, reason: clip(inp.reason, 160) });
 }
-function parsePlan(body) { const inp = toolInput(body, "write_plan"); return inp && typeof inp.playbook === "string" && inp.playbook.trim() ? { stockNotes: typeof inp.stock_notes === "string" ? clip(inp.stock_notes.trim(), CFG.STOCK_NOTES_MAX) : "", ifTrend: typeof inp.if_trend_day === "string" ? clip(inp.if_trend_day.trim(), CFG.IF_TREND_MAX) : "", playbook: clip(inp.playbook, CFG.PLAYBOOK_MAX), notebook: _note(inp.notebook), dayType: ["trend_up", "trend_down", "range", "event_driven", "unclear"].includes(inp.day_type) ? inp.day_type : null,
+function parsePlan(body) { const inp = toolInput(body, "write_plan"); return inp && typeof inp.playbook === "string" && inp.playbook.trim() ? { stockNotes: typeof inp.stock_notes === "string" ? clip(inp.stock_notes.trim(), CFG.STOCK_NOTES_MAX) : "", ifTrend: typeof inp.if_trend_day === "string" ? clip(inp.if_trend_day.trim(), CFG.IF_TREND_MAX) : "", playbook: clipNote(inp.playbook, CFG.PLAYBOOK_MAX), notebook: _note(inp.notebook), dayType: ["trend_up", "trend_down", "range", "event_driven", "unclear"].includes(inp.day_type) ? inp.day_type : null,
   upLvl: CFG.DAY_READ && +inp.trend_up_above > 0 ? r2(+inp.trend_up_above) : null, dnLvl: CFG.DAY_READ && +inp.trend_down_below > 0 ? r2(+inp.trend_down_below) : null,
   opening: PRE_OPEN() ? cleanTriggers(inp.opening_orders) : [], pre: PRE_OPEN() && CFG.REACH_ENABLED ? cleanOrders(inp.premarket_orders).slice(0, CFG.PRE_ORDERS_MAX) : [] } : null; }
 function parseReview(body) {
@@ -5442,7 +5444,7 @@ async function tick(deps) {
       else if (!io().hasKey()) s.skip = "no Anthropic API key set";
       else if (mem.month.usd >= CFG.MONTH_USD_CAP) s.skip = `monthly budget reached ($${mem.month.usd.toFixed(2)} of $${CFG.MONTH_USD_CAP})`;
       if (carried) s.needSync = true;                                 // yesterday's book was not flat: the first decision adopts whatever the broker holds, and the model decides
-      log("scan", s.skip ? `[AGENT-SLEEVE] ${p.day}: ${s.skip}` : `[AGENT-SLEEVE] ${p.day}: shares in ${CFG.UNIVERSE.join(", ")}${STOCKS().length ? ` and ${STOCKS().length} stocks (${STOCKS().join(", ")})` : ""}${CFG.OPT_ENABLED ? "; options on " + CFG.OPT_ON.join(", ") : ""}; decisions ${CFG.MODEL} (${CFG.EFFORT}) every ${CFG.STEP} min${CFG.FAST_ENABLED ? ", " + CFG.FAST_MODEL + " every minute between" : ""}, plan and review ${CFG.PLAN_MODEL} (${CFG.PLAN_EFFORT}); today's share of the budget $${s.allow.toFixed(2)} ($${mem.month.usd.toFixed(2)} of $${CFG.MONTH_USD_CAP} used this month)`);
+      log("scan", s.skip ? `[AGENT-SLEEVE] ${p.day}: ${s.skip}` : `[AGENT-SLEEVE] ${p.day}: shares in ${CFG.UNIVERSE.join(", ")}${STOCKS().length ? ` and ${STOCKS().length} stocks (${STOCKS().join(", ")})` : ""}${CFG.OPT_ENABLED ? "; options on " + CFG.OPT_ON.join(", ") + (optOn().length > CFG.OPT_ON.length ? ` and ${optOn().length - CFG.OPT_ON.length} stocks (premium-paid structures)` : "") : ""}; decisions ${CFG.MODEL} (${CFG.EFFORT}) every ${CFG.STEP} min${CFG.FAST_ENABLED ? ", " + CFG.FAST_MODEL + " every minute between" : ""}, plan and review ${CFG.PLAN_MODEL} (${CFG.PLAN_EFFORT}); today's share of the budget $${s.allow.toFixed(2)} ($${mem.month.usd.toFixed(2)} of $${CFG.MONTH_USD_CAP} used this month)`);
       await save();
     }
     if (obookOf(s).some(x => x.stale && !x.gaveUp) && p.min >= 571 && p.min < 960 && TT.sessionMinutes(p.day) > 0) {   // even on a day it does not trade
@@ -5656,7 +5658,7 @@ function dashboard(state, now = Date.now()) {
   const open = unfiled;                                                                  // today is not in the day list until it is finalised
   return {
     enabled: CFG.ENABLED, mode: CFG.MODE, asOf: now, today,
-    trades: { funds: CFG.UNIVERSE, stocks: STOCKS(), stocksClosedToday: stockBlocks(state, today), fundNotes: CFG.FUND_NOTE, sharePct: CFG.NOTIONAL_PCT, optionsOn: CFG.OPT_ENABLED ? CFG.OPT_ON : [], optionPositions: CFG.OPT_MAX_POS, optionMaxLossUsd: s ? optMaxLoss(s) : CFG.OPT_MAX_LOSS_USD, riskPct: CFG.RISK_SIZING ? CFG.RISK_PCT : null, dayLossUnits: CFG.RISK_SIZING ? CFG.DAY_LOSS_R : null, positionMaxPct: CFG.RISK_SIZING ? CFG.POS_MAX_PCT : null, maxAlarms: CFG.MAX_ALARMS, looksPerDay: CFG.LOOK_ENABLED ? CFG.LOOK_MAX_PER_DAY : 0, playMax: CFG.PLAY_ENABLED ? CFG.PLAY_MAX : 0, ordersPerDay: CFG.MAX_CHANGES > 0 ? CFG.MAX_CHANGES : null, maxTriggers: CFG.MAX_TRIGGERS, optionEntriesPerDay: CFG.OPT_MAX_ENTRIES > 0 ? CFG.OPT_MAX_ENTRIES : null, wakesPerDay: CFG.MAX_WAKES },
+    trades: { funds: CFG.UNIVERSE, stocks: STOCKS(), stocksClosedToday: stockBlocks(state, today), fundNotes: CFG.FUND_NOTE, sharePct: CFG.NOTIONAL_PCT, optionStocks: CFG.OPT_ENABLED ? optOn().filter(k => !CFG.OPT_ON.includes(k)) : [], optionsOn: CFG.OPT_ENABLED ? CFG.OPT_ON : [], optionPositions: CFG.OPT_MAX_POS, optionMaxLossUsd: s ? optMaxLoss(s) : CFG.OPT_MAX_LOSS_USD, riskPct: CFG.RISK_SIZING ? CFG.RISK_PCT : null, dayLossUnits: CFG.RISK_SIZING ? CFG.DAY_LOSS_R : null, positionMaxPct: CFG.RISK_SIZING ? CFG.POS_MAX_PCT : null, maxAlarms: CFG.MAX_ALARMS, looksPerDay: CFG.LOOK_ENABLED ? CFG.LOOK_MAX_PER_DAY : 0, playMax: CFG.PLAY_ENABLED ? CFG.PLAY_MAX : 0, ordersPerDay: CFG.MAX_CHANGES > 0 ? CFG.MAX_CHANGES : null, maxTriggers: CFG.MAX_TRIGGERS, optionEntriesPerDay: CFG.OPT_MAX_ENTRIES > 0 ? CFG.OPT_MAX_ENTRIES : null, wakesPerDay: CFG.MAX_WAKES },
     models: { decide: CFG.MODEL, effort: CFG.EFFORT, plan: CFG.PLAN_MODEL, fallback: CFG.FALLBACK_MODEL, fast: CFG.FAST_ENABLED ? CFG.FAST_MODEL : null },
     day,
     record: { shareTrades: sc.n, judgedAt: CFG.REVIEW_TRADES, meanBp: r2(sc.meanBp), netMeanBp: r2(sc.netMeanBp), costBp: 2 * CFG.COST_BP, winRate: sc.win == null ? null : +(+sc.win).toFixed(3), twinPct: sc.n ? +(+sc.twinPct).toFixed(3) : null, passPct: CFG.PASS_PCTL, verdict: sc.verdict,
@@ -5739,7 +5741,7 @@ function eodDay(s, mem) {
     setup: { funds: CFG.UNIVERSE, stocks: STOCKS(), stocks_in_play_today: (s.play || []).map(x => ({ symbol: x.sym, opening_rel_volume: x.rvol, gap_pct: x.gap, can_be_shorted: !!x.etb })), wide_screen_today: (s.wide || []).map(x => ({ symbol: x.sym, sector: x.group, promoted_at: hhmm(x.at), rel_volume_then: x.rvol, vs_list_then: x.vl, move_x_then: x.mx, from_open_pct_then: x.fo })), wide_screen_wakes: s.wideWakes || 0, share_budget_pct_of_equity: CFG.NOTIONAL_PCT * 100, equity_used_for_sizing: s.eq || null,
              risk_per_share_trade_usd: riskUnit(s), day_loss_limit_usd: dayLossLimit(s) ? -dayLossLimit(s) : null, one_position_at_most_pct_of_budget: CFG.RISK_SIZING ? CFG.POS_MAX_PCT : null, alarms_at_once: CFG.MAX_ALARMS, exit_ladder: CFG.LADDER ? `on: with D the distance from entry to the stop it set, best point ${CFG.LAD_ARM} D puts the stop at the entry, ${CFG.LAD_MID} D locks ${CFG.LAD_MID_FLOOR} D, from ${CFG.LAD_TIGHT} D it follows ${CFG.LAD_STEP} D behind in steps of ${CFG.LAD_STEP} D; the stated target and time limit are replayed each night, not armed` : "off",
              entry_orders_rest_at_the_broker: !!(CFG.REST_ORDERS && CFG.RISK_SIZING), unfilled_entry_order_holds_budget_min: CFG.REST_ORDERS && CFG.RISK_SIZING && CFG.REST_HOLD_MIN > 0 ? CFG.REST_HOLD_MIN : undefined,
-             options_on: CFG.OPT_ENABLED ? CFG.OPT_ON : [], option_positions_at_once: CFG.OPT_MAX_POS, option_max_loss_usd: optMaxLoss(s),
+             options_on: CFG.OPT_ENABLED ? optOn() : [], option_positions_at_once: CFG.OPT_MAX_POS, option_max_loss_usd: optMaxLoss(s),
              decision_model: CFG.MODEL, decision_effort: CFG.EFFORT, fast_model: CFG.FAST_ENABLED ? CFG.FAST_MODEL : null, plan_and_review_model: CFG.PLAN_MODEL, trades_expected_a_day: CFG.TRADES_PER_DAY, month_usd_cap: CFG.MONTH_USD_CAP },
     plan: { day_type_called: s.dayType || null, trend_up_above: CFG.DAY_READ ? s.upLvl || null : undefined, trend_down_below: CFG.DAY_READ ? s.dnLvl || null : undefined, playbook: s.playbook || "", written: !!s.playbook },
     opening_read: CFG.DAY_READ ? { readings: Object.fromEntries(CFG.READ_TIMES.filter(T => s.reads && s.reads[T]).map(T => [hhmm(T), s.reads[T]])), day_was: dayWas(s.went && s.went[CFG.TICKER]), record: readRecord(mem) } : undefined,
@@ -5777,7 +5779,7 @@ function eodDay(s, mem) {
 function eodResearchCSV(s) {
   const fs = s && s.res && s.res.by ? Object.values(s.res.by) : [];
   if (!fs.length) return "";
-  const hd = ["symbol", "readAtET", "tries", "company", "industry", "capBn", "high52wk", "low52wk", "beta", "nextReport", "nextReportHour", "lastReport", "epsSurprisePct1", "epsSurprisePct2", "epsSurprisePct3", "epsSurprisePct4",
+  const hd = ["symbol", "readAtET", "tries", "company", "industry", "capBn", "high52wk", "low52wk", "beta", "nextReport", "nextReportHour", "lastReportedQuarterEnded", "epsSurprisePct1", "epsSurprisePct2", "epsSurprisePct3", "epsSurprisePct4",
               "analystsMonth", "buy", "hold", "sell", "buyBefore", "holdBefore", "sellBefore", "ratingChanges30d", "newsItems", "newestHeadline", "newestSource", "partsMissed", "partsNotOnPlan"];
   const off = Object.keys((s.res.off) || {}).join(" ");
   return csv(hd, fs.map(f => { const c = f.company || {}, m = f.metric || {}, e = f.earnings || [], a = f.analysts && !f.analysts.none ? f.analysts : {}, b = a.before || {}, n = (newsOf(s, f.sym) || {}).items || [];

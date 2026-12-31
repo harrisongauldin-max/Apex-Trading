@@ -42,9 +42,9 @@ function provider(w, o = {}) {
        RS.parseCompany({ name: "Tiny", marketCapitalization: 912.4 }).cap_bn === 0.9 && RS.parseCompany({}) === null && RS.parseCompany([]) === null && RS.parseCompany(null) === null,
        "company: name, industry, market value in billions (the provider gives millions); an empty answer is no answer");
   H.ok(JSON.stringify(RS.parseMetric({ metric: { "52WeekHigh": 251.337, "52WeekLow": 120.5, beta: 1.2345 } })) === '{"hi52":251.34,"lo52":120.5,"beta":1.23}' && RS.parseMetric({ metric: {} }) === null && RS.parseMetric({}) === null, "metric: 52-week high and low, beta");
-  { const e = RS.parseEarnings([{ actual: 1.8, estimate: 1.9, period: "2026-06-30" }, { actual: 2.1, estimate: 2.0, period: "2026-09-30", surprisePercent: 5.04 }, { period: "bad" }, null, { actual: 1, estimate: 0, period: "2026-03-31" }]);
+  { const e = RS.parseEarnings([{ actual: 1.8, estimate: 1.9, period: "2026-06-30" }, { actual: 2.1, estimate: 2.0, period: "2026-09-30", surprisePercent: 5.04 }, { period: "bad" }, null, { actual: 1, estimate: 0, period: "2026-03-31" }, { estimate: 2.4, period: "2026-12-31" }]);
     H.ok(e.length === 3 && e[0].period === "2026-09-30" && e[0].surprise_pct === 5 && e[1].surprise_pct === -5.3 && e[2].surprise_pct === null && RS.parseEarnings({}) === null && RS.parseEarnings([]).length === 0,
-         "past reports: newest first, the surprise in percent (worked out when the provider leaves it out, not against a zero estimate)", JSON.stringify(e)); }
+         "past reports: newest first, the surprise in percent (worked out when the provider leaves it out, not against a zero estimate); a quarter with an estimate and no result yet is not a report (12/31)", JSON.stringify(e)); }
   H.ok(JSON.stringify(RS.parseNext({ earningsCalendar: [{ date: "2027-01-28", hour: "amc", symbol: "AAPL" }, { date: "2026-12-01", hour: "bmo", symbol: "AAPL" }, { date: "2026-12-12", symbol: "MSFT" }] }, DAY, "AAPL")) === '{"date":"2027-01-28","hour":"amc"}' &&
        RS.parseNext({ earningsCalendar: [] }, DAY, "AAPL").none === true && RS.parseNext({}, DAY, "AAPL") === null, "next report: the first date on or after today for that stock; an empty calendar says none in reach; no calendar is no answer");
   { const a = RS.parseAnalysts([{ period: "2026-11-01", strongBuy: 19, buy: 17, hold: 6, sell: 1, strongSell: 1 }, { period: "2026-12-01", strongBuy: 20, buy: 18, hold: 5, sell: 1, strongSell: 0 }]);
@@ -79,7 +79,7 @@ function provider(w, o = {}) {
     // ── the views ──
     const x = { day: DAY, sessionsUntil: (d) => (d === "2026-12-14" ? 1 : d === DAY ? 0 : 9), last: 700, hm: () => "12/11 9:00" };
     const row = RS.rowOf(f, x), full = RS.fullOf(f, x);
-    H.ok(row.company === "AAPL Corp, Semiconductors, $1.1 trillion" && row.in_52wk_range_0_to_1 === 0.75 && row.beta === 1.31 && row.next_report === "2026-12-14 after the close (1 session away)" && row.last_report === "2026-09-30" &&
+    H.ok(row.company === "AAPL Corp, Semiconductors, $1.1 trillion" && row.in_52wk_range_0_to_1 === 0.75 && row.beta === 1.31 && row.next_report === "2026-12-14 after the close (1 session away)" && row.last_reported_quarter_ended === "2026-09-30" && !("last_report" in row) &&
          row.eps_surprise_pct_last_reports_newest_first.join() === "5,-5.3" && row.analysts === "38 buy, 5 hold, 1 sell (Dec); Nov: 36/6/2" && !("news_untrusted" in row) && !row.rating_changes_last_30d,
          "a row: the company, its place in the 52-week range, the next report and how far off, the last surprises, the analyst counts against the month before", JSON.stringify(row));
     H.ok(full.news_untrusted.length === 1 && full.news_untrusted[0].at === "12/11 9:00" && /raises its outlook for the year/.test(full.news_untrusted[0].headline) && !/\u0007/.test(JSON.stringify(full)) && full.last_reports[0].eps === 2.1 && full.last_reports[0].expected === 2,
@@ -135,7 +135,7 @@ function provider(w, o = {}) {
     H.ok(/MSFT raises its outlook/.test(t) && P.calls.filter(p => /company-news\?symbol=MSFT/.test(p)).length === before + 1 && /"company_research":\{"from"/.test(fixedOf(w.modelCalls[w.modelCalls.length - 1]) || ""), "after a restart the news is read again with a closer look, and the twelve's table is still the one frozen this morning"); }
   // the day file and the review
   { const csvT = A.eodResearchCSV(S(w)).split("\n");
-    H.ok(csvT.length === 14 && S(w).play.length === 1 && /^symbol,readAtET,tries,company,industry,capBn/.test(csvT[0]) && csvT.some(l => /^ZZZZ,/.test(l) && /Biotechnology,0\.9,800,400,1\.31,2026-12-11,amc,2026-09-30,5,-5\.3/.test(l) && /,1,,,,grades$/.test(l)) && /grades$/.test(csvT[1]), "the day's files are written out, one row a stock", csvT[13]); }
+    H.ok(csvT.length === 14 && S(w).play.length === 1 && /^symbol,readAtET,tries,company,industry,capBn/.test(csvT[0]) && /nextReportHour,lastReportedQuarterEnded,epsSurprisePct1/.test(csvT[0]) && csvT.some(l => /^ZZZZ,/.test(l) && /Biotechnology,0\.9,800,400,1\.31,2026-12-11,amc,2026-09-30,5,-5\.3/.test(l) && /,1,,,,grades$/.test(l)) && /grades$/.test(csvT[1]), "the day's files are written out, one row a stock", csvT[13]); }
 
   // a restart between 9:00 and the plan: the twelve's news is read again (news only), so the plan still has it
   A._reset(); A.CFG.RES_PACE_MS = 0;

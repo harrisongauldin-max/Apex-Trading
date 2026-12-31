@@ -56,7 +56,9 @@ function parseMetric(b) {
 }
 function parseEarnings(b) {
   if (!Array.isArray(b)) return null;
-  const rows = b.filter(x => x && isDate(x.period) && (num(x.actual) != null || num(x.estimate) != null)).sort((a, c) => (a.period < c.period ? 1 : -1)).slice(0, 4)
+  // 12/31: a row with an estimate and no actual is the quarter still to be reported (12/30: NVDA's newest row was dated the next day
+  // and read as a report). Only reported quarters are kept. `period` is the fiscal quarter's END, not the day it was reported.
+  const rows = b.filter(x => x && isDate(x.period) && num(x.actual) != null).sort((a, c) => (a.period < c.period ? 1 : -1)).slice(0, 4)
     .map(x => { const a = num(x.actual), e = num(x.estimate), sp = num(x.surprisePercent);
       return { period: x.period, actual: a != null ? r2(a) : null, estimate: e != null ? r2(e) : null,
                surprise_pct: sp != null ? r1(sp) : a != null && e != null && Math.abs(e) > 1e-9 ? r1((a - e) / Math.abs(e) * 100) : null }; });
@@ -167,7 +169,7 @@ function rowOf(f, x = {}) {
     else { const n = x.sessionsUntil ? x.sessionsUntil(f.next.date) : null;
       o.next_report = f.next.date === x.day ? `TODAY${f.next.hour ? " " + hourWord[f.next.hour] : " (time not given)"}` : `${f.next.date}${f.next.hour ? " " + hourWord[f.next.hour] : ""}${n != null ? ` (${n} session${n === 1 ? "" : "s"} away)` : ""}`; }
   }
-  if (f.earnings && f.earnings.length) { o.last_report = f.earnings[0].period; o.eps_surprise_pct_last_reports_newest_first = f.earnings.map(e => e.surprise_pct); }
+  if (f.earnings && f.earnings.length) { o.last_reported_quarter_ended = f.earnings[0].period; o.eps_surprise_pct_last_reports_newest_first = f.earnings.map(e => e.surprise_pct); }
   if (f.analysts && !f.analysts.none) {
     const a = f.analysts, b = a.before;
     o.analysts = `${a.buy} buy, ${a.hold} hold, ${a.sell} sell (${monWord(a.month)})` + (b && (b.buy !== a.buy || b.hold !== a.hold || b.sell !== a.sell) ? `; ${monWord(b.month)}: ${b.buy}/${b.hold}/${b.sell}` : b ? "; unchanged from the month before" : "");
